@@ -205,6 +205,7 @@ struct HomeView: View {
                             .background {
                                 Capsule().fill(.ultraThinMaterial)
                                     .overlay { if selected { Capsule().fill(Color.reelText.opacity(0.24)) } }
+                                    .overlay { Capsule().strokeBorder(selected ? Color.reelHairlineStrong : Color.reelHairline, lineWidth: 1) }
                             }
                             .contentShape(Capsule())
                     }.buttonStyle(.plain).accessibilityIdentifier("home-\(name)")
@@ -225,6 +226,7 @@ struct HomeView: View {
                     Button { withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { featuredID = item.id } } label: {
                         Capsule().fill(selected ? Color.reelText : Color.reelText.opacity(0.32))
                             .frame(width: 32, height: 3)
+                            .shadow(color: selected ? Color.reelText.opacity(0.35) : .clear, radius: 4)
                             .frame(width: 44, height: 44).contentShape(Rectangle())
                     }.buttonStyle(.plain).accessibilityLabel("Feature \(item.Name)")
                         .accessibilityIdentifier("feature-\(item.id)").accessibilityAddTraits(selected ? .isSelected : [])
@@ -528,7 +530,8 @@ struct HomeSkeleton: View {
                         .padding(.horizontal, margin).padding(.top, top + 8)
                 }
                 .background(LinearGradient(colors: [Color.reelSurface, Color.reelBackground], startPoint: .top, endPoint: .bottom))
-                RoundedRectangle(cornerRadius: 4).fill(Color.reelSurface).frame(width: 160, height: 18).padding(.horizontal, margin)
+                .modifier(ReelShimmer())
+                RoundedRectangle(cornerRadius: 4).fill(Color.reelSurface).frame(width: 160, height: 18).padding(.horizontal, margin).modifier(ReelShimmer())
                 SkeletonRow(count: 5, width: wide ? 168 : 140).padding(.horizontal, margin)
             }
         }

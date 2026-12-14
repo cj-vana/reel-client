@@ -632,6 +632,7 @@ struct PlayerView: View {
                 Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
                     .font(.system(size: 28, weight: .semibold)).frame(width: TransportMetrics.play, height: TransportMetrics.play)
                     .background(Color.reelText, in: Circle()).foregroundStyle(Color.reelBackground)
+                    .shadow(color: .black.opacity(0.35), radius: 14, y: 6)
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
@@ -690,6 +691,7 @@ struct PlayerView: View {
                             Label("Next episode", systemImage: "forward.end.fill")
                                 .font(.headline).lineLimit(1).padding(.horizontal, 20).frame(minHeight: 48)
                                 .background(Color.reelText, in: Capsule()).foregroundStyle(Color.reelBackground)
+                                .shadow(color: .black.opacity(0.4), radius: 14, y: 6)
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Play \(nextEpisode.Name)")
@@ -699,6 +701,7 @@ struct PlayerView: View {
                             Label("Skip \(segment.Type.lowercased())", systemImage: "forward.end.fill")
                                 .font(.headline).lineLimit(1).padding(.horizontal, 20).frame(minHeight: 48)
                                 .background(Color.reelText, in: Capsule()).foregroundStyle(Color.reelBackground)
+                                .shadow(color: .black.opacity(0.4), radius: 14, y: 6)
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("skipSegment")
@@ -756,6 +759,8 @@ struct PlayerView: View {
                 (dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12)) : AnyLayout(HStackLayout(alignment: .center, spacing: 16))) {
                     Artwork(item: nextEpisode.thumbnailItem, backdrop: true, width: 600)
                         .frame(width: 200, height: 112).clipShape(RoundedRectangle(cornerRadius: ReelRadius.artwork))
+                        .overlay(RoundedRectangle(cornerRadius: ReelRadius.artwork).strokeBorder(Color.reelHairlineStrong, lineWidth: 1))
+                        .shadow(color: .black.opacity(0.4), radius: 14, y: 6)
                     VStack(alignment: .leading, spacing: 4) {
                         if !nextEpisode.episodeNumberText.isEmpty {
                             Text(nextEpisode.episodeNumberText).font(.subheadline.weight(.semibold)).foregroundStyle(Color.reelMuted)
@@ -854,6 +859,7 @@ struct PlayerView: View {
         }
         .padding(14)
         .background(Color.reelSurfaceRaised, in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.reelHairline, lineWidth: 1))
     }
 
     /// An episode's series and number; anything else, its year, rating and length.
@@ -901,6 +907,7 @@ struct PlayerView: View {
                 .font(.subheadline).tint(Color.reelBlue).accessibilityIdentifier("autoplayNextEpisode")
                 .padding(.horizontal, 14).frame(minHeight: 52)
                 .background(Color.reelSurfaceRaised, in: RoundedRectangle(cornerRadius: 14))
+                .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.reelHairline, lineWidth: 1))
             if playback.sleepDeadline != nil {
                 Text("A sleep timer pauses automatic next episodes.").font(.footnote).foregroundStyle(Color.reelMuted)
             }
@@ -925,6 +932,7 @@ struct PlayerView: View {
             .padding(.horizontal, 12).padding(.vertical, 10)
             .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
             .background(Color.reelSurfaceRaised, in: RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.reelHairline, lineWidth: 1))
             .contentShape(RoundedRectangle(cornerRadius: 14))
         }
         .buttonStyle(.plain)

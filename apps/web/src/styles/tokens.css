@@ -15,6 +15,10 @@
   --on-primary: #111114;
   --translucent: #f4f4f61f;
   --translucent-hover: #f4f4f633;
+  --star: #f2cc7e;
+  --glass-rim: inset 0 1px 0 #ffffff1c, inset 0 0 0 1px var(--hairline);
+  --shadow-card: 0 10px 24px #05050773;
+  --shadow-card-hover: 0 20px 44px #050507bf;
   --warning: #f2c98a;
   --warning-surface: #2a2216;
   --danger: #ffb3a7;

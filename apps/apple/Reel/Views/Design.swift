@@ -9,7 +9,26 @@ extension Color {
     static let reelMuted = Color(red: 0.957, green: 0.957, blue: 0.965).opacity(0.64)
     static let reelTertiary = Color(red: 0.957, green: 0.957, blue: 0.965).opacity(0.46)
     static let reelHairline = Color.white.opacity(0.08)
+    static let reelHairlineStrong = Color.white.opacity(0.16)
     static let reelFill = Color.white.opacity(0.09)
+    static let reelStar = Color(red: 0.95, green: 0.80, blue: 0.49)
+}
+
+/// Subtle breathing shimmer for loading placeholders; stays still when Reduce Motion is enabled.
+struct ReelShimmer: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var glowing = false
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(reduceMotion ? 0.82 : (glowing ? 0.96 : 0.56))
+            .onAppear {
+                guard !reduceMotion else { return }
+                withAnimation(.easeInOut(duration: 1.15).repeatForever(autoreverses: true)) {
+                    glowing = true
+                }
+            }
+    }
 }
 
 extension View {
@@ -224,22 +243,29 @@ struct Eyebrow: View {
 
 struct PrimaryButton: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.font(.headline)
             .padding(.horizontal, 22).padding(.vertical, 13)
             .frame(minHeight: 50).background(Color.reelText, in: RoundedRectangle(cornerRadius: ReelRadius.control))
             .foregroundStyle(Color.reelBackground)
-            .opacity(!isEnabled ? 0.4 : configuration.isPressed ? 0.75 : 1)
-            .scaleEffect(configuration.isPressed ? 0.98 : 1)
+            .shadow(color: .black.opacity(0.3), radius: 14, y: 6)
+            .opacity(!isEnabled ? 0.4 : configuration.isPressed ? 0.8 : 1)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: configuration.isPressed)
     }
 }
 
 struct QuietButton: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.font(.subheadline.weight(.semibold)).padding(14).frame(minHeight: 48)
             .background(.white.opacity(configuration.isPressed ? 0.18 : 0.1), in: RoundedRectangle(cornerRadius: ReelRadius.control))
+            .overlay(RoundedRectangle(cornerRadius: ReelRadius.control).strokeBorder(Color.reelHairline, lineWidth: 1))
             .foregroundStyle(Color.reelText).opacity(isEnabled ? 1 : 0.4)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: configuration.isPressed)
     }
 }
 
@@ -269,6 +295,7 @@ struct ActionTile: View {
         }
         .foregroundStyle(Color.reelText)
         .background(Color.reelFill, in: RoundedRectangle(cornerRadius: ReelRadius.control))
+        .overlay(RoundedRectangle(cornerRadius: ReelRadius.control).strokeBorder(highlighted ? Color.reelBlue.opacity(0.3) : Color.reelHairline, lineWidth: 1))
         .contentShape(RoundedRectangle(cornerRadius: ReelRadius.control))
         .opacity(isEnabled ? 1 : 0.45)
     }
@@ -306,6 +333,7 @@ struct OptionChip: View {
             }
             .padding(.horizontal, 16).padding(.vertical, 10).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .background(Color.reelFill, in: RoundedRectangle(cornerRadius: ReelRadius.control))
+            .overlay(RoundedRectangle(cornerRadius: ReelRadius.control).strokeBorder(Color.reelHairline, lineWidth: 1))
             .contentShape(RoundedRectangle(cornerRadius: ReelRadius.control))
         } else {
             HStack(spacing: 7) {
@@ -318,6 +346,7 @@ struct OptionChip: View {
             }
             .padding(.horizontal, 14).frame(minHeight: 44)
             .background(Color.reelFill, in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.reelHairline, lineWidth: 1))
             .contentShape(Capsule())
         }
     }
@@ -378,7 +407,12 @@ struct MetadataLine: View {
             if let year = item.ProductionYear { Text(String(year)) }
             if let rating = item.OfficialRating, !rating.isEmpty { MediaBadge(text: rating) }
             if item.isSeries { Text("Series") } else if let duration = item.duration { Text(duration) }
-            if let score = item.CommunityRating { Label(String(format: "%.1f", score), systemImage: "star.fill").labelStyle(.titleAndIcon) }
+            if let score = item.CommunityRating {
+                HStack(spacing: 4) {
+                    Image(systemName: "star.fill").font(.caption).foregroundStyle(Color.reelStar).accessibilityHidden(true)
+                    Text(String(format: "%.1f", score)).foregroundStyle(Color.reelText)
+                }
+            }
             ForEach(source?.badges ?? [], id: \.self) { MediaBadge(text: $0) }
         }
         .font(.subheadline.weight(.medium)).foregroundStyle(foreground)
@@ -390,7 +424,8 @@ struct MediaBadge: View {
     let text: String
     var body: some View {
         Text(text).font(.caption.weight(.bold)).padding(.horizontal, 6).padding(.vertical, 2)
-            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Color.white.opacity(0.35), lineWidth: 1))
+            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 4))
+            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Color.white.opacity(0.32), lineWidth: 1))
     }
 }
 
@@ -430,6 +465,8 @@ struct PosterCard: View {
                     if item.progress > 0, item.UserData?.Played != true { WatchProgressBar(value: item.progress).padding(8) }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: ReelRadius.artwork))
+                .overlay(RoundedRectangle(cornerRadius: ReelRadius.artwork).strokeBorder(Color.reelHairline, lineWidth: 1))
+                .shadow(color: .black.opacity(0.3), radius: 10, y: 5)
             Text(item.title).font(.subheadline.weight(.semibold)).lineLimit(2).foregroundStyle(Color.reelText)
             Text(item.subtitle).font(.caption).lineLimit(1).foregroundStyle(Color.reelMuted)
         }
@@ -451,10 +488,15 @@ struct ResumeCard: View {
                 .overlay(alignment: .bottomLeading) {
                     VStack(alignment: .leading, spacing: 8) {
                         Image(systemName: "play.fill").font(.system(size: 13, weight: .bold)).frame(width: 30, height: 30)
-                            .background(.white.opacity(0.22), in: Circle()).foregroundStyle(.white)
+                            .background(.ultraThinMaterial, in: Circle())
+                            .overlay(Circle().strokeBorder(Color.white.opacity(0.22), lineWidth: 1))
+                            .foregroundStyle(.white)
+                            .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
                         WatchProgressBar(value: item.progress)
                     }.padding(10)
                 }.clipShape(RoundedRectangle(cornerRadius: ReelRadius.artwork))
+                .overlay(RoundedRectangle(cornerRadius: ReelRadius.artwork).strokeBorder(Color.reelHairline, lineWidth: 1))
+                .shadow(color: .black.opacity(0.3), radius: 10, y: 5)
             Text(item.title).font(.subheadline.weight(.semibold)).foregroundStyle(Color.reelText).lineLimit(1)
             Text(caption).font(.caption).foregroundStyle(Color.reelMuted).lineLimit(1)
         }.frame(width: width, alignment: .leading).accessibilityElement(children: .combine)
@@ -480,6 +522,8 @@ struct EpisodeCard: View {
                     if item.progress > 0, item.UserData?.Played != true { WatchProgressBar(value: item.progress).padding(10) }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: ReelRadius.artwork))
+                .overlay(RoundedRectangle(cornerRadius: ReelRadius.artwork).strokeBorder(Color.reelHairline, lineWidth: 1))
+                .shadow(color: .black.opacity(0.28), radius: 10, y: 5)
             Text(item.title).font(.subheadline.weight(.semibold)).foregroundStyle(Color.reelText).lineLimit(1)
             Text(item.subtitle).font(.caption).foregroundStyle(Color.reelMuted).lineLimit(1)
         }.frame(width: width, alignment: .leading).contentShape(Rectangle())
@@ -501,6 +545,6 @@ struct SkeletonRow: View {
                     RoundedRectangle(cornerRadius: 4).fill(Color.reelSurface).frame(width: width * 0.4, height: 10)
                 }
             }
-        }.accessibilityHidden(true)
+        }.modifier(ReelShimmer()).accessibilityHidden(true)
     }
 }

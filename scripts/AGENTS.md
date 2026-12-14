@@ -10,6 +10,7 @@ Helpers the workflows call, and the privacy and link checks every change runs. E
 | `ci-xcode.py` | Builds and tests the iOS or tvOS app on a new simulator it creates and deletes, with the fixtures each test class needs (`ci-fixtures.py` maps classes to fixture profiles). |
 | `ci-xcresult.py` | Prints what a result bundle ran and why tests failed. |
 | `run-web-browser-suite.mjs`, `ci-processes.mjs` | Start the web fixture server, the dev server and the notices server, run the Playwright suite, and stop them. Needs `REEL_CI_SYNTHETIC=1`. |
+| `emulate-devices.mjs` | Emulates Web, LG webOS TV (1080p/720p), and Samsung Tizen TV (1080p) against the local fixture server and checks layout health and hardware simulator readiness. |
 
 ## Using `ci-xcode.py`
 

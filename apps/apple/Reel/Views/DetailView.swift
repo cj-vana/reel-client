@@ -262,6 +262,7 @@ struct DetailView: View {
             Artwork(item: current, width: 600)
                 .frame(width: posterWidth, height: posterWidth * 1.5)
                 .clipShape(RoundedRectangle(cornerRadius: ReelRadius.artwork))
+                .overlay(RoundedRectangle(cornerRadius: ReelRadius.artwork).strokeBorder(Color.reelHairlineStrong, lineWidth: 1))
                 .shadow(color: .black.opacity(0.45), radius: 24, y: 12)
                 .accessibilityHidden(true)
             information(regular: true, titleSize: roomy ? wideTitleSize : titleSize).frame(maxWidth: 680, alignment: .leading)
@@ -466,7 +467,9 @@ struct DetailView: View {
                             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { overviewFullHeight = $0 }
                     }
                 if overviewExpanded || overviewFullHeight > overviewShownHeight + 1 {
-                    Button(overviewExpanded ? "Less" : "More") { overviewExpanded.toggle() }
+                    Button(overviewExpanded ? "Less" : "More") {
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { overviewExpanded.toggle() }
+                    }
                         .font(.subheadline.weight(.semibold)).foregroundStyle(Color.reelText)
                         .frame(minHeight: 44).accessibilityIdentifier("detailOverviewMore")
                         .accessibilityLabel(overviewExpanded ? "Show less of the description" : "Show the full description")

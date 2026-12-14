@@ -1882,14 +1882,31 @@ content.addEventListener('focusin', event => {
     if (active instanceof HTMLElement && content.contains(active)) revealTV(active);
   }, () => undefined);
 });
-// Desktop shortcuts: "/" opens Search, F toggles full screen in the player.
+// Desktop shortcuts: "/" or Cmd/Ctrl+K opens Search; in the player, F toggles full screen, M toggles mute, I toggles playback options.
 document.addEventListener('keydown', event => {
-  if (isClosing() || layout === 'tv' || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+  if (isClosing() || layout === 'tv' || event.defaultPrevented || event.altKey) return;
+  const searchChord = (event.metaKey || event.ctrlKey) && !event.shiftKey && event.key.toLowerCase() === 'k';
+  if (searchChord && !playing && connections.active && !mobileMoreOpen && !watchedActions.plan && !document.querySelector('#browse-reset-layer') && photoElement.hidden) {
+    event.preventDefault();
+    if (route.name === 'Search') content.querySelector<HTMLInputElement>('#search')?.focus();
+    else void track(navigate({ name: 'Search' }));
+    return;
+  }
+  if (event.metaKey || event.ctrlKey) return;
   if ((event.target as HTMLElement).closest?.('input,textarea,select,[contenteditable="true"]')) return;
   if (playing) {
-    if (event.key.toLowerCase() === 'f' && formatPanel.hidden) {
+    const key = event.key.toLowerCase();
+    if (key === 'f' && formatPanel.hidden) {
       event.preventDefault();
       void togglePlayerFullscreen(playerElement).catch(error => toast(error instanceof Error ? error.message : 'Full screen is unavailable.'));
+    } else if (key === 'm' && formatPanel.hidden) {
+      event.preventDefault();
+      video.muted = !video.muted;
+      presentation.wake();
+    } else if (key === 'i') {
+      event.preventDefault();
+      if (formatPanel.hidden) { selectPlayerPanel('options'); showFormat(true); }
+      else showFormat(false);
     }
     return;
   }
