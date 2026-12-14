@@ -25,8 +25,9 @@ struct RequestsView: View {
                 )
             }
         }
-        .background(Color.reelBackground)
+        .reelCanvas()
         .navigationTitle("Requests")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if let connection = store.connection {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -34,8 +35,13 @@ struct RequestsView: View {
                         Text(connection.user.name + " · " + (connection.server.host ?? "Seerr"))
                         Button("Connection settings", systemImage: "server.rack") { configuring = true }
                         Button("Disconnect Seerr", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) { disconnecting = true }
-                    } label: { Image(systemName: "person.crop.circle").frame(width: 44, height: 44) }
-                        .accessibilityIdentifier("seerrConnectionOptions")
+                    } label: {
+                        Image(systemName: "person.crop.circle")
+                            .font(.system(size: 16, weight: .semibold))
+                            .frame(width: 30, height: 30)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("seerrConnectionOptions")
                 }
             }
         }
@@ -96,6 +102,9 @@ private struct SeerrConnectView: View {
     let jellyfinServer: URL
     let cancellable: Bool
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.foldCrease) private var foldCrease
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var server = ""
     @State private var username = ""
     @State private var email = ""
@@ -109,6 +118,10 @@ private struct SeerrConnectView: View {
         SeerrStore.suggestedServerURL(from: jellyfinServer)
     }
 
+    private var showSuggestedAddress: Bool {
+        server.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !suggestedAddress.isEmpty
+    }
+
     private var canConnect: Bool {
         guard !store.connecting, !server.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         switch authMethod {
@@ -118,124 +131,36 @@ private struct SeerrConnectView: View {
         }
     }
 
+    private var authFootnote: String {
+        switch authMethod {
+        case .apiKey:
+            "A Seerr API key acts as its administrator. It is sent only to this Seerr address and saved in device-only Keychain."
+        case .jellyfin:
+            "Use the Jellyfin account linked to this Seerr server. Your password is used to sign in and is never saved. Complete Seerr’s initial setup in Seerr first."
+        case .local:
+            "Sign in with a local Seerr account’s email and password. Your password is used once to open a session and is never saved."
+        }
+    }
+
     var body: some View {
-        Form {
-            Section {
-                Label("Find your next watch", systemImage: "sparkle.magnifyingglass").font(.title2.bold())
-                Text("Discover movies and series, request missing titles, and follow their status through your Seerr server.").foregroundStyle(Color.reelMuted)
-            }
-            .listRowBackground(Color.reelSurface)
-            Section("Seerr connection") {
-                TextField("Server address", text: $server)
-                    .keyboardType(.URL)
-                    .textContentType(.URL)
-                    .accessibilityIdentifier("seerrServer")
-                if server.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !suggestedAddress.isEmpty {
-                    Button {
-                        ReelHaptics.selection()
-                        server = suggestedAddress
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: "sparkles")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(Color.reelBlue)
-                            Text("Use \(suggestedAddress)")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(Color.reelText)
-                                .lineLimit(1)
-                            Spacer()
-                            Text("Tap to fill")
-                                .font(.caption2)
-                                .foregroundStyle(Color.reelMuted)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(Color.reelBlue.opacity(0.14), in: Capsule())
-                        .overlay(Capsule().strokeBorder(Color.reelBlue.opacity(0.35), lineWidth: 1))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("seerrSuggestedAddress")
-                }
-                Picker("Sign-in method", selection: $authMethod) {
-                    ForEach(SeerrAuthMethod.allCases) { method in
-                        Text(method.rawValue).tag(method)
+        Group {
+            if cancellable || dynamicTypeSize.isAccessibilitySize {
+                standardConnectForm
+            } else {
+                GeometryReader { geometry in
+                    let spread = FoldSpread(crease: foldCrease, in: geometry.frame(in: .global))
+                    let margin = AdaptiveLayout.margin(regular: horizontalSizeClass == .regular, width: geometry.size.width)
+                    if let spread {
+                        bookSpreadConnect(size: geometry.size, margin: margin, spread: spread)
+                    } else {
+                        standardConnectForm
                     }
                 }
-                .pickerStyle(.segmented)
-                .accessibilityIdentifier("seerrAuthMethod")
-
-                switch authMethod {
-                case .apiKey:
-                    SecureField("Seerr API key", text: $apiKey).accessibilityIdentifier("seerrAPIKey")
-                    Text("A Seerr API key acts as its administrator. It is sent only to this Seerr address and saved in device-only Keychain.").font(.footnote).foregroundStyle(Color.reelMuted)
-                case .jellyfin:
-                    TextField("Jellyfin username", text: $username).textContentType(.username).accessibilityIdentifier("seerrUsername")
-                    SecureField("Jellyfin password", text: $password).textContentType(.password).accessibilityIdentifier("seerrPassword")
-                    Text("Use the Jellyfin account linked to this Seerr server. Your password is used to sign in and is never saved. Complete Seerr’s initial setup in Seerr first.").font(.footnote).foregroundStyle(Color.reelMuted)
-                case .local:
-                    TextField("Seerr email", text: $email)
-                        .keyboardType(.emailAddress)
-                        .textContentType(.emailAddress)
-                        .accessibilityIdentifier("seerrEmail")
-                    SecureField("Seerr password", text: $password)
-                        .textContentType(.password)
-                        .accessibilityIdentifier("seerrPassword")
-                    Text("Sign in with a local Seerr account’s email and password. Your password is used once to open a session and is never saved.").font(.footnote).foregroundStyle(Color.reelMuted)
-                }
-
-                if server.lowercased().hasPrefix("http:") {
-                    Text("HTTP sends this sign-in unencrypted. Use trusted Wi-Fi or Tailscale, or connect with HTTPS.").font(.footnote).foregroundStyle(Color.reelMuted)
-                }
-                #if targetEnvironment(simulator)
-                Text("Real servers are read-only in Simulator. API keys can browse; Jellyfin sign-in and request changes are blocked. Loopback test servers support the complete workflow.").font(.footnote).foregroundStyle(Color.reelBlue)
-                #endif
             }
-            .disabled(store.connecting)
-            .listRowBackground(Color.reelSurface)
-
-            if let error = error ?? store.error {
-                Section { Text(error).foregroundStyle(.orange).accessibilityIdentifier("seerrConnectError") }
-                    .listRowBackground(Color.reelSurface)
-            }
-            Section {
-                Button {
-                    error = nil
-                    connectionTask = Task {
-                        do {
-                            switch authMethod {
-                            case .apiKey:
-                                try await store.connect(server: server, key: apiKey, username: "", password: "", usingKey: true, accountID: accountID)
-                            case .jellyfin:
-                                try await store.connect(server: server, key: "", username: username, password: password, usingKey: false, accountID: accountID)
-                            case .local:
-                                try await store.connectLocal(server: server, email: email, password: password, accountID: accountID)
-                            }
-                            password = ""; apiKey = ""
-                            Task { await store.refreshPendingCount() }
-                            if cancellable { dismiss() }
-                        } catch is CancellationError { }
-                        catch { self.error = error.localizedDescription }
-                    }
-                } label: {
-                    HStack {
-                        if store.connecting { ProgressView() }
-                        Text(store.connecting ? "Connecting…" : "Connect Seerr")
-                        Spacer()
-                        Image(systemName: "arrow.right")
-                    }
-                }
-                .disabled(!canConnect)
-                .accessibilityIdentifier("seerrConnect")
-            } footer: {
-                Text("This connection belongs to your current Reel server and account. Each saved Jellyfin connection can use its own Seerr server.")
-            }
-            .listRowBackground(Color.reelSurface)
         }
         .textInputAutocapitalization(.never)
         .autocorrectionDisabled()
-        .modifier(ReadableColumn())
-        .scrollContentBackground(.hidden)
-        .background(Color.reelBackground)
+        .reelCanvas()
         .toolbar {
             if cancellable {
                 ToolbarItem(placement: .cancellationAction) {
@@ -252,6 +177,377 @@ private struct SeerrConnectView: View {
         }
         .onDisappear { connectionTask?.cancel(); password = ""; apiKey = "" }
         .onChange(of: authMethod) { _, _ in password = ""; apiKey = ""; email = ""; error = nil }
+    }
+
+    private var suggestedAddressButton: some View {
+        Button {
+            ReelHaptics.selection()
+            server = suggestedAddress
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "sparkles")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.reelBlue)
+                Text("Use \(suggestedAddress)")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.reelText)
+                    .lineLimit(1)
+                Spacer(minLength: 6)
+                Text("Tap to fill")
+                    .font(.caption2)
+                    .foregroundStyle(Color.reelMuted)
+                    .fixedSize()
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(Color.reelBlue.opacity(0.14), in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.reelBlue.opacity(0.35), lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("seerrSuggestedAddress")
+    }
+
+    private var authMethodPicker: some View {
+        Picker("Sign-in method", selection: $authMethod) {
+            ForEach(SeerrAuthMethod.allCases) { method in
+                Text(method.rawValue).tag(method)
+            }
+        }
+        .pickerStyle(.segmented)
+        .accessibilityIdentifier("seerrAuthMethod")
+    }
+
+    private func bookSpreadConnect(size: CGSize, margin: CGFloat, spread: FoldSpread) -> some View {
+        let leftWidth = max(0, spread.leadingWidth - FoldSpread.gutter)
+        let rightWidth = max(0, size.width - spread.trailingStart - FoldSpread.gutter)
+        let creaseGap = spread.crease.width + 2 * FoldSpread.gutter
+        let compactPage = leftWidth < 360
+
+        return HStack(alignment: .top, spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: compactPage ? 16 : 20) {
+                    HStack(spacing: 12) {
+                        Image(systemName: "sparkle.magnifyingglass")
+                            .font(.system(size: compactPage ? 20 : 24, weight: .semibold))
+                            .foregroundStyle(Color.reelBlue)
+                            .frame(width: compactPage ? 42 : 48, height: compactPage ? 42 : 48)
+                            .background(Color.reelBlue.opacity(0.14), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                    .strokeBorder(Color.reelBlue.opacity(0.32), lineWidth: 1)
+                            )
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Seerr")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color.reelBlue)
+                            Text("Find your next watch")
+                                .font(compactPage ? .title3.bold() : .title2.bold())
+                                .tracking(-0.4)
+                                .foregroundStyle(Color.reelText)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+
+                    Text("Discover movies and series, request missing titles, and follow their status through your Seerr server.")
+                        .font(.subheadline)
+                        .foregroundStyle(Color.reelMuted)
+                        .lineSpacing(3)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    VStack(spacing: 0) {
+                        connectHighlightRow(
+                            symbol: "flame.fill",
+                            tint: Color.reelBlue,
+                            title: "Discover what’s next",
+                            subtitle: "Browse trending titles, upcoming releases, genres, and studio catalogs.",
+                            compact: compactPage
+                        )
+                        Divider().overlay(Color.reelHairline).padding(.leading, compactPage ? 46 : 52)
+                        connectHighlightRow(
+                            symbol: "plus.circle.fill",
+                            tint: SeerrStatusPalette.available,
+                            title: "One-tap requests",
+                            subtitle: "Request movies, specific series seasons, or 4K versions straight from Reel.",
+                            compact: compactPage
+                        )
+                        Divider().overlay(Color.reelHairline).padding(.leading, compactPage ? 46 : 52)
+                        connectHighlightRow(
+                            symbol: "arrow.down.circle.fill",
+                            tint: SeerrStatusPalette.processing,
+                            title: "Live download status",
+                            subtitle: "Track approvals, active downloads, and jump straight to Watch in Reel.",
+                            compact: compactPage
+                        )
+                    }
+                    .background(Color.reelSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(Color.reelHairline, lineWidth: 1)
+                    )
+
+                    if showSuggestedAddress {
+                        suggestedAddressButton
+                    }
+                }
+                .padding(.leading, margin)
+                .padding(.trailing, 0)
+                .padding(.vertical, 18)
+            }
+            .scrollIndicators(.hidden)
+            .frame(width: leftWidth)
+            .frame(maxHeight: .infinity, alignment: .topLeading)
+            .clipped()
+
+            Color.clear.frame(width: creaseGap)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Eyebrow(text: "Seerr connection")
+
+                    authMethodPicker
+                        .controlSize(compactPage ? .small : .regular)
+                        .disabled(store.connecting)
+
+                    VStack(spacing: 0) {
+                        connectFieldRow(label: "Server address") {
+                            TextField("https://your-seerr-server", text: $server)
+                                .keyboardType(.URL)
+                                .textContentType(.URL)
+                                .accessibilityIdentifier("seerrServer")
+                        }
+                        Divider().overlay(Color.reelHairline)
+                        switch authMethod {
+                        case .apiKey:
+                            connectFieldRow(label: "API key") {
+                                SecureField("Seerr API key", text: $apiKey)
+                                    .accessibilityIdentifier("seerrAPIKey")
+                            }
+                        case .jellyfin:
+                            connectFieldRow(label: "Jellyfin username") {
+                                TextField("Jellyfin username", text: $username)
+                                    .textContentType(.username)
+                                    .accessibilityIdentifier("seerrUsername")
+                            }
+                            Divider().overlay(Color.reelHairline)
+                            connectFieldRow(label: "Jellyfin password") {
+                                SecureField("Jellyfin password", text: $password)
+                                    .textContentType(.password)
+                                    .accessibilityIdentifier("seerrPassword")
+                            }
+                        case .local:
+                            connectFieldRow(label: "Seerr email") {
+                                TextField("Seerr email", text: $email)
+                                    .keyboardType(.emailAddress)
+                                    .textContentType(.emailAddress)
+                                    .accessibilityIdentifier("seerrEmail")
+                            }
+                            Divider().overlay(Color.reelHairline)
+                            connectFieldRow(label: "Seerr password") {
+                                SecureField("Seerr password", text: $password)
+                                    .textContentType(.password)
+                                    .accessibilityIdentifier("seerrPassword")
+                            }
+                        }
+                    }
+                    .background(Color.reelSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(Color.reelHairline, lineWidth: 1)
+                    )
+                    .disabled(store.connecting)
+
+                    Text(authFootnote)
+                        .font(.footnote)
+                        .foregroundStyle(Color.reelMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    if server.lowercased().hasPrefix("http:") {
+                        Label("HTTP sends this sign-in unencrypted. Use trusted Wi-Fi or Tailscale, or connect with HTTPS.", systemImage: "lock.open")
+                            .font(.footnote)
+                            .foregroundStyle(Color.reelMuted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    #if targetEnvironment(simulator)
+                    Text("Real servers are read-only in Simulator. API keys can browse; Jellyfin sign-in and request changes are blocked. Loopback test servers support the complete workflow.")
+                        .font(.footnote)
+                        .foregroundStyle(Color.reelBlue)
+                        .fixedSize(horizontal: false, vertical: true)
+                    #endif
+
+                    if let error = error ?? store.error {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Image(systemName: "exclamationmark.circle.fill")
+                                .accessibilityHidden(true)
+                            Text(error)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("seerrConnectError")
+                        }
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.orange)
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(Color.orange.opacity(0.32), lineWidth: 1)
+                        )
+                    }
+
+                    Button { connect() } label: {
+                        HStack(spacing: 10) {
+                            if store.connecting { ProgressView().tint(Color.reelBackground) }
+                            Text(store.connecting ? "Connecting…" : "Connect Seerr")
+                            Spacer(minLength: 0)
+                            Image(systemName: "arrow.right")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(PrimaryButton())
+                    .disabled(!canConnect)
+                    .accessibilityIdentifier("seerrConnect")
+
+                    Text("This connection belongs to your current Reel server and account. Each saved Jellyfin connection can use its own Seerr server.")
+                        .font(.caption)
+                        .foregroundStyle(Color.reelTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.leading, 0)
+                .padding(.trailing, margin)
+                .padding(.vertical, 18)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .scrollIndicators(.hidden)
+            .frame(width: rightWidth)
+            .frame(maxHeight: .infinity, alignment: .topLeading)
+            .clipped()
+        }
+    }
+
+    private func connectHighlightRow(symbol: String, tint: Color, title: String, subtitle: String, compact: Bool) -> some View {
+        HStack(alignment: .top, spacing: compact ? 10 : 12) {
+            Image(systemName: symbol)
+                .font(.system(size: compact ? 14 : 16, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: compact ? 28 : 32, height: compact ? 28 : 32)
+                .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.reelText)
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(Color.reelMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, compact ? 12 : 14)
+        .padding(.vertical, compact ? 11 : 13)
+    }
+
+    private func connectFieldRow<Content: View>(label: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(label)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Color.reelMuted)
+            content()
+                .font(.body)
+                .foregroundStyle(Color.reelText)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var standardConnectForm: some View {
+        Form {
+            Section {
+                Label("Find your next watch", systemImage: "sparkle.magnifyingglass").font(.title2.bold())
+                Text("Discover movies and series, request missing titles, and follow their status through your Seerr server.").foregroundStyle(Color.reelMuted)
+            }
+            .listRowBackground(Color.reelSurface)
+            Section("Seerr connection") {
+                TextField("Server address", text: $server)
+                    .keyboardType(.URL)
+                    .textContentType(.URL)
+                    .accessibilityIdentifier("seerrServer")
+                if showSuggestedAddress {
+                    suggestedAddressButton
+                }
+                authMethodPicker
+
+                switch authMethod {
+                case .apiKey:
+                    SecureField("Seerr API key", text: $apiKey).accessibilityIdentifier("seerrAPIKey")
+                case .jellyfin:
+                    TextField("Jellyfin username", text: $username).textContentType(.username).accessibilityIdentifier("seerrUsername")
+                    SecureField("Jellyfin password", text: $password).textContentType(.password).accessibilityIdentifier("seerrPassword")
+                case .local:
+                    TextField("Seerr email", text: $email)
+                        .keyboardType(.emailAddress)
+                        .textContentType(.emailAddress)
+                        .accessibilityIdentifier("seerrEmail")
+                    SecureField("Seerr password", text: $password)
+                        .textContentType(.password)
+                        .accessibilityIdentifier("seerrPassword")
+                }
+
+                Text(authFootnote).font(.footnote).foregroundStyle(Color.reelMuted)
+
+                if server.lowercased().hasPrefix("http:") {
+                    Text("HTTP sends this sign-in unencrypted. Use trusted Wi-Fi or Tailscale, or connect with HTTPS.").font(.footnote).foregroundStyle(Color.reelMuted)
+                }
+                #if targetEnvironment(simulator)
+                Text("Real servers are read-only in Simulator. API keys can browse; Jellyfin sign-in and request changes are blocked. Loopback test servers support the complete workflow.").font(.footnote).foregroundStyle(Color.reelBlue)
+                #endif
+            }
+            .disabled(store.connecting)
+            .listRowBackground(Color.reelSurface)
+
+            if let error = error ?? store.error {
+                Section { Text(error).foregroundStyle(.orange).accessibilityIdentifier("seerrConnectError") }
+                    .listRowBackground(Color.reelSurface)
+            }
+            Section {
+                Button { connect() } label: {
+                    HStack {
+                        if store.connecting { ProgressView() }
+                        Text(store.connecting ? "Connecting…" : "Connect Seerr")
+                        Spacer()
+                        Image(systemName: "arrow.right")
+                    }
+                }
+                .disabled(!canConnect)
+                .accessibilityIdentifier("seerrConnect")
+            } footer: {
+                Text("This connection belongs to your current Reel server and account. Each saved Jellyfin connection can use its own Seerr server.")
+            }
+            .listRowBackground(Color.reelSurface)
+        }
+        .modifier(ReadableColumn())
+        .scrollContentBackground(.hidden)
+    }
+
+    private func connect() {
+        error = nil
+        connectionTask = Task {
+            do {
+                switch authMethod {
+                case .apiKey:
+                    try await store.connect(server: server, key: apiKey, username: "", password: "", usingKey: true, accountID: accountID)
+                case .jellyfin:
+                    try await store.connect(server: server, key: "", username: username, password: password, usingKey: false, accountID: accountID)
+                case .local:
+                    try await store.connectLocal(server: server, email: email, password: password, accountID: accountID)
+                }
+                password = ""; apiKey = ""
+                Task { await store.refreshPendingCount() }
+                if cancellable { dismiss() }
+            } catch is CancellationError { }
+            catch { self.error = error.localizedDescription }
+        }
     }
 }
 
@@ -347,6 +643,10 @@ private struct SeerrLibraryView: View {
     @State private var changingRequestID: Int?
     @State private var actionBanner: String?
     @State private var bannerTask: Task<Void, Never>?
+    @State private var selectedRequestID: Int?
+    @State private var selectedManagedRequestID: Int?
+    @State private var selectedIssueID: Int?
+    @State private var loadedRequestTitles: [Int: SeerrTitle] = [:]
 
     private var sections: [String] {
         var result = ["Discover", "My requests"]
@@ -357,6 +657,22 @@ private struct SeerrLibraryView: View {
 
     private var activeFilterKind: SeerrMediaKind {
         discoverFeed == .series ? .tv : .movie
+    }
+
+    private var activeRequest: SeerrRequest? {
+        requests.first(where: { $0.id == selectedRequestID }) ?? requests.first
+    }
+
+    private var activeManagedRequest: SeerrRequest? {
+        managedRequests.first(where: { $0.id == selectedManagedRequestID }) ?? managedRequests.first
+    }
+
+    private var activeIssue: SeerrIssue? {
+        issues.first(where: { $0.id == selectedIssueID }) ?? issues.first
+    }
+
+    private var displayedRequestCount: Int {
+        max(requestTotal, requests.count)
     }
 
     private var visibleTitles: [SeerrTitle] {
@@ -477,11 +793,29 @@ private struct SeerrLibraryView: View {
                     discovery(size: size, margin: margin, spread: spread)
                 }
             case "Manage":
-                manageList
+                if let spread, !dynamicTypeSize.isAccessibilitySize {
+                    bookManageSplit(size: size, margin: margin, spread: spread)
+                } else if spread == nil && size.width >= 680 && !dynamicTypeSize.isAccessibilitySize {
+                    wideFlatManageGrid(size: size, margin: margin)
+                } else {
+                    manageList
+                }
             case "Issues":
-                issuesList
+                if let spread, !dynamicTypeSize.isAccessibilitySize {
+                    bookIssuesSplit(size: size, margin: margin, spread: spread)
+                } else if spread == nil && size.width >= 680 && !dynamicTypeSize.isAccessibilitySize {
+                    wideFlatIssuesGrid(size: size, margin: margin)
+                } else {
+                    issuesList
+                }
             default:
-                requestList
+                if let spread, !dynamicTypeSize.isAccessibilitySize {
+                    bookRequestsSplit(size: size, margin: margin, spread: spread)
+                } else if spread == nil && size.width >= 680 && !dynamicTypeSize.isAccessibilitySize {
+                    wideFlatRequestsGrid(size: size, margin: margin)
+                } else {
+                    requestList
+                }
             }
         }
     }
@@ -502,14 +836,16 @@ private struct SeerrLibraryView: View {
 
     @ViewBuilder private func seerrHeader(size: CGSize, margin: CGFloat, spread: FoldSpread?) -> some View {
         let pageWidth = spread.map { $0.leadingWidth - FoldSpread.gutter }
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             if let spread, !dynamicTypeSize.isAccessibilitySize {
                 let leftWidth = max(0, spread.leadingWidth - FoldSpread.gutter)
                 let rightWidth = max(0, size.width - spread.trailingStart - FoldSpread.gutter)
                 let creaseGap = spread.crease.width + 2 * FoldSpread.gutter
+                let compactPage = leftWidth < 360
                 HStack(alignment: .center, spacing: 0) {
                     sectionPicker
-                        .padding(.leading, margin)
+                        .controlSize(compactPage ? .small : .regular)
+                        .padding(.leading, compactPage ? 12 : margin)
                         .frame(width: leftWidth, alignment: .leading)
                         .clipped()
 
@@ -518,10 +854,14 @@ private struct SeerrLibraryView: View {
                     Group {
                         if showsDiscoverFeedStrip {
                             discoverFeedStrip(leadingMargin: 0, trailingMargin: margin, fadeLeading: false)
+                        } else if section == "Discover" {
+                            searchHeaderSummary(trailingMargin: margin)
                         } else if section == "Manage" {
                             manageFilterStrip(leadingMargin: 0, trailingMargin: margin)
                         } else if section == "Issues" {
                             issueFilterStrip(leadingMargin: 0, trailingMargin: margin)
+                        } else {
+                            myRequestsHeaderSummary(rightWidth: rightWidth, trailingMargin: margin)
                         }
                     }
                     .frame(width: rightWidth, alignment: .leading)
@@ -534,12 +874,14 @@ private struct SeerrLibraryView: View {
                         .padding(.leading, margin)
                     if showsDiscoverFeedStrip {
                         discoverFeedStrip(leadingMargin: 0, trailingMargin: margin, fadeLeading: true)
+                    } else if section == "Discover" {
+                        searchHeaderSummary(trailingMargin: margin)
                     } else if section == "Manage" {
                         manageFilterStrip(leadingMargin: 0, trailingMargin: margin)
                     } else if section == "Issues" {
                         issueFilterStrip(leadingMargin: 0, trailingMargin: margin)
                     } else {
-                        Spacer(minLength: margin)
+                        myRequestsHeaderSummary(rightWidth: size.width * 0.5, trailingMargin: margin)
                     }
                 }
             } else {
@@ -555,6 +897,7 @@ private struct SeerrLibraryView: View {
             }
 
             if api.isSimulatorPreview || actionBanner != nil {
+                let bannerLeading = (spread != nil && !dynamicTypeSize.isAccessibilitySize && (pageWidth ?? 999) < 360) ? 12 : margin
                 HStack(spacing: 10) {
                     if api.isSimulatorPreview {
                         Label("Preview · request changes off", systemImage: "eye")
@@ -571,11 +914,119 @@ private struct SeerrLibraryView: View {
                     }
                     Spacer(minLength: 0)
                 }
-                .padding(.horizontal, margin)
+                .padding(.leading, bannerLeading)
+                .padding(.trailing, spread == nil ? margin : 0)
                 .frame(width: pageWidth, alignment: .leading)
             }
         }
-        .padding(.top, 4)
+        .padding(.top, 2)
+    }
+
+    private func myRequestsHeaderSummary(rightWidth: CGFloat, trailingMargin: CGFloat) -> some View {
+        let total = displayedRequestCount
+        let pendingCount = requests.filter { $0.status == 1 }.count
+        let compact = rightWidth < 360
+        return ScrollView(.horizontal) {
+            HStack(spacing: 6) {
+                HStack(spacing: 5) {
+                    Image(systemName: "tray.full")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.reelBlue)
+                    Text(total == 1 ? "1 request" : "\(total) requests")
+                        .font(.footnote.weight(.semibold))
+                        .monospacedDigit()
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                .padding(.horizontal, 11)
+                .frame(height: 34)
+                .foregroundStyle(Color.reelText)
+                .background(Color.reelSurfaceRaised, in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.reelHairline, lineWidth: 1))
+
+                if pendingCount > 0 {
+                    HStack(spacing: 4) {
+                        Image(systemName: "clock.fill")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(SeerrStatusPalette.pending)
+                        Text("\(pendingCount) pending")
+                            .font(.footnote.weight(.semibold))
+                            .monospacedDigit()
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(height: 34)
+                    .foregroundStyle(Color.reelText)
+                    .background(SeerrStatusPalette.pending.opacity(0.14), in: Capsule())
+                    .overlay(Capsule().strokeBorder(SeerrStatusPalette.pending.opacity(0.35), lineWidth: 1))
+                }
+
+                Button {
+                    ReelHaptics.selection()
+                    section = "Discover"
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "sparkle.magnifyingglass")
+                            .font(.caption.weight(.semibold))
+                        Text(compact ? "Discover" : "Browse Discover")
+                            .font(.footnote.weight(.semibold))
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .padding(.horizontal, 11)
+                    .frame(height: 34)
+                    .foregroundStyle(Color.reelBlue)
+                    .background(Color.reelBlue.opacity(0.14), in: Capsule())
+                    .overlay(Capsule().strokeBorder(Color.reelBlue.opacity(0.35), lineWidth: 1))
+                    .padding(.vertical, 3)
+                    .frame(minHeight: 40)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(ReelCardButtonStyle(scale: 0.96))
+            }
+        }
+        .contentMargins(.leading, 0, for: .scrollContent)
+        .contentMargins(.trailing, trailingMargin, for: .scrollContent)
+        .scrollIndicators(.hidden)
+        .clipped()
+    }
+
+    private func searchHeaderSummary(trailingMargin: CGFloat) -> some View {
+        let count = visibleTitles.count
+        return HStack(spacing: 8) {
+            HStack(spacing: 5) {
+                Image(systemName: "magnifyingglass")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.reelBlue)
+                Text(count == 1 ? "1 result" : "\(count) results")
+                    .font(.footnote.weight(.semibold))
+                    .monospacedDigit()
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .padding(.horizontal, 11)
+            .frame(height: 34)
+            .foregroundStyle(Color.reelText)
+            .background(Color.reelSurfaceRaised, in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.reelHairline, lineWidth: 1))
+
+            Button {
+                ReelHaptics.selection()
+                query = ""
+            } label: {
+                Text("Clear")
+                    .font(.footnote.weight(.semibold))
+                    .padding(.horizontal, 11)
+                    .frame(height: 34)
+                    .foregroundStyle(Color.reelBlue)
+                    .background(Color.reelBlue.opacity(0.14), in: Capsule())
+                    .overlay(Capsule().strokeBorder(Color.reelBlue.opacity(0.35), lineWidth: 1))
+                    .padding(.vertical, 3)
+                    .frame(minHeight: 40)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(ReelCardButtonStyle(scale: 0.96))
+
+            Spacer(minLength: 0)
+        }
+        .padding(.trailing, trailingMargin)
     }
 
     private var seerrListHeader: some View {
@@ -757,30 +1208,107 @@ private struct SeerrLibraryView: View {
             single: false,
             spread: spread
         )
-        let spotlightWidth = spread.map { $0.leadingWidth - margin - FoldSpread.gutter }
-            ?? (size.width - margin * 2)
+        let spotlightWidth = size.width - margin * 2
         return ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 seerrHeader(size: size, margin: margin, spread: spread)
 
                 if visibleTitles.isEmpty {
-                    ContentUnavailableView(
-                        "No titles found",
-                        systemImage: "magnifyingglass",
-                        description: Text(discoverFilter.hideAvailable && !titles.isEmpty
-                            ? "Every loaded title is already in your library. Turn off Hide already available or load more."
-                            : "Try another title or clear the search to discover trending movies and series.")
-                    )
-                    .frame(width: pageWidth)
-                    .frame(maxWidth: .infinity, minHeight: 280, alignment: pageWidth == nil ? .center : .leading)
+                    if let spread, !dynamicTypeSize.isAccessibilitySize {
+                        let leftWidth = max(0, spread.leadingWidth - FoldSpread.gutter)
+                        let rightWidth = max(0, size.width - spread.trailingStart - FoldSpread.gutter)
+                        let creaseGap = spread.crease.width + 2 * FoldSpread.gutter
+                        HStack(alignment: .top, spacing: 0) {
+                            ContentUnavailableView(
+                                "No titles found",
+                                systemImage: "magnifyingglass",
+                                description: Text(discoverFilter.hideAvailable && !titles.isEmpty
+                                    ? "Every loaded title is already in your library. Turn off Hide already available or load more."
+                                    : "Try another title or clear the search to discover trending movies and series.")
+                            )
+                            .frame(width: leftWidth)
+                            .frame(minHeight: 260)
+
+                            Color.clear.frame(width: creaseGap)
+
+                            spotlightExploreCompanionCard(
+                                width: max(200, rightWidth - margin),
+                                height: 196,
+                                compact: rightWidth < 360
+                            )
+                            .padding(.trailing, margin)
+                            .padding(.top, 20)
+                            .frame(width: rightWidth, alignment: .topLeading)
+                        }
+                    } else {
+                        ContentUnavailableView(
+                            "No titles found",
+                            systemImage: "magnifyingglass",
+                            description: Text(discoverFilter.hideAvailable && !titles.isEmpty
+                                ? "Every loaded title is already in your library. Turn off Hide already available or load more."
+                                : "Try another title or clear the search to discover trending movies and series.")
+                        )
+                        .frame(width: pageWidth)
+                        .frame(maxWidth: .infinity, minHeight: 280, alignment: pageWidth == nil ? .center : .leading)
+                    }
                 } else {
                     if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                        discoverFeed == .trending,
                        let featured = visibleTitles.first {
-                        spotlightCard(featured, width: spotlightWidth)
-                            .padding(.leading, margin)
-                            .padding(.trailing, spread == nil ? margin : 0)
+                        if let spread, !dynamicTypeSize.isAccessibilitySize {
+                            let leftWidth = max(0, spread.leadingWidth - FoldSpread.gutter)
+                            let rightWidth = max(0, size.width - spread.trailingStart - FoldSpread.gutter)
+                            let creaseGap = spread.crease.width + 2 * FoldSpread.gutter
+                            let compactPage = leftWidth < 360
+                            let spotlightHeight: CGFloat = compactPage ? 178 : 196
+                            let leftCardWidth = max(200, leftWidth - margin - grid.leadingInset)
+                            let rightCardWidth = max(200, rightWidth - margin)
+                            HStack(alignment: .top, spacing: 0) {
+                                spotlightCard(
+                                    featured,
+                                    rank: 1,
+                                    width: leftCardWidth,
+                                    height: spotlightHeight,
+                                    accessibilityID: "seerrSpotlightCard"
+                                )
+                                .padding(.leading, margin + grid.leadingInset)
+                                .frame(width: leftWidth, alignment: .leading)
+                                .clipped()
+
+                                Color.clear.frame(width: creaseGap)
+
+                                Group {
+                                    if visibleTitles.count >= 2 {
+                                        spotlightCard(
+                                            visibleTitles[1],
+                                            rank: 2,
+                                            width: rightCardWidth,
+                                            height: spotlightHeight,
+                                            accessibilityID: "seerrSpotlightCardSecondary"
+                                        )
+                                    } else {
+                                        spotlightExploreCompanionCard(
+                                            width: rightCardWidth,
+                                            height: spotlightHeight,
+                                            compact: compactPage
+                                        )
+                                    }
+                                }
+                                .padding(.trailing, margin)
+                                .frame(width: rightWidth, alignment: .leading)
+                                .clipped()
+                            }
+                        } else {
+                            spotlightCard(
+                                featured,
+                                rank: 1,
+                                width: spotlightWidth,
+                                height: 196,
+                                accessibilityID: "seerrSpotlightCard"
+                            )
+                            .padding(.horizontal, margin)
                             .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                     }
 
                     LazyVGrid(columns: grid.columns(spacing: 16), alignment: .leading, spacing: 24) {
@@ -827,8 +1355,15 @@ private struct SeerrLibraryView: View {
         .refreshable { await load(reset: true) }
     }
 
-    private func spotlightCard(_ title: SeerrTitle, width: CGFloat) -> some View {
+    private func spotlightCard(
+        _ title: SeerrTitle,
+        rank: Int,
+        width: CGFloat,
+        height: CGFloat,
+        accessibilityID: String
+    ) -> some View {
         let status = title.mediaInfo?.status(is4k: false) ?? 1
+        let compact = width < 310
         return NavigationLink {
             SeerrDetailView(initial: title, api: api, user: user, accountID: accountID)
         } label: {
@@ -838,7 +1373,7 @@ private struct SeerrLibraryView: View {
                     backdrop: title.backdropPath != nil,
                     accountID: accountID
                 )
-                .frame(height: 196)
+                .frame(width: width, height: height)
                 .overlay {
                     LinearGradient(
                         stops: [
@@ -851,9 +1386,9 @@ private struct SeerrLibraryView: View {
                     )
                 }
 
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 6) {
-                        SeerrGlassPill(text: "Trending #1", symbol: "flame.fill", tint: Color.reelBlue)
+                VStack(alignment: .leading, spacing: compact ? 5 : 6) {
+                    WrapLayout(spacing: compact ? 4 : 6, lineSpacing: 4) {
+                        SeerrGlassPill(text: "Trending #\(rank)", symbol: "flame.fill", tint: Color.reelBlue)
                         if let badge = SeerrStatusPalette.badge(for: status) {
                             SeerrGlassPill(text: badge.label, symbol: badge.symbol, tint: badge.color)
                         }
@@ -862,23 +1397,30 @@ private struct SeerrLibraryView: View {
                         }
                     }
                     Text(title.displayTitle)
-                        .font(.title3.bold())
+                        .font(compact ? .headline.bold() : .title3.bold())
                         .foregroundStyle(Color.reelText)
                         .lineLimit(1)
-                    HStack(spacing: 10) {
+                    HStack(spacing: 8) {
                         Text([title.kind?.label ?? "", title.year].filter { !$0.isEmpty }.joined(separator: " · "))
                             .font(.caption.weight(.medium))
                             .foregroundStyle(Color.reelMuted)
-                        Spacer()
-                        Label("Details", systemImage: "chevron.right")
-                            .labelStyle(.titleAndIcon)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(Color.reelBlue)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        if compact {
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color.reelBlue)
+                        } else {
+                            Label("Details", systemImage: "chevron.right")
+                                .labelStyle(.titleAndIcon)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color.reelBlue)
+                        }
                     }
                 }
-                .padding(16)
+                .padding(compact ? 12 : 16)
             }
-            .frame(maxWidth: max(260, width), alignment: .leading)
+            .frame(width: width, height: height, alignment: .bottomLeading)
             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -887,13 +1429,73 @@ private struct SeerrLibraryView: View {
             .shadow(color: .black.opacity(0.35), radius: 14, y: 6)
         }
         .buttonStyle(ReelCardButtonStyle(scale: 0.985))
-        .accessibilityIdentifier("seerrSpotlightCard")
+        .accessibilityIdentifier(accessibilityID)
+    }
+
+    private func spotlightExploreCompanionCard(width: CGFloat, height: CGFloat, compact: Bool) -> some View {
+        VStack(alignment: .leading, spacing: compact ? 8 : 10) {
+            Text("Explore catalog")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Color.reelBlue)
+            Text("Genres, studios & networks")
+                .font(compact ? .headline.bold() : .title3.bold())
+                .foregroundStyle(Color.reelText)
+                .lineLimit(2)
+            Text("Jump straight to curated hubs or refine by rating and year.")
+                .font(.caption)
+                .foregroundStyle(Color.reelMuted)
+                .lineLimit(2)
+            Spacer(minLength: 4)
+            HStack(spacing: 8) {
+                Button {
+                    ReelHaptics.selection()
+                    query = ""
+                    discoverFeed = .genres
+                } label: {
+                    Label("Genres", systemImage: "square.grid.2x2")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 11)
+                        .frame(height: 32)
+                        .foregroundStyle(Color.reelBackground)
+                        .background(Color.reelBlue, in: Capsule())
+                }
+                .buttonStyle(ReelCardButtonStyle(scale: 0.96))
+
+                Button {
+                    ReelHaptics.selection()
+                    query = ""
+                    discoverFeed = .hubs
+                } label: {
+                    Label(compact ? "Studios" : "Studios & Networks", systemImage: "sparkles.tv")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 11)
+                        .frame(height: 32)
+                        .foregroundStyle(Color.reelText)
+                        .background(Color.reelSurfaceRaised, in: Capsule())
+                        .overlay(Capsule().strokeBorder(Color.reelHairlineStrong, lineWidth: 1))
+                }
+                .buttonStyle(ReelCardButtonStyle(scale: 0.96))
+            }
+        }
+        .padding(compact ? 14 : 18)
+        .frame(width: width, height: height, alignment: .topLeading)
+        .background(
+            LinearGradient(
+                colors: [Color.reelSurfaceRaised, Color.reelSurface],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            ),
+            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Color.reelHairlineStrong, lineWidth: 1)
+        )
     }
 
     // MARK: - Genres & Curated Studios / Networks
 
     private func genresDirectory(size: CGSize, margin: CGFloat, spread: FoldSpread?) -> some View {
-        let pageWidth = spread.map { $0.leadingWidth - FoldSpread.gutter }
         let grid = PosterGrid.resolve(
             availableWidth: size.width,
             margin: margin,
@@ -906,16 +1508,56 @@ private struct SeerrLibraryView: View {
             VStack(alignment: .leading, spacing: 16) {
                 seerrHeader(size: size, margin: margin, spread: spread)
 
-                Picker("Genre catalog", selection: $genreKind) {
-                    Text("Movies").tag(SeerrMediaKind.movie)
-                    Text("Series").tag(SeerrMediaKind.tv)
+                if let spread, !dynamicTypeSize.isAccessibilitySize {
+                    let leftWidth = max(0, spread.leadingWidth - FoldSpread.gutter)
+                    let rightWidth = max(0, size.width - spread.trailingStart - FoldSpread.gutter)
+                    let creaseGap = spread.crease.width + 2 * FoldSpread.gutter
+                    let compactPage = leftWidth < 360
+                    HStack(alignment: .center, spacing: 0) {
+                        Picker("Genre catalog", selection: $genreKind) {
+                            Text("Movies").tag(SeerrMediaKind.movie)
+                            Text("Series").tag(SeerrMediaKind.tv)
+                        }
+                        .pickerStyle(.segmented)
+                        .controlSize(compactPage ? .small : .regular)
+                        .padding(.leading, margin + grid.leadingInset)
+                        .frame(width: leftWidth, alignment: .leading)
+                        .accessibilityIdentifier("seerrGenreKindPicker")
+
+                        Color.clear.frame(width: creaseGap)
+
+                        HStack(spacing: 8) {
+                            HStack(spacing: 5) {
+                                Image(systemName: genreKind == .movie ? "film" : "tv")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Color.reelBlue)
+                                Text("\(genreSliders.count) \(genreKind == .movie ? "movie" : "series") genres")
+                                    .font(.footnote.weight(.medium))
+                                    .monospacedDigit()
+                                    .foregroundStyle(Color.reelMuted)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 4)
+                            if rightWidth >= 360 {
+                                Text("Tap a genre to browse")
+                                    .font(.caption)
+                                    .foregroundStyle(Color.reelTertiary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .padding(.trailing, margin)
+                        .frame(width: rightWidth, alignment: .leading)
+                    }
+                } else {
+                    Picker("Genre catalog", selection: $genreKind) {
+                        Text("Movies").tag(SeerrMediaKind.movie)
+                        Text("Series").tag(SeerrMediaKind.tv)
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(.horizontal, margin)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("seerrGenreKindPicker")
                 }
-                .pickerStyle(.segmented)
-                .padding(.leading, margin)
-                .padding(.trailing, spread == nil ? margin : 0)
-                .frame(width: pageWidth, alignment: .leading)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityIdentifier("seerrGenreKindPicker")
 
                 LazyVGrid(
                     columns: grid.columns(spacing: 12),
@@ -975,26 +1617,72 @@ private struct SeerrLibraryView: View {
             single: false,
             spread: spread
         )
-        let pageWidth = spread.map { $0.leadingWidth - FoldSpread.gutter }
         return ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 seerrHeader(size: size, margin: margin, spread: spread)
-                hubSection(title: "TV Networks", hubs: SeerrCuratedHub.networks, grid: grid, margin: margin, pageWidth: pageWidth)
-                hubSection(title: "Film Studios", hubs: SeerrCuratedHub.studios, grid: grid, margin: margin, pageWidth: pageWidth)
+                hubSection(
+                    title: "TV Networks",
+                    unitLabel: "networks",
+                    hubs: SeerrCuratedHub.networks,
+                    grid: grid,
+                    availableWidth: size.width,
+                    margin: margin,
+                    spread: spread
+                )
+                hubSection(
+                    title: "Film Studios",
+                    unitLabel: "studios",
+                    hubs: SeerrCuratedHub.studios,
+                    grid: grid,
+                    availableWidth: size.width,
+                    margin: margin,
+                    spread: spread
+                )
             }
             .padding(.bottom, 24)
         }
     }
 
-    private func hubSection(title: String, hubs: [SeerrCuratedHub], grid: PosterGrid, margin: CGFloat, pageWidth: CGFloat?) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(title)
-                .font(.title3.weight(.bold))
-                .tracking(-0.3)
-                .foregroundStyle(Color.reelText)
-                .padding(.leading, margin)
-                .frame(width: pageWidth, alignment: .leading)
-                .frame(maxWidth: .infinity, alignment: .leading)
+    private func hubSection(
+        title: String,
+        unitLabel: String,
+        hubs: [SeerrCuratedHub],
+        grid: PosterGrid,
+        availableWidth: CGFloat,
+        margin: CGFloat,
+        spread: FoldSpread?
+    ) -> some View {
+        let compactCard = grid.width < 160
+        return VStack(alignment: .leading, spacing: 12) {
+            if let spread, !dynamicTypeSize.isAccessibilitySize {
+                let leftWidth = max(0, spread.leadingWidth - FoldSpread.gutter)
+                let rightWidth = max(0, availableWidth - spread.trailingStart - FoldSpread.gutter)
+                let creaseGap = spread.crease.width + 2 * FoldSpread.gutter
+                HStack(alignment: .firstTextBaseline, spacing: 0) {
+                    Text(title)
+                        .font(.title3.weight(.bold))
+                        .tracking(-0.3)
+                        .foregroundStyle(Color.reelText)
+                        .padding(.leading, margin + grid.leadingInset)
+                        .frame(width: leftWidth, alignment: .leading)
+
+                    Color.clear.frame(width: creaseGap)
+
+                    Text("\(hubs.count) \(unitLabel)")
+                        .font(.caption.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(Color.reelMuted)
+                        .padding(.trailing, margin)
+                        .frame(width: rightWidth, alignment: .trailing)
+                }
+            } else {
+                Text(title)
+                    .font(.title3.weight(.bold))
+                    .tracking(-0.3)
+                    .foregroundStyle(Color.reelText)
+                    .padding(.horizontal, margin)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
             LazyVGrid(
                 columns: grid.columns(spacing: 12),
                 alignment: .leading,
@@ -1004,26 +1692,27 @@ private struct SeerrLibraryView: View {
                     NavigationLink {
                         SeerrCuratedHubBrowseView(hub: hub, api: api, user: user, accountID: accountID)
                     } label: {
-                        HStack(spacing: 12) {
+                        HStack(spacing: compactCard ? 9 : 12) {
                             Image(systemName: hub.symbol)
-                                .font(.title3.weight(.semibold))
+                                .font(compactCard ? .callout.weight(.semibold) : .title3.weight(.semibold))
                                 .foregroundStyle(Color.reelBlue)
-                                .frame(width: 38, height: 38)
-                                .background(Color.reelBlue.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .frame(width: compactCard ? 32 : 38, height: compactCard ? 32 : 38)
+                                .background(Color.reelBlue.opacity(0.14), in: RoundedRectangle(cornerRadius: compactCard ? 8 : 10, style: .continuous))
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(hub.name)
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(Color.reelText)
                                     .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
                                 Text(hub.kind == .movie ? "Studio" : "Network")
                                     .font(.caption2)
                                     .foregroundStyle(Color.reelMuted)
                             }
                             Spacer(minLength: 0)
                         }
-                        .padding(12)
+                        .padding(compactCard ? 10 : 12)
                         .frame(width: grid.width)
-                        .frame(minHeight: 64)
+                        .frame(minHeight: compactCard ? 58 : 64)
                         .background(
                             LinearGradient(
                                 colors: [Color.reelSurfaceRaised, Color.reelSurface],
@@ -1047,7 +1736,757 @@ private struct SeerrLibraryView: View {
         }
     }
 
-    // MARK: - My Requests
+    // MARK: - Book Mode Master-Detail & Wide Flat Grids (My Requests, Manage, Issues)
+
+    private func bookRequestsSplit(size: CGSize, margin: CGFloat, spread: FoldSpread) -> some View {
+        let leftWidth = max(0, spread.leadingWidth - FoldSpread.gutter)
+        let rightWidth = max(0, size.width - spread.trailingStart - FoldSpread.gutter)
+        let creaseGap = spread.crease.width + 2 * FoldSpread.gutter
+        let compactPage = leftWidth < 360
+        let leadingPad: CGFloat = compactPage ? 12 : margin
+        let selected = activeRequest
+
+        return VStack(alignment: .leading, spacing: 8) {
+            seerrHeader(size: size, margin: margin, spread: spread)
+
+            HStack(alignment: .top, spacing: 0) {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        if requests.isEmpty {
+                            ContentUnavailableView(
+                                "Your next request starts here",
+                                systemImage: "tray",
+                                description: Text("Find a title in Discover and request it. Its approval and availability will appear here.")
+                            )
+                            .frame(maxWidth: .infinity, minHeight: 280)
+                        } else {
+                            ForEach(requests) { request in
+                                let isSelected = selected?.id == request.id
+                                HStack(alignment: .center, spacing: 8) {
+                                    SeerrRequestLink(
+                                        request: request,
+                                        api: api,
+                                        user: user,
+                                        accountID: accountID,
+                                        showRequester: user.isAdmin && request.requestedBy?.id != user.id,
+                                        compact: compactPage,
+                                        isSelected: isSelected,
+                                        onSelect: { loaded in
+                                            if let loaded { loadedRequestTitles[request.id] = loaded }
+                                            selectedRequestID = request.id
+                                        },
+                                        onTitleLoaded: { loaded in
+                                            loadedRequestTitles[request.id] = loaded
+                                        }
+                                    )
+                                    if user.canCancel(request) {
+                                        Button { cancelling = request } label: {
+                                            Image(systemName: "xmark.circle")
+                                                .font(.system(size: 18, weight: .medium))
+                                                .foregroundStyle(Color.reelMuted)
+                                                .frame(width: 36, height: 36)
+                                                .contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.plain)
+                                        .disabled(api.isSimulatorPreview || loading || changingRequestID != nil)
+                                        .accessibilityLabel("Cancel pending request")
+                                        .accessibilityIdentifier("seerrCancel-\(request.id)")
+                                    }
+                                }
+                                .padding(compactPage ? 10 : 12)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(
+                                    isSelected ? Color.reelBlue.opacity(0.11) : Color.reelSurface,
+                                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .strokeBorder(
+                                            isSelected ? Color.reelBlue.opacity(0.75) : Color.reelHairline,
+                                            lineWidth: isSelected ? 1.5 : 1
+                                        )
+                                )
+                            }
+                            if requests.count < requestTotal {
+                                Button("Load more requests") { Task { await load(reset: false) } }
+                                    .buttonStyle(QuietButton())
+                                    .frame(maxWidth: .infinity)
+                                    .disabled(loading)
+                                    .accessibilityIdentifier("seerrMoreRequests")
+                            }
+                            feedback
+                        }
+                    }
+                    .padding(.leading, leadingPad)
+                    .padding(.trailing, 0)
+                    .padding(.top, 4)
+                    .padding(.bottom, 24)
+                }
+                .refreshable { await load(reset: true) }
+                .accessibilityIdentifier("seerrRequestsList")
+                .frame(width: leftWidth)
+                .frame(maxHeight: .infinity, alignment: .topLeading)
+                .clipped()
+
+                Color.clear.frame(width: creaseGap)
+
+                bookRequestInspectorPane(
+                    selected: selected,
+                    rightWidth: rightWidth,
+                    margin: margin,
+                    isManage: false
+                )
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+    }
+
+    private func bookManageSplit(size: CGSize, margin: CGFloat, spread: FoldSpread) -> some View {
+        let leftWidth = max(0, spread.leadingWidth - FoldSpread.gutter)
+        let rightWidth = max(0, size.width - spread.trailingStart - FoldSpread.gutter)
+        let creaseGap = spread.crease.width + 2 * FoldSpread.gutter
+        let compactPage = leftWidth < 360
+        let leadingPad: CGFloat = compactPage ? 12 : margin
+        let selected = activeManagedRequest
+
+        return VStack(alignment: .leading, spacing: 8) {
+            seerrHeader(size: size, margin: margin, spread: spread)
+
+            HStack(alignment: .top, spacing: 0) {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        if managedRequests.isEmpty {
+                            ContentUnavailableView(
+                                "Queue is clear",
+                                systemImage: "checkmark.seal",
+                                description: Text("There are no \(manageFilter.label.lowercased()) requests right now.")
+                            )
+                            .frame(maxWidth: .infinity, minHeight: 280)
+                        } else {
+                            ForEach(managedRequests) { request in
+                                let isSelected = selected?.id == request.id
+                                VStack(alignment: .leading, spacing: 10) {
+                                    SeerrRequestLink(
+                                        request: request,
+                                        api: api,
+                                        user: user,
+                                        accountID: accountID,
+                                        showRequester: true,
+                                        compact: compactPage,
+                                        isSelected: isSelected,
+                                        onSelect: { loaded in
+                                            if let loaded { loadedRequestTitles[request.id] = loaded }
+                                            selectedManagedRequestID = request.id
+                                        },
+                                        onTitleLoaded: { loaded in
+                                            loadedRequestTitles[request.id] = loaded
+                                        }
+                                    )
+                                    manageActionButtons(for: request)
+                                }
+                                .padding(compactPage ? 10 : 12)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(
+                                    isSelected ? Color.reelBlue.opacity(0.11) : Color.reelSurface,
+                                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .strokeBorder(
+                                            isSelected ? Color.reelBlue.opacity(0.75) : Color.reelHairline,
+                                            lineWidth: isSelected ? 1.5 : 1
+                                        )
+                                )
+                            }
+                            if managedRequests.count < managedTotal {
+                                Button("Load more requests") { Task { await load(reset: false) } }
+                                    .buttonStyle(QuietButton())
+                                    .frame(maxWidth: .infinity)
+                                    .disabled(loading)
+                            }
+                            feedback
+                        }
+                    }
+                    .padding(.leading, leadingPad)
+                    .padding(.trailing, 0)
+                    .padding(.top, 4)
+                    .padding(.bottom, 24)
+                }
+                .refreshable { await load(reset: true) }
+                .accessibilityIdentifier("seerrManageList")
+                .frame(width: leftWidth)
+                .frame(maxHeight: .infinity, alignment: .topLeading)
+                .clipped()
+
+                Color.clear.frame(width: creaseGap)
+
+                bookRequestInspectorPane(
+                    selected: selected,
+                    rightWidth: rightWidth,
+                    margin: margin,
+                    isManage: true
+                )
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+    }
+
+    private func bookIssuesSplit(size: CGSize, margin: CGFloat, spread: FoldSpread) -> some View {
+        let leftWidth = max(0, spread.leadingWidth - FoldSpread.gutter)
+        let rightWidth = max(0, size.width - spread.trailingStart - FoldSpread.gutter)
+        let creaseGap = spread.crease.width + 2 * FoldSpread.gutter
+        let compactPage = leftWidth < 360
+        let leadingPad: CGFloat = compactPage ? 12 : margin
+        let selected = activeIssue
+
+        return VStack(alignment: .leading, spacing: 8) {
+            seerrHeader(size: size, margin: margin, spread: spread)
+
+            HStack(alignment: .top, spacing: 0) {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        if issues.isEmpty {
+                            ContentUnavailableView(
+                                issueFilter == .open ? "No open issues" : "No resolved issues",
+                                systemImage: "checkmark.bubble",
+                                description: Text(issueFilter == .open ? "Playback and metadata issues reported by users will appear here." : "Resolved issues will appear here.")
+                            )
+                            .frame(maxWidth: .infinity, minHeight: 280)
+                        } else {
+                            ForEach(issues) { issue in
+                                let isSelected = selected?.id == issue.id
+                                Button {
+                                    ReelHaptics.selection()
+                                    selectedIssueID = issue.id
+                                } label: {
+                                    SeerrIssueRow(issue: issue, api: api, accountID: accountID, compact: compactPage)
+                                        .padding(compactPage ? 10 : 12)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(
+                                            isSelected ? Color.reelBlue.opacity(0.11) : Color.reelSurface,
+                                            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        )
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                                .strokeBorder(
+                                                    isSelected ? Color.reelBlue.opacity(0.75) : Color.reelHairline,
+                                                    lineWidth: isSelected ? 1.5 : 1
+                                                )
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("seerrIssueRow-\(issue.id)")
+                                .accessibilityAddTraits(isSelected ? .isSelected : [])
+                            }
+                            if issues.count < issueTotal {
+                                Button("Load more issues") { Task { await load(reset: false) } }
+                                    .buttonStyle(QuietButton())
+                                    .frame(maxWidth: .infinity)
+                                    .disabled(loading)
+                            }
+                            feedback
+                        }
+                    }
+                    .padding(.leading, leadingPad)
+                    .padding(.trailing, 0)
+                    .padding(.top, 4)
+                    .padding(.bottom, 24)
+                }
+                .refreshable { await load(reset: true) }
+                .accessibilityIdentifier("seerrIssuesList")
+                .frame(width: leftWidth)
+                .frame(maxHeight: .infinity, alignment: .topLeading)
+                .clipped()
+
+                Color.clear.frame(width: creaseGap)
+
+                Group {
+                    if let selected {
+                        SeerrIssueDetailView(
+                            issue: selected,
+                            api: api,
+                            user: user,
+                            accountID: accountID,
+                            embeddedInSplitView: true
+                        ) {
+                            Task { await load(reset: true) }
+                        }
+                        .id("split-issue-\(selected.id)")
+                        .padding(.trailing, compactPage ? 0 : max(0, margin - 16))
+                    } else {
+                        bookEmptyIssuesCompanion(margin: margin, compact: compactPage)
+                    }
+                }
+                .frame(width: rightWidth)
+                .frame(maxHeight: .infinity, alignment: .topLeading)
+                .clipped()
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+    }
+
+    @ViewBuilder
+    private func bookRequestInspectorPane(
+        selected: SeerrRequest?,
+        rightWidth: CGFloat,
+        margin: CGFloat,
+        isManage: Bool
+    ) -> some View {
+        let compactPage = rightWidth < 360
+        let trailingOuter: CGFloat = compactPage ? 12 : margin
+        Group {
+            if let selected {
+                if let tmdbId = selected.media?.tmdbId, let kind = selected.kind {
+                    SeerrDetailView(
+                        initial: loadedRequestTitles[selected.id] ?? SeerrTitle(id: tmdbId, mediaType: kind.rawValue),
+                        api: api,
+                        user: user,
+                        accountID: accountID,
+                        embeddedInSplitView: true,
+                        embeddedEdgeInsets: EdgeInsets(top: 4, leading: 0, bottom: 24, trailing: trailingOuter),
+                        onMutated: { Task { await load(reset: true) } }
+                    )
+                    .id("split-request-\(selected.id)")
+                } else {
+                    bookRequestFallbackInspector(selected, margin: trailingOuter)
+                }
+            } else {
+                bookEmptyRequestsCompanion(margin: trailingOuter, isManage: isManage, compact: compactPage)
+            }
+        }
+        .frame(width: rightWidth)
+        .frame(maxHeight: .infinity, alignment: .topLeading)
+        .clipped()
+    }
+
+    private func bookRequestFallbackInspector(_ request: SeerrRequest, margin: CGFloat) -> some View {
+        let badge = SeerrStatusPalette.requestBadge(for: request)
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("\(request.kind?.label ?? "Media") request #\(request.id)")
+                    .font(.title3.bold())
+                    .foregroundStyle(Color.reelText)
+                HStack(spacing: 6) {
+                    SeerrGlassPill(text: request.statusLabel, symbol: badge.symbol, tint: badge.color)
+                    if request.is4k == true {
+                        SeerrGlassPill(text: "4K", tint: Color.reelBlue)
+                    }
+                }
+                if let seasons = request.seasons, !seasons.isEmpty {
+                    Text("Seasons " + seasons.map { String($0.seasonNumber) }.joined(separator: ", "))
+                        .font(.subheadline)
+                        .foregroundStyle(Color.reelMuted)
+                }
+                if let requester = request.requestedBy?.name {
+                    Text("Requested by \(requester)")
+                        .font(.subheadline)
+                        .foregroundStyle(Color.reelMuted)
+                }
+                if let downloads = request.media?.activeDownloads, !downloads.isEmpty {
+                    SeerrDownloadProgressCard(downloads: downloads)
+                }
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.reelSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.reelHairline, lineWidth: 1))
+            .padding(.trailing, margin)
+            .padding(.top, 4)
+        }
+    }
+
+    private func bookEmptyRequestsCompanion(margin: CGFloat, isManage: Bool, compact: Bool) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Image(systemName: isManage ? "checkmark.seal.fill" : "sparkle.magnifyingglass")
+                    .font(.system(size: compact ? 22 : 26, weight: .semibold))
+                    .foregroundStyle(isManage ? SeerrStatusPalette.available : Color.reelBlue)
+                    .frame(width: compact ? 42 : 48, height: compact ? 42 : 48)
+                    .background(
+                        (isManage ? SeerrStatusPalette.available : Color.reelBlue).opacity(0.14),
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    )
+
+                Text(isManage ? "All caught up" : "Ready to discover")
+                    .font(compact ? .headline.bold() : .title3.bold())
+                    .foregroundStyle(Color.reelText)
+
+                Text(isManage
+                    ? "Switch filters above to review approved, processing, or failed requests."
+                    : "Browse trending releases, explore genres, or search for any movie or series to request it.")
+                    .font(.subheadline)
+                    .foregroundStyle(Color.reelMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if isManage {
+                    HStack(spacing: 8) {
+                        Button {
+                            ReelHaptics.selection()
+                            manageFilter = manageFilter == .all ? .pending : .all
+                        } label: {
+                            Text(manageFilter == .all ? "Review pending" : "Show all requests")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(QuietButton())
+                    }
+                } else {
+                    Button {
+                        ReelHaptics.selection()
+                        discoverFeed = .trending
+                        section = "Discover"
+                    } label: {
+                        Label("Browse Trending", systemImage: "flame.fill")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(PrimaryButton())
+
+                    HStack(spacing: 8) {
+                        Button {
+                            ReelHaptics.selection()
+                            discoverFeed = .genres
+                            section = "Discover"
+                        } label: {
+                            Label("Genres", systemImage: "square.grid.2x2")
+                                .font(.caption.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(QuietButton())
+
+                        Button {
+                            ReelHaptics.selection()
+                            discoverFeed = .hubs
+                            section = "Discover"
+                        } label: {
+                            Label(compact ? "Studios" : "Studios & Networks", systemImage: "sparkles.tv")
+                                .font(.caption.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(QuietButton())
+                    }
+                }
+            }
+            .padding(compact ? 16 : 20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                LinearGradient(
+                    colors: [Color.reelSurfaceRaised, Color.reelSurface],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(Color.reelHairline, lineWidth: 1)
+            )
+            .padding(.trailing, margin)
+            .padding(.top, 4)
+        }
+    }
+
+    private func bookEmptyIssuesCompanion(margin: CGFloat, compact: Bool) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Image(systemName: "checkmark.bubble.fill")
+                    .font(.system(size: compact ? 22 : 26, weight: .semibold))
+                    .foregroundStyle(SeerrStatusPalette.available)
+                    .frame(width: compact ? 42 : 48, height: compact ? 42 : 48)
+                    .background(SeerrStatusPalette.available.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                Text(issueFilter == .open ? "Everything looks good" : "No resolved history")
+                    .font(compact ? .headline.bold() : .title3.bold())
+                    .foregroundStyle(Color.reelText)
+
+                Text("Users can report video, audio, or subtitle problems directly from any available title.")
+                    .font(.subheadline)
+                    .foregroundStyle(Color.reelMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Button {
+                    ReelHaptics.selection()
+                    issueFilter = issueFilter == .open ? .resolved : .open
+                } label: {
+                    Text(issueFilter == .open ? "Show resolved" : "Show open")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(QuietButton())
+            }
+            .padding(compact ? 16 : 20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                LinearGradient(
+                    colors: [Color.reelSurfaceRaised, Color.reelSurface],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(Color.reelHairline, lineWidth: 1)
+            )
+            .padding(.trailing, margin)
+            .padding(.top, 4)
+        }
+    }
+
+    private func wideFlatRequestsGrid(size: CGSize, margin: CGFloat) -> some View {
+        let grid = PosterGrid.resolve(
+            availableWidth: size.width,
+            margin: margin,
+            minimum: 340,
+            spacing: 14,
+            single: true,
+            spread: nil,
+            rowMinimum: 340
+        )
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                seerrHeader(size: size, margin: margin, spread: nil)
+
+                if requests.isEmpty {
+                    ContentUnavailableView(
+                        "Your next request starts here",
+                        systemImage: "tray",
+                        description: Text("Find a title in Discover and request it. Its approval and availability will appear here.")
+                    )
+                    .frame(maxWidth: .infinity, minHeight: 280)
+                } else {
+                    LazyVGrid(columns: grid.columns(spacing: 14), alignment: .leading, spacing: 14) {
+                        ForEach(requests) { request in
+                            HStack(alignment: .center, spacing: 10) {
+                                SeerrRequestLink(
+                                    request: request,
+                                    api: api,
+                                    user: user,
+                                    accountID: accountID,
+                                    showRequester: user.isAdmin && request.requestedBy?.id != user.id
+                                )
+                                if user.canCancel(request) {
+                                    Button { cancelling = request } label: {
+                                        Image(systemName: "xmark.circle")
+                                            .font(.system(size: 18, weight: .medium))
+                                            .foregroundStyle(Color.reelMuted)
+                                            .frame(width: 40, height: 40)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(api.isSimulatorPreview || loading || changingRequestID != nil)
+                                    .accessibilityLabel("Cancel pending request")
+                                    .accessibilityIdentifier("seerrCancel-\(request.id)")
+                                }
+                            }
+                            .padding(14)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.reelSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .strokeBorder(Color.reelHairline, lineWidth: 1)
+                            )
+                        }
+                    }
+                    .padding(.horizontal, margin)
+
+                    if requests.count < requestTotal {
+                        HStack {
+                            Spacer()
+                            Button("Load more requests") { Task { await load(reset: false) } }
+                                .buttonStyle(QuietButton())
+                                .disabled(loading)
+                                .accessibilityIdentifier("seerrMoreRequests")
+                            Spacer()
+                        }
+                        .padding(.vertical, 6)
+                    }
+                    feedback
+                }
+            }
+            .padding(.bottom, 28)
+        }
+        .refreshable { await load(reset: true) }
+        .accessibilityIdentifier("seerrRequestsList")
+    }
+
+    private func wideFlatManageGrid(size: CGSize, margin: CGFloat) -> some View {
+        let grid = PosterGrid.resolve(
+            availableWidth: size.width,
+            margin: margin,
+            minimum: 340,
+            spacing: 14,
+            single: true,
+            spread: nil,
+            rowMinimum: 340
+        )
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                seerrHeader(size: size, margin: margin, spread: nil)
+
+                if managedRequests.isEmpty {
+                    ContentUnavailableView(
+                        "Queue is clear",
+                        systemImage: "checkmark.seal",
+                        description: Text("There are no \(manageFilter.label.lowercased()) requests right now.")
+                    )
+                    .frame(maxWidth: .infinity, minHeight: 280)
+                } else {
+                    LazyVGrid(columns: grid.columns(spacing: 14), alignment: .leading, spacing: 14) {
+                        ForEach(managedRequests) { request in
+                            VStack(alignment: .leading, spacing: 10) {
+                                SeerrRequestLink(
+                                    request: request,
+                                    api: api,
+                                    user: user,
+                                    accountID: accountID,
+                                    showRequester: true
+                                )
+                                manageActionButtons(for: request)
+                            }
+                            .padding(14)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.reelSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .strokeBorder(Color.reelHairline, lineWidth: 1)
+                            )
+                        }
+                    }
+                    .padding(.horizontal, margin)
+
+                    if managedRequests.count < managedTotal {
+                        HStack {
+                            Spacer()
+                            Button("Load more requests") { Task { await load(reset: false) } }
+                                .buttonStyle(QuietButton())
+                                .disabled(loading)
+                            Spacer()
+                        }
+                        .padding(.vertical, 6)
+                    }
+                    feedback
+                }
+            }
+            .padding(.bottom, 28)
+        }
+        .refreshable { await load(reset: true) }
+        .accessibilityIdentifier("seerrManageList")
+    }
+
+    private func wideFlatIssuesGrid(size: CGSize, margin: CGFloat) -> some View {
+        let grid = PosterGrid.resolve(
+            availableWidth: size.width,
+            margin: margin,
+            minimum: 340,
+            spacing: 14,
+            single: true,
+            spread: nil,
+            rowMinimum: 340
+        )
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                seerrHeader(size: size, margin: margin, spread: nil)
+
+                if issues.isEmpty {
+                    ContentUnavailableView(
+                        issueFilter == .open ? "No open issues" : "No resolved issues",
+                        systemImage: "checkmark.bubble",
+                        description: Text(issueFilter == .open ? "Playback and metadata issues reported by users will appear here." : "Resolved issues will appear here.")
+                    )
+                    .frame(maxWidth: .infinity, minHeight: 280)
+                } else {
+                    LazyVGrid(columns: grid.columns(spacing: 14), alignment: .leading, spacing: 14) {
+                        ForEach(issues) { issue in
+                            NavigationLink {
+                                SeerrIssueDetailView(issue: issue, api: api, user: user, accountID: accountID) {
+                                    Task { await load(reset: true) }
+                                }
+                            } label: {
+                                SeerrIssueRow(issue: issue, api: api, accountID: accountID)
+                                    .padding(14)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(Color.reelSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                            .strokeBorder(Color.reelHairline, lineWidth: 1)
+                                    )
+                            }
+                            .buttonStyle(ReelCardButtonStyle(scale: 0.985))
+                            .accessibilityIdentifier("seerrIssueRow-\(issue.id)")
+                        }
+                    }
+                    .padding(.horizontal, margin)
+
+                    if issues.count < issueTotal {
+                        HStack {
+                            Spacer()
+                            Button("Load more issues") { Task { await load(reset: false) } }
+                                .buttonStyle(QuietButton())
+                                .disabled(loading)
+                            Spacer()
+                        }
+                        .padding(.vertical, 6)
+                    }
+                    feedback
+                }
+            }
+            .padding(.bottom, 28)
+        }
+        .refreshable { await load(reset: true) }
+        .accessibilityIdentifier("seerrIssuesList")
+    }
+
+    @ViewBuilder
+    private func manageActionButtons(for request: SeerrRequest) -> some View {
+        if user.canApproveOrDecline(request) || user.canRetry(request) {
+            HStack(spacing: 10) {
+                if user.canApproveOrDecline(request) {
+                    Button {
+                        Task { await performManageAction(request, action: .approve) }
+                    } label: {
+                        Label("Approve", systemImage: "checkmark")
+                            .font(.caption.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 36)
+                            .foregroundStyle(Color.reelBackground)
+                            .background(SeerrStatusPalette.available, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(api.isSimulatorPreview || changingRequestID != nil)
+                    .accessibilityIdentifier("seerrApprove-\(request.id)")
+
+                    Button {
+                        Task { await performManageAction(request, action: .decline) }
+                    } label: {
+                        Label("Decline", systemImage: "xmark")
+                            .font(.caption.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 36)
+                            .foregroundStyle(Color.reelText)
+                            .background(SeerrStatusPalette.declined.opacity(0.28), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(SeerrStatusPalette.declined.opacity(0.5), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(api.isSimulatorPreview || changingRequestID != nil)
+                    .accessibilityIdentifier("seerrDecline-\(request.id)")
+                }
+                if user.canRetry(request) {
+                    Button {
+                        Task { await performManageAction(request, action: .retry) }
+                    } label: {
+                        Label("Retry failed", systemImage: "arrow.clockwise")
+                            .font(.caption.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 36)
+                            .foregroundStyle(Color.reelBackground)
+                            .background(Color.reelBlue, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(api.isSimulatorPreview || changingRequestID != nil)
+                    .accessibilityIdentifier("seerrRetry-\(request.id)")
+                }
+            }
+        }
+    }
+
+    // MARK: - My Requests (Compact List)
 
     private var requestList: some View {
         List {
@@ -1097,7 +2536,7 @@ private struct SeerrLibraryView: View {
         .accessibilityIdentifier("seerrRequestsList")
     }
 
-    // MARK: - Admin Manage Queue
+    // MARK: - Admin Manage Queue (Compact List)
 
     private var manageList: some View {
         List {
@@ -1121,52 +2560,7 @@ private struct SeerrLibraryView: View {
                         accountID: accountID,
                         showRequester: true
                     )
-                    if user.canApproveOrDecline(request) || user.canRetry(request) {
-                        HStack(spacing: 10) {
-                            if user.canApproveOrDecline(request) {
-                                Button {
-                                    Task { await performManageAction(request, action: .approve) }
-                                } label: {
-                                    Label("Approve", systemImage: "checkmark")
-                                        .font(.caption.weight(.semibold))
-                                        .frame(maxWidth: .infinity, minHeight: 36)
-                                        .foregroundStyle(Color.reelBackground)
-                                        .background(SeerrStatusPalette.available, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                }
-                                .buttonStyle(.plain)
-                                .disabled(api.isSimulatorPreview || changingRequestID != nil)
-                                .accessibilityIdentifier("seerrApprove-\(request.id)")
-
-                                Button {
-                                    Task { await performManageAction(request, action: .decline) }
-                                } label: {
-                                    Label("Decline", systemImage: "xmark")
-                                        .font(.caption.weight(.semibold))
-                                        .frame(maxWidth: .infinity, minHeight: 36)
-                                        .foregroundStyle(Color.reelText)
-                                        .background(SeerrStatusPalette.declined.opacity(0.28), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(SeerrStatusPalette.declined.opacity(0.5), lineWidth: 1))
-                                }
-                                .buttonStyle(.plain)
-                                .disabled(api.isSimulatorPreview || changingRequestID != nil)
-                                .accessibilityIdentifier("seerrDecline-\(request.id)")
-                            }
-                            if user.canRetry(request) {
-                                Button {
-                                    Task { await performManageAction(request, action: .retry) }
-                                } label: {
-                                    Label("Retry failed", systemImage: "arrow.clockwise")
-                                        .font(.caption.weight(.semibold))
-                                        .frame(maxWidth: .infinity, minHeight: 36)
-                                        .foregroundStyle(Color.reelBackground)
-                                        .background(Color.reelBlue, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                }
-                                .buttonStyle(.plain)
-                                .disabled(api.isSimulatorPreview || changingRequestID != nil)
-                                .accessibilityIdentifier("seerrRetry-\(request.id)")
-                            }
-                        }
-                    }
+                    manageActionButtons(for: request)
                 }
                 .padding(.vertical, 4)
                 .listRowBackground(Color.reelSurface)
@@ -1352,6 +2746,9 @@ private struct SeerrLibraryView: View {
                 let existing = Set(managedRequests.map(\.id))
                 managedRequests.append(contentsOf: result.results.filter { !existing.contains($0.id) })
                 managedTotal = result.pageInfo.results
+                if selectedManagedRequestID == nil || !managedRequests.contains(where: { $0.id == selectedManagedRequestID }) {
+                    selectedManagedRequestID = managedRequests.first?.id
+                }
             case "Issues":
                 let result = try await api.issues(filter: issueFilter.rawValue, skip: issues.count)
                 try Task.checkCancellation()
@@ -1359,6 +2756,9 @@ private struct SeerrLibraryView: View {
                 let existing = Set(issues.map(\.id))
                 issues.append(contentsOf: result.results.filter { !existing.contains($0.id) })
                 issueTotal = result.pageInfo.results
+                if selectedIssueID == nil || !issues.contains(where: { $0.id == selectedIssueID }) {
+                    selectedIssueID = issues.first?.id
+                }
             default:
                 let result = try await api.myRequests(userID: user.id, skip: requests.count)
                 try Task.checkCancellation()
@@ -1366,6 +2766,9 @@ private struct SeerrLibraryView: View {
                 let existing = Set(requests.map(\.id))
                 requests.append(contentsOf: result.results.filter { !existing.contains($0.id) })
                 requestTotal = result.pageInfo.results
+                if selectedRequestID == nil || !requests.contains(where: { $0.id == selectedRequestID }) {
+                    selectedRequestID = requests.first?.id
+                }
             }
         } catch is CancellationError { }
         catch {
@@ -1389,6 +2792,10 @@ private struct SeerrRequestLink: View {
     let user: SeerrUser
     let accountID: String
     var showRequester = false
+    var compact = false
+    var isSelected = false
+    var onSelect: ((SeerrTitle?) -> Void)? = nil
+    var onTitleLoaded: ((SeerrTitle) -> Void)? = nil
 
     @Environment(Session.self) private var session
     @State private var title: SeerrTitle?
@@ -1405,7 +2812,17 @@ private struct SeerrRequestLink: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let id = request.media?.tmdbId, let kind = request.kind {
+            if let onSelect {
+                Button {
+                    ReelHaptics.selection()
+                    onSelect(title)
+                } label: {
+                    label
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("seerrRequest-\(request.id)")
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            } else if let id = request.media?.tmdbId, let kind = request.kind {
                 NavigationLink {
                     SeerrDetailView(initial: title ?? SeerrTitle(id: id, mediaType: kind.rawValue), api: api, user: user, accountID: accountID)
                 } label: {
@@ -1444,22 +2861,24 @@ private struct SeerrRequestLink: View {
             let (loadedTitle, resolved) = await (detailTask, resolvedTask)
             guard !Task.isCancelled else { return }
             title = loadedTitle
+            if let loadedTitle { onTitleLoaded?(loadedTitle) }
             jellyfinItem = resolved
         }
     }
 
     private var label: some View {
         let badge = SeerrStatusPalette.requestBadge(for: request)
-        return HStack(spacing: 14) {
+        return HStack(spacing: compact ? 10 : 14) {
             SeerrArtwork(path: title?.posterPath, accountID: accountID)
-                .frame(width: 60, height: 90)
+                .frame(width: compact ? 50 : 60, height: compact ? 75 : 90)
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: compact ? 4 : 6) {
                 Text(title?.displayTitle ?? "\(request.kind?.label ?? "Media") request #\(request.id)")
-                    .font(.headline)
+                    .font(compact ? .subheadline.weight(.semibold) : .headline)
                     .foregroundStyle(Color.reelText)
                     .lineLimit(2)
-                HStack(spacing: 6) {
+                    .multilineTextAlignment(.leading)
+                WrapLayout(spacing: 5, lineSpacing: 4) {
                     SeerrGlassPill(text: request.statusLabel, symbol: badge.symbol, tint: badge.color)
                     if request.is4k == true {
                         SeerrGlassPill(text: "4K", tint: Color.reelBlue)
@@ -1469,15 +2888,19 @@ private struct SeerrRequestLink: View {
                     Text("Seasons " + seasons.map { String($0.seasonNumber) }.joined(separator: ", "))
                         .font(.caption)
                         .foregroundStyle(Color.reelMuted)
+                        .lineLimit(1)
                 }
                 if showRequester, let requester = request.requestedBy?.name {
                     Text("Requested by \(requester)")
                         .font(.caption2)
                         .foregroundStyle(Color.reelTertiary)
+                        .lineLimit(1)
                 }
             }
+            Spacer(minLength: 0)
         }
-        .padding(.vertical, 5)
+        .padding(.vertical, compact ? 2 : 5)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
     }
 }
@@ -1486,19 +2909,20 @@ private struct SeerrIssueRow: View {
     let issue: SeerrIssue
     let api: SeerrAPI
     let accountID: String
+    var compact = false
     @State private var title: SeerrTitle?
 
     var body: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: compact ? 10 : 14) {
             SeerrArtwork(path: title?.posterPath, accountID: accountID)
-                .frame(width: 52, height: 78)
+                .frame(width: compact ? 44 : 52, height: compact ? 66 : 78)
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: compact ? 4 : 6) {
                 Text(title?.displayTitle ?? "Issue #\(issue.id)")
-                    .font(.headline)
+                    .font(compact ? .subheadline.weight(.semibold) : .headline)
                     .foregroundStyle(Color.reelText)
                     .lineLimit(1)
-                HStack(spacing: 6) {
+                WrapLayout(spacing: 5, lineSpacing: 4) {
                     SeerrGlassPill(
                         text: issue.type.label,
                         symbol: issue.type.symbol,
@@ -1513,6 +2937,7 @@ private struct SeerrIssueRow: View {
                         .font(.caption)
                         .foregroundStyle(Color.reelMuted)
                         .lineLimit(2)
+                        .multilineTextAlignment(.leading)
                 }
                 HStack(spacing: 8) {
                     if let reporter = issue.createdBy?.name {
@@ -1526,8 +2951,11 @@ private struct SeerrIssueRow: View {
                 .font(.caption2)
                 .foregroundStyle(Color.reelTertiary)
             }
+            Spacer(minLength: 0)
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, compact ? 2 : 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
         .task(id: issue.id) {
             if let tmdbID = issue.media?.tmdbId, let kind = issue.media?.mediaType {
                 title = try? await api.detail(id: tmdbID, kind: kind)
@@ -1543,6 +2971,9 @@ struct SeerrDetailView: View {
     let api: SeerrAPI
     let user: SeerrUser
     let accountID: String
+    var embeddedInSplitView: Bool = false
+    var embeddedEdgeInsets: EdgeInsets? = nil
+    var onMutated: (() -> Void)? = nil
 
     @Environment(Session.self) private var session
     @Environment(PlaybackController.self) private var playback
@@ -1620,16 +3051,26 @@ struct SeerrDetailView: View {
     }
 
     var body: some View {
-        GeometryReader { geometry in
-            let spread = FoldSpread(crease: foldCrease, in: geometry.frame(in: .global))
-            if let spread {
-                spreadDetailLayout(spread: spread)
+        Group {
+            if embeddedInSplitView {
+                GeometryReader { geometry in
+                    singleDetailLayout(embedded: true, availableWidth: geometry.size.width)
+                }
+                .background(Color.reelBackground)
             } else {
-                singleDetailLayout
+                GeometryReader { geometry in
+                    let spread = FoldSpread(crease: foldCrease, in: geometry.frame(in: .global))
+                    let margin = AdaptiveLayout.margin(regular: horizontalSizeClass == .regular, width: geometry.size.width)
+                    if let spread {
+                        spreadDetailLayout(spread: spread, margin: margin)
+                    } else {
+                        singleDetailLayout(embedded: false, availableWidth: geometry.size.width)
+                    }
+                }
+                .reelCanvas()
+                .navigationBarTitleDisplayMode(.inline)
             }
         }
-        .background(Color.reelBackground)
-        .navigationBarTitleDisplayMode(.inline)
         .task {
             if user.canRequest(kind, is4k: true) && !user.canRequest(kind) { is4k = true }
             await load()
@@ -1691,6 +3132,7 @@ struct SeerrDetailView: View {
                         try await api.cancel(request, user: user)
                         message = "Request cancelled"
                         await environmentSeerr?.refreshPendingCount()
+                        onMutated?()
                         await load()
                     } catch {
                         self.error = error.localizedDescription
@@ -1700,10 +3142,14 @@ struct SeerrDetailView: View {
         }
     }
 
-    private var singleDetailLayout: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                heroHeader
+    private func singleDetailLayout(embedded: Bool, availableWidth: CGFloat) -> some View {
+        let compactPage = embedded && availableWidth < 360
+        let insets = embedded
+            ? (embeddedEdgeInsets ?? EdgeInsets(top: 16, leading: 16, bottom: 16, trailing: 16))
+            : EdgeInsets(top: 24, leading: 24, bottom: 24, trailing: 24)
+        return ScrollView {
+            VStack(alignment: .leading, spacing: embedded ? 18 : 22) {
+                heroHeader(compactPage: compactPage)
                 watchInReelCTA
                 if !activeDownloads.isEmpty {
                     SeerrDownloadProgressCard(downloads: activeDownloads)
@@ -1718,20 +3164,21 @@ struct SeerrDetailView: View {
                 railSection(title: "Recommendations", items: recommendations)
                 railSection(title: "Similar titles", items: similarTitles)
             }
-            .padding(24)
-            .frame(maxWidth: 1000, alignment: .leading)
+            .padding(insets)
+            .frame(maxWidth: embedded ? .infinity : 1000, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
         .refreshable { await load() }
     }
 
-    private func spreadDetailLayout(spread: FoldSpread) -> some View {
+    private func spreadDetailLayout(spread: FoldSpread, margin: CGFloat) -> some View {
         let leftWidth = max(0, spread.leadingWidth - FoldSpread.gutter)
         let creaseGap = spread.crease.width + 2 * FoldSpread.gutter
+        let compactPage = leftWidth < 360
         return HStack(alignment: .top, spacing: 0) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    heroHeader
+                VStack(alignment: .leading, spacing: compactPage ? 16 : 20) {
+                    heroHeader(compactPage: compactPage)
                     watchInReelCTA
                     if !activeDownloads.isEmpty {
                         SeerrDownloadProgressCard(downloads: activeDownloads)
@@ -1739,7 +3186,9 @@ struct SeerrDetailView: View {
                     overviewBlock
                     reportIssueCTA
                 }
-                .padding(20)
+                .padding(.leading, margin)
+                .padding(.trailing, 0)
+                .padding(.vertical, 18)
             }
             .frame(width: leftWidth)
             .clipped()
@@ -1748,7 +3197,7 @@ struct SeerrDetailView: View {
             Color.clear.frame(width: creaseGap)
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
+                VStack(alignment: .leading, spacing: compactPage ? 18 : 22) {
                     requestControlsSection
                     existingRequestsSection
                     trailersSection
@@ -1757,7 +3206,9 @@ struct SeerrDetailView: View {
                     railSection(title: "Recommendations", items: recommendations)
                     railSection(title: "Similar titles", items: similarTitles)
                 }
-                .padding(20)
+                .padding(.leading, 0)
+                .padding(.trailing, margin)
+                .padding(.vertical, 18)
             }
             .frame(maxWidth: .infinity)
             .clipped()
@@ -1766,15 +3217,20 @@ struct SeerrDetailView: View {
 
     // MARK: - Detail Sections
 
-    private var heroHeader: some View {
-        VStack(alignment: .leading, spacing: 16) {
+    private func heroHeader(compactPage: Bool) -> some View {
+        let backdropHeight: CGFloat = compactPage ? 190 : 230
+        let posterWidth: CGFloat = compactPage ? 74 : 92
+        let posterHeight: CGFloat = compactPage ? 111 : 138
+        let posterRadius: CGFloat = compactPage ? 10 : 12
+
+        return VStack(alignment: .leading, spacing: compactPage ? 12 : 16) {
             ZStack(alignment: .bottomLeading) {
                 SeerrArtwork(
                     path: current.backdropPath ?? current.posterPath,
                     backdrop: current.backdropPath != nil,
                     accountID: accountID
                 )
-                .frame(height: 230)
+                .frame(height: backdropHeight)
                 .overlay {
                     LinearGradient(
                         stops: [
@@ -1788,21 +3244,21 @@ struct SeerrDetailView: View {
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
 
-                HStack(alignment: .bottom, spacing: 16) {
+                HStack(alignment: .bottom, spacing: compactPage ? 12 : 16) {
                     SeerrArtwork(path: current.posterPath, accountID: accountID, placeholderSymbol: kind == .tv ? "tv" : "film")
-                        .frame(width: 92, height: 138)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.reelHairlineStrong, lineWidth: 1))
+                        .frame(width: posterWidth, height: posterHeight)
+                        .clipShape(RoundedRectangle(cornerRadius: posterRadius, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: posterRadius, style: .continuous).strokeBorder(Color.reelHairlineStrong, lineWidth: 1))
                         .shadow(color: .black.opacity(0.55), radius: 14, y: 6)
 
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: compactPage ? 5 : 6) {
                         if let badge = SeerrStatusPalette.badge(for: mediaStatus) {
                             SeerrGlassPill(text: badge.label, symbol: badge.symbol, tint: badge.color)
                         } else if let countdown = current.releaseCountdown() {
                             SeerrGlassPill(text: countdown, symbol: "calendar", tint: Color.reelBlue)
                         }
                         Text(current.displayTitle)
-                            .font(.title.bold())
+                            .font(compactPage ? .title3.bold() : .title.bold())
                             .foregroundStyle(Color.reelText)
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("seerrDetailTitle")
@@ -1815,7 +3271,7 @@ struct SeerrDetailView: View {
                     }
                     Spacer(minLength: 0)
                 }
-                .padding(.horizontal, 14)
+                .padding(.horizontal, compactPage ? 12 : 14)
                 .padding(.bottom, 10)
             }
 
@@ -2014,6 +3470,8 @@ struct SeerrDetailView: View {
                         Spacer()
                         if user.canCancel(request) {
                             Button("Cancel request") { cancelling = request }
+                                .font(.subheadline.weight(.semibold))
+                                .fixedSize()
                                 .disabled(api.isSimulatorPreview || busy)
                                 .accessibilityIdentifier("seerrDetailCancel-\(request.id)")
                         }
@@ -2310,6 +3768,7 @@ struct SeerrDetailView: View {
             selectedSeasons = []
             ReelHaptics.success()
             await environmentSeerr?.refreshPendingCount()
+            onMutated?()
             await load()
             message = "Request sent · " + request.statusLabel
         } catch is CancellationError { }
