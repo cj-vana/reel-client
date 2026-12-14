@@ -2648,7 +2648,7 @@ async function requestsScreen(generation: number, signal: AbortSignal): Promise<
 function renderRequestsPage(cfg: SeerrConfig): void {
   const client = new SeerrClient(cfg.server, cfg.apiKey, config.previewMode);
   const protectedNote = client.protected ? `<p class="protection-note">${icon('shield')}<span>View only: browsing Seerr works, while creating or changing requests and issues is off for remote servers.</span></p>` : '';
-  const searchForm = `<form id="seerr-search-form" class="browse-search search-field" role="search"><label class="sr-only" for="seerr-search">Search Seerr</label>${icon('search')}<input id="seerr-search" name="query" type="search" autocomplete="off" placeholder="Search movies and series to request…" value="${escape(seerrQuery)}" />${seerrQuery ? '<button type="button" class="text-button" data-action="seerr-clear-search">Clear</button>' : ''}<button class="icon-button" type="submit" aria-label="Search Seerr">${icon('arrow')}</button></form>`;
+  const searchForm = `<form id="seerr-search-form" class="browse-search search-field" role="search"><label class="sr-only" for="seerr-search">Search Seerr</label>${icon('search')}<input id="seerr-search" name="query" type="search" autocomplete="off" placeholder="Search movies and series…" value="${escape(seerrQuery)}" />${seerrQuery ? '<button type="button" class="text-button" data-action="seerr-clear-search">Clear</button>' : ''}<button class="icon-button" type="submit" aria-label="Search Seerr">${icon('arrow')}</button></form>`;
 
   const canManage = seerrCanManageRequests(cfg.user);
   const showIssuesTab = !cfg.user || cfg.user.permissions === undefined || seerrCanViewIssues(cfg.user) || seerrCanCreateIssues(cfg.user) || seerrCanManageIssues(cfg.user);
@@ -2769,8 +2769,10 @@ function renderRequestsPage(cfg: SeerrConfig): void {
     bodyHtml = `${spotlightHtml}${filtersHtml}<section class="shelf"><header><h2>${escape(sectionTitle)}</h2></header>${grid}${loadMore}</section>`;
   }
 
+  const captionText = `${cfg.user ? seerrUserName(cfg.user) + ' · ' : ''}${cfg.server}`;
   const headerExtra = `<div class="requests-header-actions">${button('seerr-refresh', 'Refresh', 'refresh', 'button quiet')}${button('seerr-disconnect', 'Disconnect', undefined, 'button quiet')}</div>`;
-  show(`<section class="requests-page">${header('Requests', `${cfg.user ? seerrUserName(cfg.user) + ' · ' : ''}${cfg.server}`, headerExtra)}<div class="requests-bar">${searchForm}${protectedNote}${seerrError ? `<p class="form-error" role="alert">${escape(seerrError)}</p>` : ''}</div>${tabsHtml}${bodyHtml}</section>`);
+  const noticesHtml = `${protectedNote}${seerrError ? `<p class="form-error" role="alert">${escape(seerrError)}</p>` : ''}`;
+  show(`<section class="requests-page"><div class="requests-chrome"><header class="requests-header"><div class="requests-title-group"><h1>Requests</h1><span class="requests-caption" title="${escape(captionText)}">${escape(captionText)}</span></div>${searchForm}${headerExtra}</header>${tabsHtml}${noticesHtml ? `<div class="requests-notices">${noticesHtml}</div>` : ''}</div>${bodyHtml}</section>`);
 }
 
 async function seerrDetailScreen(id: number, kind: SeerrMediaKind, generation: number, signal: AbortSignal): Promise<void> {
@@ -3855,7 +3857,7 @@ app.addEventListener('change', event => {
   if (field.id === 'browse-direction' && (field.value === 'Ascending' || field.value === 'Descending')) void track(browser.change({ direction: field.value }));
   if (field.id === 'browse-genre') void track(browser.change({ genreId: field.value }));
   if (field.id === 'browse-watch' && (field.value === 'Any' || field.value === 'Watched' || field.value === 'Unwatched')) void track(browser.change({ watchStatus: field.value }));
-  if (field.id === 'browse-library') void navigate({ ...route, library: field.value, scrollY: 0, focus: undefined, focusId: 'browse-library' }, false);
+  if (field.id === 'browse-library' || field.id === 'browse-library-quick') void navigate({ ...route, library: field.value, scrollY: 0, focus: undefined, focusId: field.id }, false);
   if (field.id === 'quality') { quality = Number(field.value); storage.setItem('reel.quality', String(quality)); saveDesktopPreferences(); }
   // The control reads "Private viewing", so on means progress is not sent; the stored value still means "send".
   if (field.id === 'history') { history = !field.checked; if (!history) player.reports.discard(); storage.setItem('reel.history', String(history)); updateAPI(); saveDesktopPreferences(); }

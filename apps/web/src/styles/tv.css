@@ -285,7 +285,7 @@ html[data-layout="tv"] .favorite-mark { top: .5rem; right: .5rem; }
 /* Library and search: one row holds the categories, Filters and the collection search; the grid sits below.
    Controls made for a pointer (view style, the loaded count, multi-select, Back and Refresh) give way to the
    remote: Back is the remote's own key and opening a tab loads it fresh. */
-html[data-layout="tv"] .browse-heading { padding: 0 var(--safe-x) .9rem; }
+html[data-layout="tv"] .browse-heading { padding: 0 var(--safe-x) .65rem; }
 html[data-layout="tv"] .browse-heading h1 { font-size: 2.15rem; }
 html[data-layout="tv"] .browse-heading p { margin-top: .25rem; font-size: 1rem; }
 html[data-layout="tv"] .browse-heading-actions,
@@ -293,7 +293,7 @@ html[data-layout="tv"] .browse-view,
 html[data-layout="tv"] .browse-selection-bar { display: none; }
 html[data-layout="tv"] .browse-count,
 html[data-layout="tv"] .browse-filter-summary.count-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
-html[data-layout="tv"] .browse-bar { position: relative; padding: 0 var(--safe-x); background: transparent; -webkit-backdrop-filter: none; backdrop-filter: none; }
+html[data-layout="tv"] .browse-bar { position: relative; padding: 0 var(--safe-x); border-bottom: 0; background: transparent; -webkit-backdrop-filter: none; backdrop-filter: none; }
 /* The open Filters sheet hangs from the control row, so the line of active filters that appears below the row
    when a filter turns on never moves it under the remote's focus. The sheet covers that line while it is open
    (main.ts makes it inert then) and Back uncovers it. */
@@ -976,8 +976,22 @@ html[data-layout="tv"] .seerr-mini-main:focus-visible { outline: 3px solid var(-
 html[data-layout="tv"] .seerr-poster-btn:focus-visible { outline: none; transform: scale(1.06); z-index: 2; }
 html[data-layout="tv"] .seerr-poster-btn:focus-visible .seerr-poster-frame { outline: none; box-shadow: 0 0 0 3px var(--text), var(--lift); }
 html[data-layout="tv"] .seerr-poster-grid { grid-template-columns: repeat(auto-fill, minmax(var(--poster), 1fr)); gap: 1.5rem 1.25rem; padding: .75rem var(--safe-x); }
-html[data-layout="tv"] .seerr-tabs { padding: .5rem var(--safe-x) 1rem; }
-html[data-layout="tv"] .seerr-spotlight { margin: 0 var(--safe-x) 1.5rem; min-height: 16rem; }
+html[data-layout="tv"] .requests-chrome {
+  position: relative;
+  gap: .6rem;
+  padding: 0 var(--safe-x) .65rem;
+  border-bottom: 0;
+  background: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+html[data-layout="tv"] .requests-header { gap: .75rem 1rem; }
+html[data-layout="tv"] .requests-title-group h1 { font-size: 2.15rem; }
+html[data-layout="tv"] .requests-caption { max-width: 22rem; font-size: .95rem; }
+html[data-layout="tv"] .requests-chrome .browse-search { order: 0; margin-left: 0; }
+html[data-layout="tv"] .requests-chrome .seerr-tabs { margin: 0 calc(-1 * var(--safe-x)); padding: .4rem var(--safe-x) .5rem; }
+html[data-layout="tv"] .seerr-tab { min-height: 2.4rem; padding: 0 1.15rem; font-size: .95rem; }
+html[data-layout="tv"] .seerr-spotlight { margin: 0 var(--safe-x) 1.25rem; min-height: 14.5rem; }
 html[data-layout="tv"] .seerr-spotlight-content { padding: 1.5rem 2rem; max-width: 40rem; }
 html[data-layout="tv"] .seerr-spotlight-content h2 { font-size: 2rem; }
 html[data-layout="tv"] .seerr-genre-grid,

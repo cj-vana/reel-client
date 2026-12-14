@@ -262,14 +262,28 @@
 .browse-page { position: relative; padding-bottom: 48px; }
 .browse-heading {
   display: flex;
-  align-items: flex-end;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  padding: 36px var(--gutter) 12px;
+  gap: 8px 12px;
+  padding: 0;
 }
-.browse-heading h1 { font-size: 2rem; letter-spacing: -.03em; overflow-wrap: anywhere; }
-.browse-heading p { margin-top: 4px; color: var(--text-2); font-size: .875rem; }
-.browse-heading-actions { display: flex; flex-shrink: 0; gap: 8px; }
+.browse-title-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  min-width: 0;
+  margin-right: auto;
+}
+.browse-heading h1 { font-size: 1.5rem; line-height: 1.15; letter-spacing: -.03em; overflow-wrap: anywhere; }
+@media (min-width: 1200px) {
+  html:not([data-layout="tv"]) .browse-heading h1 { font-size: 1.625rem; }
+}
+.browse-heading p { margin-top: 2px; color: var(--text-2); font-size: .8125rem; }
+.browse-heading-sub { margin: 0; color: var(--text-2); font-size: .8125rem; }
+.browse-heading-controls { display: flex; flex-shrink: 0; align-items: center; gap: 6px; }
+.browse-heading-actions { display: flex; flex-shrink: 0; gap: 6px; }
 .browse-compact-action { width: 44px; padding: 0; border-radius: 50%; }
 .browse-compact-action .browse-action-label {
   position: absolute;
@@ -282,42 +296,54 @@
 .browse-compact-action svg { width: 20px; height: 20px; }
 .browse-compact-action[aria-pressed="true"] { background: var(--translucent-hover); color: var(--text); }
 
-/* The bar holding search, categories, filters and view stays reachable while browsing. */
+/* The slim sticky bar combines title, count, inline search, categories, library picker and filters. */
 .browse-bar {
   position: -webkit-sticky;
   position: sticky;
   top: 0;
   z-index: 10;
   display: grid;
-  gap: 10px;
-  padding: 10px var(--gutter) 12px;
+  gap: 8px;
+  padding: 12px var(--gutter) 8px;
+  border-bottom: 1px solid var(--hairline);
   background: #0c0c0ef2;
   -webkit-backdrop-filter: blur(20px);
   backdrop-filter: blur(20px);
 }
+html[data-platform="desktop"][data-os="mac"]:not([data-layout="tv"]) .browse-bar { padding-top: 22px; }
 .browse-bar-row {
   display: flex;
   align-items: center;
   gap: 10px;
   min-width: 0;
 }
-.browse-search { flex: 1 1 auto; min-width: 240px; max-width: 560px; }
-@media (max-width: 1199px) {
-  .browse-bar-row { flex-wrap: wrap; }
-  .browse-search { flex-basis: 100%; min-width: 0; max-width: none; }
-  .browse-categories { flex: 1 1 0; }
+.browse-search { flex: 1 1 auto; min-width: 180px; max-width: 480px; }
+html:not([data-layout="tv"]) .browse-bar .browse-search {
+  flex: 0 1 280px;
+  min-width: 168px;
+  max-width: 340px;
+  min-height: 40px;
+  gap: 8px;
+  padding: 0 4px 0 12px;
 }
-/* Laptop widths: search, six chips, Filters and the view toggle do not fit on one row, and a mouse wheel
-   cannot scroll the chips sideways, so the field takes its own row as on a tablet. */
-@media (min-width: 1200px) and (max-width: 1599px) {
-  html:not([data-layout="tv"]) .browse-bar-row { flex-wrap: wrap; }
-  html:not([data-layout="tv"]) .browse-search { flex-basis: 100%; min-width: 0; max-width: none; }
-  html:not([data-layout="tv"]) .browse-categories { flex: 1 1 0; }
+html:not([data-layout="tv"]) .browse-bar .browse-search input:not([type="checkbox"]) { min-height: 38px; font-size: .875rem; }
+html:not([data-layout="tv"]) .browse-bar .browse-search .icon-button { width: 34px; height: 34px; }
+html:not([data-layout="tv"]) .browse-bar .browse-search .text-button { min-height: 34px; font-size: .8125rem; }
+html:not([data-layout="tv"]) .browse-kind-search .browse-bar .browse-search { flex: 1 1 260px; max-width: 480px; }
+@media (min-width: 1600px) {
+  html:not([data-layout="tv"]) .browse-bar .browse-search { flex-basis: 340px; max-width: 400px; }
+}
+@media (min-width: 768px) and (max-width: 1199px) {
+  html:not([data-layout="tv"]) .browse-bar .browse-search { flex: 0 1 244px; min-width: 152px; max-width: 280px; }
+  html:not([data-layout="tv"]) .browse-categories { gap: 5px; }
+  html:not([data-layout="tv"]) .browse-category { padding: 0 11px; }
+  html:not([data-layout="tv"]) .browse-library-select { padding: 0 28px 0 12px; font-size: .8125rem; }
 }
 .browse-search .text-button { flex-shrink: 0; }
 .browse-categories {
   display: flex;
-  gap: 8px;
+  flex: 1 1 0;
+  gap: 6px;
   min-width: 0;
   overflow-x: auto;
   scrollbar-width: none;
@@ -330,17 +356,42 @@
   gap: 8px;
   margin-left: auto;
 }
+.browse-toolbar:first-child { margin-left: 0; }
+.browse-library-select {
+  width: auto;
+  min-width: 0;
+  max-width: 176px;
+  min-height: 44px;
+  height: 44px;
+  padding: 0 32px 0 14px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-pill);
+  background-color: var(--raised-2);
+  background-position: right 10px center;
+  background-size: 14px 14px;
+  color: var(--text);
+  font-size: .875rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.browse-library-select.is-active {
+  border-color: var(--hairline-strong);
+  background-color: var(--translucent-hover);
+}
+@media (hover: hover) {
+  .browse-library-select:hover { background-color: var(--raised-3); }
+}
 .browse-view { display: flex; gap: 4px; padding: 0; }
 .browse-filters > summary {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   min-width: 44px;
   min-height: 44px;
   padding: 0 14px;
-  border-radius: var(--radius-control);
+  border-radius: var(--radius-pill);
   background: var(--raised-2);
-  font-size: .9375rem;
+  font-size: .875rem;
   font-weight: 600;
   list-style: none;
   cursor: pointer;
@@ -426,17 +477,26 @@
 /* The filter summary carries the active filters, the count while it says something, and Clear filters. */
 .browse-filter-summary,
 .browse-options-error {
-  display: flex;
+  display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 12px;
+  gap: 4px 8px;
   padding: 0 var(--gutter);
   color: var(--text-2);
-  font-size: .875rem;
+  font-size: .8125rem;
 }
-.browse-options-error { color: var(--warning); }
+.browse-options-error { display: flex; color: var(--warning); font-size: .875rem; }
 .browse-bar .browse-filter-summary { padding: 0; }
+.browse-bar .browse-filter-summary p { margin-top: 0; }
 .browse-filter-summary > p:first-child:not(.browse-count) { color: var(--text); font-weight: 600; }
+.browse-filter-summary .text-button {
+  min-height: 26px;
+  padding: 0 8px;
+  border-radius: var(--radius-pill);
+  background: var(--raised-2);
+  color: var(--text);
+  font-size: .75rem;
+}
 .browse-count { font-variant-numeric: tabular-nums; }
 /* A quiet count (or a summary with nothing to show) leaves the layout but stays a live status, and shows
    itself again if focus is moved to it when a title disappears. */
@@ -515,11 +575,11 @@ html:not([data-layout="tv"]) .browse-empty p { text-wrap: balance; }
 html[data-layout="tv"] .browse-empty .empty-icon { display: none; }
 .browse-pagination { display: flex; justify-content: center; padding: 32px var(--gutter) 0; }
 
-.browse-results { padding: 12px var(--gutter) 0; }
+.browse-results { padding: 6px var(--gutter) 0; }
 .browse-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-  gap: 28px var(--row-gap);
+  gap: 22px var(--row-gap);
 }
 .browse-item { position: relative; min-width: 0; }
 .browse-item .browse-card { width: 100%; }
@@ -596,15 +656,31 @@ html[data-layout="tv"] .browse-empty .empty-icon { display: none; }
   html:not([data-layout="tv"]) .browse-grid { grid-template-columns: repeat(auto-fill, minmax(204px, 1fr)); }
 }
 @media (max-width: 767px) {
-  .browse-heading { padding-top: 16px; padding-bottom: 8px; }
-  .browse-heading h1 { font-size: 1.75rem; }
-  .browse-bar { position: relative; padding-top: 4px; padding-bottom: 8px; background: transparent; -webkit-backdrop-filter: none; backdrop-filter: none; }
-  .browse-search { max-width: none; }
-  .browse-bar-row { flex-wrap: wrap; }
-  .browse-categories { margin: 0 calc(-1 * var(--gutter)); padding: 0 var(--gutter); }
-  .browse-toolbar { margin-left: 0; width: 100%; }
-  .browse-toolbar .browse-view { margin-left: auto; }
+  .browse-bar {
+    position: relative;
+    gap: 6px;
+    padding: 8px var(--gutter) 6px;
+    border-bottom: 0;
+    background: transparent;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  .browse-heading { gap: 6px 8px; padding: 0; }
+  .browse-title-group { order: 1; flex: 1 1 auto; gap: 2px 8px; }
+  .browse-heading h1 { font-size: 1.375rem; }
+  .browse-heading-controls { order: 2; gap: 4px; }
+  html:not([data-layout="tv"]) .browse-bar .browse-search {
+    order: 3;
+    flex: 1 0 100%;
+    min-width: 0;
+    max-width: none;
+  }
+  .browse-bar-row { flex-wrap: wrap; gap: 6px; }
+  .browse-categories { flex: 1 0 100%; margin: 0 calc(-1 * var(--gutter)); padding: 0 var(--gutter); }
+  .browse-toolbar { margin-left: 0; width: 100%; flex-wrap: wrap; gap: 6px; }
+  .browse-library-select { flex: 0 1 auto; max-width: 180px; padding: 0 28px 0 12px; font-size: .8125rem; }
   .browse-controls { grid-template-columns: minmax(0, 1fr); padding: 14px; }
+  .browse-results { padding-top: 4px; }
   /* Phones: while selecting, the actions float above the tab bar and the grid makes room for them. */
   html:not([data-layout="tv"]) .browse-bar .browse-selection-bar {
     position: fixed;
@@ -619,7 +695,7 @@ html[data-layout="tv"] .browse-empty .empty-icon { display: none; }
   html:not([data-layout="tv"]) .browse-page.is-selecting { padding-bottom: 168px; }
   /* The open sheet shows which menu is open; its button in the icon row keeps its quiet look. */
   html:not([data-layout="tv"]) .detail-intro .actions .detail-menu[open] > .button.glass { background: transparent; }
-  .browse-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px 10px; }
+  .browse-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px 10px; }
   .browse-item-copy strong { font-size: .8125rem; }
   .browse-subtitle,
   .browse-date { font-size: .75rem; }
@@ -1248,28 +1324,34 @@ html:not([data-layout="tv"]) .settings-panel .checkbox.switch + p { margin-top: 
 .browse-az {
   display: flex;
   flex-wrap: nowrap;
-  gap: 2px;
+  align-items: center;
+  gap: 1px;
+  height: 28px;
   overflow-x: auto;
-  margin: 0 var(--gutter) 12px;
-  padding: 4px 6px;
+  margin: 4px var(--gutter) 4px;
+  padding: 0 4px;
+  border: 0;
   border-radius: var(--radius-pill);
-  background: var(--raised);
+  background: #f4f4f60a;
   scrollbar-width: none;
 }
 .browse-az::-webkit-scrollbar { display: none; }
 .browse-az-key {
-  flex: 1 0 24px;
-  min-height: 28px;
-  padding: 0 4px;
+  flex: 1 0 22px;
+  height: 24px;
+  min-height: 24px;
+  padding: 0 3px;
   border-radius: var(--radius-pill);
   color: var(--text-3);
-  font-size: .75rem;
+  font-size: .6875rem;
   font-weight: 600;
+  line-height: 24px;
   text-align: center;
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
 .browse-az-key.has-items { color: var(--text); }
 @media (hover: hover) {
-  .browse-az-key:hover { background: var(--raised-2); color: var(--text); }
+  .browse-az-key:hover { background: var(--translucent); color: var(--text); }
 }
 @media (max-width: 500px) {
   .browse-surprise-btn { display: none; }
@@ -1359,7 +1441,71 @@ html:not([data-layout="tv"]) .settings-panel .checkbox.switch + p { margin-top: 
 .seerr-detail-page,
 .seerr-collection-page,
 .seerr-person-page { padding-bottom: 56px; min-width: 0; }
-.requests-header-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.requests-chrome {
+  position: -webkit-sticky;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: grid;
+  gap: 8px;
+  padding: 12px var(--gutter) 8px;
+  border-bottom: 1px solid var(--hairline);
+  background: #0c0c0ef2;
+  -webkit-backdrop-filter: blur(20px);
+  backdrop-filter: blur(20px);
+}
+html[data-platform="desktop"][data-os="mac"]:not([data-layout="tv"]) .requests-chrome { padding-top: 22px; }
+.requests-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  min-width: 0;
+}
+.requests-title-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  min-width: 0;
+  margin-right: auto;
+}
+.requests-title-group h1 { font-size: 1.5rem; line-height: 1.15; letter-spacing: -.03em; }
+@media (min-width: 1200px) {
+  html:not([data-layout="tv"]) .requests-title-group h1 { font-size: 1.625rem; }
+}
+.requests-caption {
+  max-width: 240px;
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: .8125rem;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+html:not([data-layout="tv"]) .requests-chrome .browse-search {
+  flex: 0 1 300px;
+  min-width: 170px;
+  max-width: 360px;
+  min-height: 40px;
+  gap: 8px;
+  padding: 0 4px 0 12px;
+}
+html:not([data-layout="tv"]) .requests-chrome .browse-search input:not([type="checkbox"]) { min-height: 38px; font-size: .875rem; }
+html:not([data-layout="tv"]) .requests-chrome .browse-search .icon-button { width: 34px; height: 34px; }
+html:not([data-layout="tv"]) .requests-chrome .browse-search .text-button { min-height: 34px; font-size: .8125rem; }
+@media (min-width: 768px) and (max-width: 1199px) {
+  html:not([data-layout="tv"]) .requests-caption { display: none; }
+  html:not([data-layout="tv"]) .requests-chrome .browse-search { flex: 1 1 180px; min-width: 160px; max-width: 280px; }
+}
+.requests-header-actions { display: flex; flex-shrink: 0; flex-wrap: wrap; align-items: center; gap: 6px; }
+html:not([data-layout="tv"]) .requests-header-actions .button {
+  min-height: 38px;
+  padding: 0 13px;
+  border-radius: var(--radius-pill);
+  font-size: .8125rem;
+}
+.requests-notices { display: grid; gap: 6px; }
 .seerr-auth-tabs {
   display: flex;
   flex-wrap: wrap;
@@ -1367,8 +1513,8 @@ html:not([data-layout="tv"]) .settings-panel .checkbox.switch + p { margin-top: 
   margin-bottom: 4px;
 }
 .seerr-auth-tab {
-  min-height: 36px;
-  padding: 0 14px;
+  min-height: 34px;
+  padding: 0 13px;
   border-radius: var(--radius-pill);
   background: var(--raised-2);
   color: var(--text-2);
@@ -1377,51 +1523,42 @@ html:not([data-layout="tv"]) .settings-panel .checkbox.switch + p { margin-top: 
 }
 .seerr-auth-tab[aria-pressed="true"] { background: var(--primary); color: var(--on-primary); }
 
-.requests-bar {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 12px;
-  padding: 0 var(--gutter) 16px;
-  max-width: 100%;
-  min-width: 0;
-}
-.requests-bar .browse-search { max-width: 600px; }
 .seerr-tabs {
   display: flex;
   flex-wrap: nowrap;
-  gap: 8px;
+  gap: 6px;
   overflow-x: auto;
-  padding: 2px var(--gutter) 14px;
+  padding: 0;
   scrollbar-width: none;
 }
 .seerr-tabs::-webkit-scrollbar { display: none; }
 .seerr-tab {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex: 0 0 auto;
-  min-height: 40px;
-  padding: 0 16px;
+  min-height: 34px;
+  padding: 0 13px;
   border-radius: var(--radius-pill);
   background: var(--raised);
   color: var(--text-2);
-  font-size: .875rem;
+  font-size: .8125rem;
   font-weight: 600;
   white-space: nowrap;
   transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
-.seerr-tab svg { width: 16px; height: 16px; }
+.seerr-tab svg { width: 15px; height: 15px; }
 .seerr-tab[aria-pressed="true"] { background: var(--primary); color: var(--on-primary); }
 .seerr-tab-badge {
   display: inline-grid;
   place-items: center;
-  min-width: 20px;
-  height: 20px;
-  padding: 0 6px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
   border-radius: var(--radius-pill);
   background: var(--accent);
   color: var(--on-accent);
-  font-size: .75rem;
+  font-size: .6875rem;
   font-weight: 700;
 }
 @media (hover: hover) {
@@ -1432,39 +1569,39 @@ html:not([data-layout="tv"]) .settings-panel .checkbox.switch + p { margin-top: 
   display: flex;
   flex-wrap: wrap;
   align-items: flex-end;
-  gap: 10px 14px;
-  padding: 0 var(--gutter) 16px;
+  gap: 8px 12px;
+  padding: 8px var(--gutter) 10px;
 }
 .seerr-filters-bar label {
   display: grid;
   gap: 4px;
-  min-width: 140px;
-  flex: 0 1 180px;
+  min-width: 132px;
+  flex: 0 1 172px;
   font-size: .75rem;
   color: var(--text-2);
 }
-.seerr-filters-bar select { min-height: 40px; font-size: .875rem; }
+.seerr-filters-bar select { min-height: 36px; font-size: .8125rem; }
 .seerr-filters-bar .checkbox {
   display: inline-flex;
   flex: 0 0 auto;
   min-width: 0;
-  min-height: 40px;
+  min-height: 36px;
   padding: 0 12px;
   border-radius: var(--radius-control);
   background: var(--raised);
-  font-size: .875rem;
+  font-size: .8125rem;
   color: var(--text);
 }
 
 /* Featured Spotlight Banner at top of Seerr Discover. */
 .seerr-spotlight {
   position: relative;
-  margin: 0 var(--gutter) 28px;
+  margin: 12px var(--gutter) 16px;
   border: 1px solid var(--hairline);
   border-radius: var(--radius-panel);
   overflow: hidden;
   background: var(--raised);
-  min-height: 300px;
+  min-height: 236px;
   display: flex;
   align-items: flex-end;
 }
@@ -1496,12 +1633,12 @@ html:not([data-layout="tv"]) .settings-panel .checkbox.switch + p { margin-top: 
   position: relative;
   z-index: 1;
   display: grid;
-  gap: 10px;
+  gap: 8px;
   max-width: 560px;
-  padding: 32px;
+  padding: 22px 26px;
 }
 .seerr-spotlight-content h2 {
-  font-size: 2rem;
+  font-size: 1.75rem;
   font-weight: 800;
   letter-spacing: -.03em;
   line-height: 1.08;
@@ -1515,6 +1652,8 @@ html:not([data-layout="tv"]) .settings-panel .checkbox.switch + p { margin-top: 
   font-size: .9375rem;
   line-height: 1.5;
 }
+.requests-page .shelf { margin-top: 16px; }
+.requests-page .shelf > header { margin-bottom: 10px; }
 
 /* Cinematic Poster Cards with overlaid status, 4K and countdown pills (Chromium 87 safe). */
 .seerr-poster-grid {
@@ -2018,9 +2157,29 @@ html:not([data-layout="tv"]) .settings-panel .checkbox.switch + p { margin-top: 
 .seerr-mini-main small { color: var(--text-2); font-size: .75rem; }
 
 @media (max-width: 767px) {
-  .seerr-spotlight { min-height: 240px; margin-bottom: 20px; }
-  .seerr-spotlight-content { padding: 20px; }
-  .seerr-spotlight-content h2 { font-size: 1.5rem; }
+  .requests-chrome {
+    position: relative;
+    gap: 6px;
+    padding: 8px var(--gutter) 6px;
+    border-bottom: 0;
+    background: transparent;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  .requests-title-group { order: 1; flex: 1 1 auto; }
+  .requests-title-group h1 { font-size: 1.375rem; }
+  .requests-caption { display: none; }
+  .requests-header-actions { order: 2; }
+  html:not([data-layout="tv"]) .requests-chrome .browse-search {
+    order: 3;
+    flex: 1 0 100%;
+    min-width: 0;
+    max-width: none;
+  }
+  .requests-chrome .seerr-tabs { margin: 0 calc(-1 * var(--gutter)); padding: 0 var(--gutter); }
+  .seerr-spotlight { min-height: 204px; margin: 8px var(--gutter) 14px; }
+  .seerr-spotlight-content { padding: 16px 18px; }
+  .seerr-spotlight-content h2 { font-size: 1.4rem; }
   .seerr-poster-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 12px; }
   .seerr-genre-grid,
   .seerr-hub-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }

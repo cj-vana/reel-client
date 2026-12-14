@@ -96,7 +96,7 @@
 }
 .home-category svg { width: 16px; height: 16px; }
 /* A selected choice is a lighter neutral fill with full-strength text; the accent marks state only. */
-.browse-category { color: var(--text-2); }
+.browse-category { min-height: 36px; padding: 0 13px; color: var(--text-2); font-size: .8125rem; }
 .browse-category.is-current,
 .browse-category[aria-pressed="true"] { background: var(--translucent-hover); color: var(--text); }
 @media (hover: hover) {
@@ -104,8 +104,8 @@
   .browse-category:not(.is-current):not([aria-pressed="true"]):hover { background: var(--raised-3); color: var(--text); }
 }
 @media (pointer: coarse) {
-  .home-category,
-  .browse-category { min-height: 44px; }
+  .home-category { min-height: 44px; }
+  .browse-category { min-height: 38px; }
 }
 
 .eyebrow {
