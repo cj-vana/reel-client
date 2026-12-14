@@ -1812,6 +1812,7 @@ struct SeerrIssueDetailView: View {
     let api: SeerrAPI
     let user: SeerrUser
     let accountID: String
+    var embeddedInSplitView: Bool = false
     var onChanged: (() -> Void)? = nil
 
     @Environment(\.foldCrease) private var foldCrease
@@ -1821,11 +1822,12 @@ struct SeerrIssueDetailView: View {
     @State private var busy = false
     @State private var error: String?
 
-    init(issue: SeerrIssue, api: SeerrAPI, user: SeerrUser, accountID: String, onChanged: (() -> Void)? = nil) {
+    init(issue: SeerrIssue, api: SeerrAPI, user: SeerrUser, accountID: String, embeddedInSplitView: Bool = false, onChanged: (() -> Void)? = nil) {
         self.initialIssue = issue
         self.api = api
         self.user = user
         self.accountID = accountID
+        self.embeddedInSplitView = embeddedInSplitView
         self.onChanged = onChanged
         _issue = State(initialValue: issue)
     }

@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct RequestsView: View {
+    var initialSection: String = "Discover"
     @Environment(Session.self) private var session
     @Environment(SeerrStore.self) private var environmentSeerr: SeerrStore?
     @State private var fallbackSeerr = SeerrStore()
@@ -12,7 +13,7 @@ struct RequestsView: View {
     var body: some View {
         Group {
             if let connection = store.connection, let api = store.api {
-                SeerrLibraryView(api: api, user: connection.user, accountID: session.account?.id ?? "", store: store)
+                SeerrLibraryView(api: api, user: connection.user, accountID: session.account?.id ?? "", store: store, initialSection: initialSection)
                     .id((session.account?.id ?? "") + connection.server.absoluteString + String(connection.user.id))
             } else if let account = session.account {
                 SeerrConnectView(
@@ -306,13 +307,20 @@ private struct SeerrLibraryView: View {
     let user: SeerrUser
     let accountID: String
     let store: SeerrStore
+    init(api: SeerrAPI, user: SeerrUser, accountID: String, store: SeerrStore, initialSection: String = "Discover") {
+        self.api = api
+        self.user = user
+        self.accountID = accountID
+        self.store = store
+        _section = State(initialValue: initialSection)
+    }
 
     @Environment(\.foldCrease) private var foldCrease
     @Environment(\.onFoldable) private var onFoldable
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-    @State private var section = "Discover"
+    @State private var section: String
     @State private var discoverFeed: SeerrDiscoverFeed = .trending
     @State private var discoverFilter = SeerrDiscoverFilter()
     @State private var showingFilters = false
