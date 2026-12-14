@@ -222,7 +222,29 @@ struct JellyfinAPI: Sendable {
     func page(_ path: String, query: [String: String] = [:]) async throws -> ItemPage {
         try await get(path, query: userQuery.merging(query) { _, new in new })
     }
-    func item(_ id: String) async throws -> MediaItem { try await get("Items/\(id)", query: userQuery.merging(["fields": "Overview,Genres,MediaSources,People,Chapters"]) { _, new in new }) }
+    func item(_ id: String) async throws -> MediaItem { try await get("Items/\(id)", query: userQuery.merging(["fields": "Overview,Genres,MediaSources,People,Chapters,ProviderIds"]) { _, new in new }) }
+    func findByTMDB(id: Int, kind: SeerrMediaKind) async throws -> MediaItem? {
+        guard id > 0 else { return nil }
+        let type = kind == .movie ? "Movie" : "Series"
+        let results = try await page("Items", query: [
+            "anyProviderIdEquals": "tmdb.\(id)",
+            "includeItemTypes": type,
+            "recursive": "true",
+            "limit": "1",
+            "fields": "Overview,Genres,MediaSources,People,Chapters,ProviderIds"
+        ])
+        return results.Items.first
+    }
+    func resolveSeerrMedia(mediaInfo: SeerrMediaInfo?, tmdbID: Int, kind: SeerrMediaKind) async -> MediaItem? {
+        if let mediaID = mediaInfo?.preferredJellyfinID,
+           let direct = try? await item(mediaID) {
+            return direct
+        }
+        return try? await findByTMDB(id: tmdbID, kind: kind)
+    }
+    func localTrailers(_ itemID: String) async throws -> [MediaItem] {
+        try await get("Items/\(itemID)/LocalTrailers", query: userQuery)
+    }
     func latest(type: String) async throws -> [MediaItem] {
         try await get("Items/Latest", query: userQuery.merging(["includeItemTypes": type, "limit": "18"]) { _, new in new })
     }

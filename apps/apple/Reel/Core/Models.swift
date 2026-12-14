@@ -73,7 +73,33 @@ struct MediaItem: Codable, Hashable, Identifiable, Sendable {
     var Chapters: [Chapter]?
     var CurrentProgram: Program?
     var PlaylistItemId: String?
+    var ProviderIds: [String: String]?
     var listingID: String { PlaylistItemId ?? Id }
+
+    var tmdbID: Int? {
+        guard let raw = ProviderIds?["Tmdb"] ?? ProviderIds?["tmdb"] ?? ProviderIds?["TMDB"] else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let value = Int(trimmed), value > 0 else { return nil }
+        return value
+    }
+    var imdbID: String? {
+        let raw = (ProviderIds?["Imdb"] ?? ProviderIds?["imdb"] ?? ProviderIds?["IMDB"])?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let raw, !raw.isEmpty else { return nil }
+        return raw
+    }
+    var tvdbID: Int? {
+        guard let raw = ProviderIds?["Tvdb"] ?? ProviderIds?["tvdb"] ?? ProviderIds?["TVDB"] else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let value = Int(trimmed), value > 0 else { return nil }
+        return value
+    }
+    var seerrKind: SeerrMediaKind? {
+        switch Type {
+        case "Movie": .movie
+        case "Series", "Season", "Episode": .tv
+        default: nil
+        }
+    }
 
     var id: String { Id }
     var title: String { Type == "Episode" ? (SeriesName ?? Name) : Name }
