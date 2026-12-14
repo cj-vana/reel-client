@@ -8,6 +8,7 @@ struct PersonDetailView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.foldCrease) private var foldCrease
+    @Environment(\.onFoldable) private var onFoldable
 
     @State private var detail: MediaItem?
     @State private var filmography: [MediaItem] = []
@@ -54,20 +55,21 @@ struct PersonDetailView: View {
     var body: some View {
         GeometryReader { geometry in
             let spread = FoldSpread(crease: foldCrease, in: geometry.frame(in: .global))
+            let pageWidth = spread.map { $0.leadingWidth - FoldSpread.gutter }
             let regular = horizontalSizeClass == .regular
-            let margin = AdaptiveLayout.margin(regular: regular, width: spread?.leadingWidth ?? geometry.size.width)
+            let margin = AdaptiveLayout.margin(regular: regular, width: geometry.size.width)
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
-                    header(margin: margin, regular: regular, pageWidth: spread?.leadingWidth)
+                    header(margin: margin, regular: regular, pageWidth: pageWidth)
                     if availableFilters.count > 2 {
-                        filterRail(margin: margin)
+                        filterRail(margin: margin, pageWidth: pageWidth)
                     }
                     if loading && filmography.isEmpty {
                         loadingGrid(availableWidth: geometry.size.width, margin: margin, spread: spread)
                     } else if let error, filmography.isEmpty {
                         FailureView(message: error) { Task { await load() } }
-                            .frame(width: spread?.leadingWidth)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(width: pageWidth)
+                            .frame(maxWidth: .infinity, alignment: pageWidth == nil ? .center : .leading)
                             .padding(.top, 24)
                     } else if filteredItems.isEmpty {
                         ContentUnavailableView(
@@ -75,8 +77,8 @@ struct PersonDetailView: View {
                             systemImage: "film.stack",
                             description: Text("No matching titles featuring \(displayName) are in your library.")
                         )
-                        .frame(width: spread?.leadingWidth)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(width: pageWidth)
+                        .frame(maxWidth: .infinity, alignment: pageWidth == nil ? .center : .leading)
                         .padding(.top, 24)
                     } else {
                         filmographyGrid(availableWidth: geometry.size.width, margin: margin, spread: spread)
@@ -172,11 +174,13 @@ struct PersonDetailView: View {
                 .frame(maxWidth: 680, alignment: .leading)
             }
         }
-        .padding(.horizontal, margin)
+        .padding(.leading, margin)
+        .padding(.trailing, pageWidth == nil ? margin : 0)
         .frame(width: pageWidth, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func filterRail(margin: CGFloat) -> some View {
+    private func filterRail(margin: CGFloat, pageWidth: CGFloat?) -> some View {
         ScrollView(.horizontal) {
             HStack(spacing: 8) {
                 ForEach(availableFilters, id: \.self) { name in
@@ -201,16 +205,23 @@ struct PersonDetailView: View {
                 }
             }
         }
-        .contentMargins(.horizontal, margin, for: .scrollContent)
+        .contentMargins(.leading, margin, for: .scrollContent)
+        .contentMargins(.trailing, pageWidth == nil ? margin : 12, for: .scrollContent)
         .scrollIndicators(.hidden)
+        .clipped()
+        .frame(width: pageWidth, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func filmographyGrid(availableWidth: CGFloat, margin: CGFloat, spread: FoldSpread?) -> some View {
         let single = dynamicTypeSize.isAccessibilitySize
+        let minimum: CGFloat = horizontalSizeClass == .regular
+            ? (spread == nil && onFoldable ? 136 : 156)
+            : 144
         let grid = PosterGrid.resolve(
             availableWidth: availableWidth,
             margin: margin,
-            minimum: horizontalSizeClass == .regular ? 156 : 144,
+            minimum: minimum,
             spacing: 16,
             single: single,
             spread: spread
@@ -242,14 +253,19 @@ struct PersonDetailView: View {
                 .accessibilityIdentifier("personItem-\(item.id)")
             }
         }
+        .padding(.leading, grid.leadingInset)
         .padding(.horizontal, margin)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func loadingGrid(availableWidth: CGFloat, margin: CGFloat, spread: FoldSpread?) -> some View {
+        let minimum: CGFloat = horizontalSizeClass == .regular
+            ? (spread == nil && onFoldable ? 136 : 156)
+            : 144
         let grid = PosterGrid.resolve(
             availableWidth: availableWidth,
             margin: margin,
-            minimum: horizontalSizeClass == .regular ? 156 : 144,
+            minimum: minimum,
             spacing: 16,
             single: dynamicTypeSize.isAccessibilitySize,
             spread: spread
@@ -269,7 +285,9 @@ struct PersonDetailView: View {
                 }
             }
         }
+        .padding(.leading, grid.leadingInset)
         .padding(.horizontal, margin)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .modifier(ReelShimmer())
         .accessibilityElement()
         .accessibilityLabel("Loading filmography")
