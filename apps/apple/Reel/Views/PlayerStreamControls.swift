@@ -80,6 +80,16 @@ struct PlayerStreamControls: View {
                             })
                         }
                     }
+                    if let api = session.api {
+                        rowDivider
+                        choiceRow("Find subtitles", value: api.isSimulatorPreview ? "Preview" : "Search", icon: "magnifyingglass",
+                                  identifier: "playerSubtitleSearch", disabled: busy) {
+                            PlayerSubtitleSearchView(item: item, api: api) {
+                                operation?.cancel()
+                                operation = Task { await load() }
+                            }
+                        }
+                    }
                 }
                 .background(Color.reelSurfaceRaised, in: RoundedRectangle(cornerRadius: 14))
                 .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.reelHairline, lineWidth: 1))
@@ -309,5 +319,219 @@ struct StreamChoiceList: View {
         }
         .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
         .padding(.horizontal, 16).padding(.vertical, 6).contentShape(Rectangle())
+    }
+}
+
+/// Searches Jellyfin’s remote subtitle providers and downloads a subtitle file onto the server.
+struct PlayerSubtitleSearchView: View {
+    let item: MediaItem
+    let api: JellyfinAPI
+    let onDownloaded: () -> Void
+
+    @State private var languageCode = SubtitleLanguageOption.common.first?.code ?? "eng"
+    @State private var results: [RemoteSubtitleOption] = []
+    @State private var searching = false
+    @State private var errorMessage: String?
+    @State private var downloadingID: String?
+    @State private var downloadedIDs: Set<String> = []
+    @State private var statusBanner: String?
+
+    private var selectedLanguageName: String {
+        SubtitleLanguageOption.common.first { $0.code == languageCode }?.name ?? languageCode.uppercased()
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(spacing: 12) {
+                    Menu {
+                        ForEach(SubtitleLanguageOption.common) { option in
+                            Button {
+                                languageCode = option.code
+                            } label: {
+                                if option.code == languageCode {
+                                    Label(option.name, systemImage: "checkmark")
+                                } else {
+                                    Text(option.name)
+                                }
+                            }
+                        }
+                    } label: {
+                        OptionChip(title: "Language", systemImage: "globe", value: selectedLanguageName)
+                    }
+                    .accessibilityIdentifier("subtitleSearchLanguage")
+
+                    Spacer(minLength: 8)
+
+                    Button {
+                        Task { await runSearch() }
+                    } label: {
+                        Label("Search", systemImage: "magnifyingglass")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .buttonStyle(QuietButton())
+                    .disabled(searching)
+                    .accessibilityIdentifier("subtitleSearchRun")
+                }
+
+                if api.isSimulatorPreview {
+                    Label("Downloading subtitles is disabled in simulator preview.", systemImage: "eye")
+                        .font(.footnote)
+                        .foregroundStyle(Color.reelMuted)
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.reelSurfaceRaised, in: RoundedRectangle(cornerRadius: 12))
+                }
+
+                if let statusBanner {
+                    Label(statusBanner, systemImage: "checkmark.circle.fill")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(Color.reelBlue)
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.reelSurfaceRaised, in: RoundedRectangle(cornerRadius: 12))
+                }
+
+                if let errorMessage {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(errorMessage).font(.footnote).foregroundStyle(.orange)
+                        Button("Try again") { Task { await runSearch() } }
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.reelSurfaceRaised, in: RoundedRectangle(cornerRadius: 12))
+                }
+
+                if searching {
+                    ProgressView("Searching subtitle providers…")
+                        .tint(Color.reelBlue)
+                        .font(.subheadline)
+                        .frame(maxWidth: .infinity, minHeight: 120)
+                } else if results.isEmpty && errorMessage == nil {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("No subtitles found")
+                            .font(.headline)
+                            .foregroundStyle(Color.reelText)
+                        Text("Try another language, or verify subtitle providers are enabled in your Jellyfin server settings.")
+                            .font(.footnote)
+                            .foregroundStyle(Color.reelMuted)
+                    }
+                    .padding(16)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.reelSurfaceRaised, in: RoundedRectangle(cornerRadius: 14))
+                } else if !results.isEmpty {
+                    VStack(spacing: 0) {
+                        ForEach(Array(results.enumerated()), id: \.element.id) { index, option in
+                            if index > 0 {
+                                Divider().overlay(Color.reelHairline).padding(.leading, 16)
+                            }
+                            subtitleResultRow(option)
+                        }
+                    }
+                    .background(Color.reelSurfaceRaised, in: RoundedRectangle(cornerRadius: 14))
+                    .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.reelHairline, lineWidth: 1))
+                }
+            }
+            .padding(16)
+        }
+        .background(Color.reelBackground)
+        .navigationTitle("Find subtitles")
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id: "\(item.id)|\(languageCode)") {
+            await runSearch()
+        }
+    }
+
+    private func subtitleResultRow(_ option: RemoteSubtitleOption) -> some View {
+        let optionID = option.Id ?? ""
+        let isDownloaded = downloadedIDs.contains(optionID)
+        let isDownloading = downloadingID == optionID
+        return HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(option.displayTitle)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Color.reelText)
+                    .lineLimit(2)
+                if !option.detailLine.isEmpty {
+                    Text(option.detailLine)
+                        .font(.caption)
+                        .foregroundStyle(Color.reelMuted)
+                        .lineLimit(1)
+                }
+                HStack(spacing: 6) {
+                    if option.IsHashMatch == true {
+                        Text("Exact match")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(Color.reelBackground)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Color.reelBlue, in: Capsule())
+                    }
+                    if option.IsHearingImpaired == true {
+                        Text("SDH")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(Color.reelMuted)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.reelFill, in: Capsule())
+                    }
+                }
+            }
+            Spacer(minLength: 8)
+            if isDownloaded {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.title3)
+                    .foregroundStyle(Color.reelBlue)
+                    .accessibilityLabel("Downloaded")
+            } else if isDownloading {
+                ProgressView().controlSize(.small)
+            } else {
+                Button {
+                    Task { await download(option) }
+                } label: {
+                    Image(systemName: "arrow.down.circle")
+                        .font(.title3.weight(.medium))
+                        .foregroundStyle(api.isSimulatorPreview || optionID.isEmpty ? Color.reelTertiary : Color.reelBlue)
+                        .frame(width: 44, height: 44)
+                }
+                .buttonStyle(.plain)
+                .disabled(api.isSimulatorPreview || optionID.isEmpty || downloadingID != nil)
+                .accessibilityLabel("Download \(option.displayTitle)")
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
+    private func runSearch() async {
+        searching = true
+        errorMessage = nil
+        statusBanner = nil
+        defer { searching = false }
+        do {
+            results = try await SubtitleSearchService.search(itemID: item.id, language: languageCode, api: api)
+        } catch is CancellationError { }
+        catch {
+            results = []
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func download(_ option: RemoteSubtitleOption) async {
+        guard let subtitleID = option.Id, !subtitleID.isEmpty, downloadingID == nil else { return }
+        downloadingID = subtitleID
+        errorMessage = nil
+        defer { downloadingID = nil }
+        do {
+            try await SubtitleSearchService.download(itemID: item.id, subtitleID: subtitleID, api: api)
+            downloadedIDs.insert(subtitleID)
+            statusBanner = "Subtitle downloaded. Select it from Subtitles."
+            ReelHaptics.success()
+            onDownloaded()
+        } catch is CancellationError { }
+        catch {
+            errorMessage = error.localizedDescription
+        }
     }
 }

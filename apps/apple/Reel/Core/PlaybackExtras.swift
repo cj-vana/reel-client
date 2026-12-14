@@ -61,12 +61,20 @@ struct TrickplayMetadata: Decodable, Sendable {
     @ObservationIgnored private var decodedSheets: [Int: CGImage] = [:]
     @ObservationIgnored private var sheetOrder: [Int] = []
     @ObservationIgnored private var inFlightSheets: [Int: Task<CGImage?, Error>] = [:]
+    @ObservationIgnored private var prefetchTasks: [Int: Task<Void, Never>] = [:]
     @ObservationIgnored private var generation = UUID()
 
-    func load(itemID: String, mediaSourceID: String?, api: JellyfinAPI) async {
-        let current = UUID(); generation = current
+    func cancelAll() {
+        generation = UUID()
         for task in inFlightSheets.values { task.cancel() }
         inFlightSheets.removeAll()
+        for task in prefetchTasks.values { task.cancel() }
+        prefetchTasks.removeAll()
+    }
+
+    func load(itemID: String, mediaSourceID: String?, api: JellyfinAPI) async {
+        cancelAll()
+        let current = generation
         info = nil; sourceID = nil; decodedSheets = [:]; sheetOrder = []; loading = true; unavailable = false
         defer { if generation == current { loading = false } }
         do {
@@ -90,7 +98,7 @@ struct TrickplayMetadata: Decodable, Sendable {
     func thumbnail(itemID: String, seconds: Double, api: JellyfinAPI) async throws -> UIImage? {
         guard let info, let frame = info.frame(at: seconds), let sourceID else { return nil }
         if let immediate = cachedThumbnail(at: seconds) {
-            prefetchAdjacentSheet(after: frame.sheet, itemID: itemID, info: info, sourceID: sourceID, api: api)
+            prefetchAdjacentSheets(around: frame.sheet, itemID: itemID, info: info, sourceID: sourceID, api: api)
             return immediate
         }
         let current = generation
@@ -99,20 +107,27 @@ struct TrickplayMetadata: Decodable, Sendable {
         guard generation == current, let sheetImage,
               frame.rect.maxX <= CGFloat(sheetImage.width), frame.rect.maxY <= CGFloat(sheetImage.height),
               let cropped = sheetImage.cropping(to: frame.rect) else { return nil }
-        prefetchAdjacentSheet(after: frame.sheet, itemID: itemID, info: info, sourceID: sourceID, api: api)
+        prefetchAdjacentSheets(around: frame.sheet, itemID: itemID, info: info, sourceID: sourceID, api: api)
         return UIImage(cgImage: cropped)
     }
 
     private func loadSheet(_ sheetIndex: Int, itemID: String, info: TrickplayInfo, sourceID: String, api: JellyfinAPI, generation current: UUID) async throws -> CGImage? {
+        try Task.checkCancellation()
+        guard generation == current else { return nil }
         if let cached = decodedSheets[sheetIndex] { return cached }
-        if let pending = inFlightSheets[sheetIndex] { return try await pending.value }
+        if let pending = inFlightSheets[sheetIndex] {
+            let image = try await pending.value
+            try Task.checkCancellation()
+            return generation == current ? image : nil
+        }
         let request = api.request("Videos/\(itemID)/Trickplay/\(info.Width)/\(sheetIndex).jpg", query: ["mediaSourceId": sourceID])
         let task = Task<CGImage?, Error> {
             let data = try await api.send(request)
             try Task.checkCancellation()
             guard data.count < 32 * 1024 * 1024 else { throw ReelError.invalidResponse }
             return await Task.detached(priority: .userInitiated) {
-                guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+                guard !Task.isCancelled,
+                      let source = CGImageSourceCreateWithData(data as CFData, nil),
                       let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
                       let width = properties[kCGImagePropertyPixelWidth] as? Int,
                       let height = properties[kCGImagePropertyPixelHeight] as? Int,
@@ -135,22 +150,26 @@ struct TrickplayMetadata: Decodable, Sendable {
                     }
                 }
             }
-            return decoded
+            try Task.checkCancellation()
+            return generation == current ? decoded : nil
         } catch {
             if generation == current { inFlightSheets[sheetIndex] = nil }
             throw error
         }
     }
 
-    private func prefetchAdjacentSheet(after sheetIndex: Int, itemID: String, info: TrickplayInfo, sourceID: String, api: JellyfinAPI) {
+    private func prefetchAdjacentSheets(around sheetIndex: Int, itemID: String, info: TrickplayInfo, sourceID: String, api: JellyfinAPI) {
         let perSheet = max(1, info.TileWidth * info.TileHeight)
         let totalSheets = (info.ThumbnailCount + perSheet - 1) / perSheet
-        let nextSheet = sheetIndex + 1
-        guard nextSheet < totalSheets, decodedSheets[nextSheet] == nil, inFlightSheets[nextSheet] == nil else { return }
+        let candidates = [sheetIndex + 1, sheetIndex - 1].filter { $0 >= 0 && $0 < totalSheets }
         let current = generation
-        Task { [weak self] in
-            guard let self, self.generation == current else { return }
-            _ = try? await self.loadSheet(nextSheet, itemID: itemID, info: info, sourceID: sourceID, api: api, generation: current)
+        for candidate in candidates {
+            guard decodedSheets[candidate] == nil, inFlightSheets[candidate] == nil, prefetchTasks[candidate] == nil else { continue }
+            prefetchTasks[candidate] = Task { [weak self] in
+                defer { self?.prefetchTasks[candidate] = nil }
+                guard let self, self.generation == current else { return }
+                _ = try? await self.loadSheet(candidate, itemID: itemID, info: info, sourceID: sourceID, api: api, generation: current)
+            }
         }
     }
 }
