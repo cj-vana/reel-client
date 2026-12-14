@@ -252,6 +252,19 @@ struct PlayerView: View {
     @State private var scrubbing = false
     @State private var pictureInPicture = PictureInPicture()
     @State private var nowPlaying = VideoNowPlaying()
+    @State private var seekPulse: SeekPulse?
+    @State private var seekPulseTask: Task<Void, Never>?
+    @State private var scaleBadge: String?
+    @State private var scaleBadgeTask: Task<Void, Never>?
+    @State private var holdingFastSpeed = false
+    @State private var speedBeforeHold: Float = 1
+    @State private var dismissDragY: CGFloat = 0
+
+    private struct SeekPulse: Equatable {
+        let forward: Bool
+        let seconds: Int
+        let nonce: Int
+    }
 
     private var effectiveBitrate: Int { playback.currentBitrate ?? preferences.bitrate(local: quality) }
 
@@ -277,7 +290,8 @@ struct PlayerView: View {
             // replaces it: the same layer keeps playing through every posture.
             ZStack(alignment: .topLeading) {
                 picture(split: stage.panel != nil, insets: insets,
-                        fill: videoScale == "fill" || (videoScale == "auto" && stage.panel == nil && hasFold(in: proxy)))
+                        fill: videoScale == "fill" || (videoScale == "auto" && stage.panel == nil && hasFold(in: proxy)),
+                        width: stage.video.width)
                     .frame(width: stage.video.width, height: stage.video.height)
                     .offset(x: stage.video.minX, y: stage.video.minY)
                 if let panel = stage.panel {
@@ -297,6 +311,29 @@ struct PlayerView: View {
                 }
             }
             .animation(reduceMotion ? nil : .easeOut(duration: 0.24), value: stage.posture)
+            .offset(y: stage.panel == nil ? max(0, dismissDragY) : 0)
+            .scaleEffect(stage.panel == nil ? max(0.92, 1 - max(0, dismissDragY) / 1400) : 1)
+            .gesture(
+                DragGesture(minimumDistance: 24)
+                    .onChanged { value in
+                        guard stage.panel == nil, !scrubbing, !holdingFastSpeed,
+                              value.translation.height > 0,
+                              value.translation.height > abs(value.translation.width) * 1.4 else { return }
+                        dismissDragY = value.translation.height * 0.65
+                    }
+                    .onEnded { value in
+                        guard dismissDragY > 0 else { return }
+                        if value.translation.height > 115 || value.predictedEndTranslation.height > 220 {
+                            ReelHaptics.light()
+                            dismissDragY = 0
+                            close()
+                        } else {
+                            withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.8)) {
+                                dismissDragY = 0
+                            }
+                        }
+                    }
+            )
             .onChange(of: stage.posture) { _, _ in revealControls() }
           }
           .ignoresSafeArea()
@@ -317,6 +354,8 @@ struct PlayerView: View {
             }
         }
         .onDisappear {
+            endHoldSpeed()
+            seekPulseTask?.cancel(); scaleBadgeTask?.cancel()
             chromeTask?.cancel(); nowPlaying.end()
             if !showingOptions && !showingGroup && !showingEpisodes && playback.activeItem?.id == item.id { playback.stop() }
         }
@@ -368,25 +407,106 @@ struct PlayerView: View {
 
     /// The video and what belongs to it: the loading and error states, notices, and in the
     /// flat layouts the end-of-playback card under the controls.
-    private func picture(split: Bool, insets: EdgeInsets, fill: Bool) -> some View {
+    private func picture(split: Bool, insets: EdgeInsets, fill: Bool, width: CGFloat) -> some View {
         ZStack {
             PlayerSurface(player: playback.player, pictureInPicture: pictureInPicture, allowsPictureInPicture: !playback.syncPlayManaged, fills: fill)
-                .accessibilityAction(named: fill ? "Show the whole picture" : "Fill the screen") { videoScale = fill ? "fit" : "fill" }
-            // A tap on the picture shows or hides the controls, or wakes the tabletop panel. A
-            // double tap or a pinch switches between filling the screen and the whole picture.
+                .accessibilityAction(named: fill ? "Show the whole picture" : "Fill the screen") { toggleVideoScale(currentlyFill: fill) }
+            // Single tap toggles controls; double tap on the left or right third skips back/forward
+            // (accumulating on rapid taps), while double tap in the center or pinch switches fit/fill.
+            // Press and hold accelerates playback to 2x until release.
             Color.clear.contentShape(Rectangle())
-                .onTapGesture(count: 2) { videoScale = fill ? "fit" : "fill" }
+                .gesture(
+                    SpatialTapGesture(count: 2).onEnded { value in
+                        let ratio = width > 0 ? value.location.x / width : 0.5
+                        if !playback.preparing, playback.error == nil, !showsEndCard, !playback.syncPlayManaged, ratio < 0.32 {
+                            triggerDoubleTapSkip(forward: false)
+                        } else if !playback.preparing, playback.error == nil, !showsEndCard, !playback.syncPlayManaged, ratio > 0.68 {
+                            triggerDoubleTapSkip(forward: true)
+                        } else {
+                            toggleVideoScale(currentlyFill: fill)
+                        }
+                    }
+                )
                 .onTapGesture { pictureTapped(split: split) }
+                .simultaneousGesture(
+                    LongPressGesture(minimumDuration: 0.42)
+                        .sequenced(before: DragGesture(minimumDistance: 0))
+                        .onChanged { value in
+                            if case .second(true, _) = value { beginHoldSpeed() }
+                        }
+                        .onEnded { _ in endHoldSpeed() }
+                )
                 .gesture(MagnifyGesture().onEnded { value in
-                    if value.magnification > 1.1, !fill { videoScale = "fill" }
-                    else if value.magnification < 0.9, fill { videoScale = "fit" }
+                    if value.magnification > 1.1, !fill { toggleVideoScale(currentlyFill: false) }
+                    else if value.magnification < 0.9, fill { toggleVideoScale(currentlyFill: true) }
                 })
+            if let pulse = seekPulse {
+                HStack {
+                    if pulse.forward { Spacer() }
+                    HStack(spacing: 8) {
+                        Image(systemName: pulse.forward ? "goforward" : "gobackward")
+                            .font(.system(size: 18, weight: .bold))
+                        Text("\(pulse.forward ? "+" : "−")\(pulse.seconds)s")
+                            .font(.headline.monospacedDigit())
+                    }
+                    .foregroundStyle(Color.reelText)
+                    .padding(.horizontal, 18).padding(.vertical, 12)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(Capsule().strokeBorder(Color.reelHairlineStrong, lineWidth: 1))
+                    .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
+                    .padding(.horizontal, 36)
+                    if !pulse.forward { Spacer() }
+                }
+                .allowsHitTesting(false)
+                .transition(.scale(scale: 0.88).combined(with: .opacity))
+            }
+            if holdingFastSpeed {
+                VStack {
+                    HStack(spacing: 6) {
+                        Image(systemName: "forward.fill").font(.caption.weight(.bold)).foregroundStyle(Color.reelBlue)
+                        Text("2× Speed").font(.subheadline.weight(.semibold).monospacedDigit())
+                    }
+                    .foregroundStyle(Color.reelText)
+                    .padding(.horizontal, 16).padding(.vertical, 9)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(Capsule().strokeBorder(Color.reelHairlineStrong, lineWidth: 1))
+                    .shadow(color: .black.opacity(0.45), radius: 12, y: 4)
+                    .padding(.top, split ? 16 : max(20, insets.top + 14))
+                    Spacer()
+                }
+                .allowsHitTesting(false)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            } else if let scaleBadge {
+                VStack {
+                    Text(scaleBadge)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.reelText)
+                        .padding(.horizontal, 16).padding(.vertical, 9)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .overlay(Capsule().strokeBorder(Color.reelHairlineStrong, lineWidth: 1))
+                        .shadow(color: .black.opacity(0.45), radius: 12, y: 4)
+                        .padding(.top, split ? 16 : max(20, insets.top + 14))
+                    Spacer()
+                }
+                .allowsHitTesting(false)
+                .transition(.opacity)
+            }
             if pictureInPicture.isActive {
                 notice("Playing in picture in picture", systemImage: "pip")
             } else {
                 TimelineView(.periodic(from: .now, by: 1)) { _ in
                     if playback.player.isExternalPlaybackActive { notice("Playing on AirPlay", systemImage: "airplayvideo") }
                 }
+            }
+            if playback.isBuffering && !playback.preparing && !playback.restartingEnded && playback.error == nil && !showsEndCard {
+                ProgressView()
+                    .controlSize(.large)
+                    .tint(Color.reelText)
+                    .padding(18)
+                    .background(.ultraThinMaterial, in: Circle())
+                    .overlay(Circle().strokeBorder(Color.reelHairlineStrong, lineWidth: 1))
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
             }
             if playback.preparing || playback.restartingEnded {
                 VStack(spacing: 14) { ProgressView(); Text("Setting the scene…").font(.system(size: 13)).foregroundStyle(Color.reelMuted) }
@@ -424,9 +544,56 @@ struct PlayerView: View {
     }
 
     private func pictureTapped(split: Bool) {
+        if holdingFastSpeed { endHoldSpeed(); return }
         if split || !chromeVisible || keepsControlsVisible { revealControls(); return }
         chromeTask?.cancel()
         chromeVisible = false
+    }
+
+    private func triggerDoubleTapSkip(forward: Bool) {
+        let delta = forward ? preferences.forwardSkip() : preferences.rewindSkip()
+        playback.skip(forward ? Double(delta) : -Double(delta))
+        ReelHaptics.light()
+        let nextTotal = (seekPulse?.forward == forward ? (seekPulse?.seconds ?? 0) : 0) + delta
+        let nextNonce = (seekPulse?.nonce ?? 0) + 1
+        withAnimation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.78)) {
+            seekPulse = SeekPulse(forward: forward, seconds: nextTotal, nonce: nextNonce)
+        }
+        seekPulseTask?.cancel()
+        seekPulseTask = Task { @MainActor in
+            do { try await Task.sleep(for: .milliseconds(850)) } catch { return }
+            guard !Task.isCancelled else { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { seekPulse = nil }
+        }
+    }
+
+    private func toggleVideoScale(currentlyFill: Bool) {
+        videoScale = currentlyFill ? "fit" : "fill"
+        ReelHaptics.soft()
+        let label = currentlyFill ? "Fit to screen" : "Fill screen"
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { scaleBadge = label }
+        scaleBadgeTask?.cancel()
+        scaleBadgeTask = Task { @MainActor in
+            do { try await Task.sleep(for: .milliseconds(900)) } catch { return }
+            guard !Task.isCancelled else { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { scaleBadge = nil }
+        }
+    }
+
+    private func beginHoldSpeed() {
+        guard !holdingFastSpeed, !preferences.rateLocked, !playback.syncPlayManaged,
+              playback.isPlaying, !playback.preparing, playback.error == nil, !showsEndCard else { return }
+        speedBeforeHold = playback.speed
+        holdingFastSpeed = true
+        playback.speed = 2.0
+        ReelHaptics.medium()
+    }
+
+    private func endHoldSpeed() {
+        guard holdingFastSpeed else { return }
+        holdingFastSpeed = false
+        playback.speed = speedBeforeHold
+        ReelHaptics.soft()
     }
 
     // MARK: Controls over the picture
@@ -593,6 +760,20 @@ struct PlayerView: View {
     }
 
     @ViewBuilder private func sheetButtons(labels: Bool) -> some View {
+        if !playback.syncPlayManaged, !preferences.rateLocked, abs(playback.speed - 1) > 0.01, !holdingFastSpeed {
+            Button {
+                playback.speed = 1
+                ReelHaptics.selection()
+                revealControls()
+            } label: {
+                Text(String(format: "%g×", playback.speed))
+                    .font(.subheadline.weight(.bold).monospacedDigit())
+                    .foregroundStyle(Color.reelBlue)
+                    .padding(.horizontal, 12).frame(minHeight: 44)
+            }
+            .buttonStyle(.glass)
+            .accessibilityLabel("Playback speed \(String(format: "%g", playback.speed)) times, tap to reset")
+        }
         if playback.syncPlayManaged {
             Button { showingGroup = true } label: { headerLabel("Group", systemImage: "person.2.wave.2", labels: labels) }
                 .buttonStyle(.glass).accessibilityLabel("Group controls").accessibilityIdentifier("groupControls")
@@ -628,14 +809,15 @@ struct PlayerView: View {
         let back = preferences.rewindSkip(), forward = preferences.forwardSkip()
         return HStack(spacing: TransportMetrics.spacing) {
             skipButton(seconds: -back)
-            Button { playback.togglePause(); revealControls() } label: {
+            Button { ReelHaptics.light(); playback.togglePause(); revealControls() } label: {
                 Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
+                    .contentTransition(.symbolEffect(.replace))
                     .font(.system(size: 28, weight: .semibold)).frame(width: TransportMetrics.play, height: TransportMetrics.play)
                     .background(Color.reelText, in: Circle()).foregroundStyle(Color.reelBackground)
                     .shadow(color: .black.opacity(0.35), radius: 14, y: 6)
                     .contentShape(Circle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(ReelCardButtonStyle(scale: 0.92))
             .accessibilityLabel(playback.isPlaying ? "Pause" : "Play")
             // Group playback has always exposed its on-picture play button as the group transport.
             .accessibilityIdentifier(playback.syncPlayManaged ? "transportPlayPause" : "playerPlayPause")
@@ -648,7 +830,7 @@ struct PlayerView: View {
 
     private func skipButton(seconds: Int) -> some View {
         let forward = seconds > 0, magnitude = abs(seconds)
-        return Button { playback.skip(Double(seconds)); revealControls() } label: {
+        return Button { ReelHaptics.soft(); playback.skip(Double(seconds)); revealControls() } label: {
             Image(systemName: Self.skipSymbol(forward: forward, seconds: magnitude))
                 .font(.system(size: 22, weight: .medium)).frame(width: TransportMetrics.skip, height: TransportMetrics.skip)
         }
@@ -671,6 +853,9 @@ struct PlayerView: View {
                           currentTime: { playback.player.currentTime().seconds },
                           seek: { playback.seek(to: Int64($0 * ticksPerSecond)); revealControls() },
                           identifier: "playerTimeline",
+                          chapters: item.Chapters ?? [],
+                          assetProvider: { playback.player.currentItem?.asset },
+                          playbackRate: Double(playback.speed),
                           onScrubbingChanged: { scrubbing = $0; revealControls() })
             .disabled(playback.preparing || playback.error != nil)
             .accessibilityHidden(sheetShown)
@@ -687,23 +872,25 @@ struct PlayerView: View {
                 if let segment = active.first(where: { $0.StartTicks <= ticks && ticks < $0.EndTicks && $0.EndTicks > $0.StartTicks }) {
                     if segment.Type == "Outro", preferences.segmentMode("Outro") == .ask, offersEpisodes, let nextEpisode {
                         // Once the credits roll, the next episode is the likelier choice than the rest of this one.
-                        Button { playEpisode(nextEpisode) } label: {
+                        Button { ReelHaptics.medium(); playEpisode(nextEpisode) } label: {
                             Label("Next episode", systemImage: "forward.end.fill")
                                 .font(.headline).lineLimit(1).padding(.horizontal, 20).frame(minHeight: 48)
                                 .background(Color.reelText, in: Capsule()).foregroundStyle(Color.reelBackground)
                                 .shadow(color: .black.opacity(0.4), radius: 14, y: 6)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(ReelCardButtonStyle(scale: 0.96))
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                         .accessibilityLabel("Play \(nextEpisode.Name)")
                         .accessibilityIdentifier("creditsNextEpisode")
                     } else if preferences.segmentMode(segment.Type) == .ask {
-                        Button { playback.seek(to: segment.EndTicks); revealControls() } label: {
+                        Button { ReelHaptics.medium(); playback.seek(to: segment.EndTicks); revealControls() } label: {
                             Label("Skip \(segment.Type.lowercased())", systemImage: "forward.end.fill")
                                 .font(.headline).lineLimit(1).padding(.horizontal, 20).frame(minHeight: 48)
                                 .background(Color.reelText, in: Capsule()).foregroundStyle(Color.reelBackground)
                                 .shadow(color: .black.opacity(0.4), radius: 14, y: 6)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(ReelCardButtonStyle(scale: 0.96))
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                         .accessibilityIdentifier("skipSegment")
                     } else if preferences.segmentMode(segment.Type) == .auto && !playback.syncPlayManaged
                         && !playback.preparing && playback.error == nil {
@@ -854,7 +1041,10 @@ struct PlayerView: View {
                 TrickplayScrubber(itemID: item.id, mediaSourceID: playback.currentSourceID,
                                   duration: Double(item.RunTimeTicks ?? 0) / ticksPerSecond,
                                   api: api, currentTime: { playback.player.currentTime().seconds },
-                                  seek: { playback.seek(to: Int64($0 * ticksPerSecond)) })
+                                  seek: { playback.seek(to: Int64($0 * ticksPerSecond)) },
+                                  chapters: item.Chapters ?? [],
+                                  assetProvider: { playback.player.currentItem?.asset },
+                                  playbackRate: Double(playback.speed))
             }
         }
         .padding(14)

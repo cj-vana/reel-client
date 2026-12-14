@@ -99,6 +99,7 @@ struct MainView: View {
                 mediaHub.bind(account: account, api: api)
             }
         }
+        .onChange(of: selectedTab) { _, _ in ReelHaptics.selection() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active, let api = session.api { Task { await playback.retryReports(api: api); session.libraryRevision += 1 } }
         }

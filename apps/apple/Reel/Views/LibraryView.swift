@@ -15,6 +15,7 @@ struct LibraryView: View {
     let initialQueryIntent: Bool
     private let openingSort: LibrarySort
     @Environment(Session.self) private var session
+    @Environment(PlaybackController.self) private var playback
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -54,6 +55,7 @@ struct LibraryView: View {
     @State private var optionsError: String?
     @State private var optionsRequestID = UUID()
     @State private var optionsLoading = false
+    @State private var scrolledDown = false
     private var items: [MediaItem] { page.items }
     private var request: LibraryQuery {
         LibraryQuery(search: query, category: filter, sort: sort, direction: direction, libraryID: selectedLibrary, genreID: genre,
@@ -97,23 +99,56 @@ struct LibraryView: View {
                                     listingContent(availableWidth: geometry.size.width, margin: margin, spread: spread, scroll: scroll)
                                 }
                             }.padding(.bottom, 24)
-                        }.accessibilityIdentifier("libraryScroll")
+                        }
+                        .scrollDismissesKeyboard(.interactively)
+                        .refreshable { await refresh() }
+                        .accessibilityIdentifier("libraryScroll")
                     }
                 } else {
                     VStack(alignment: .leading, spacing: 16) {
                         categoryRail(margin: margin)
                         libraryControls(margin: margin)
-                        ScrollView {
-                            Color.clear.frame(height: 1).id(ScrollAnchor.top)
-                            refreshFailureView(margin: margin)
-                            if items.isEmpty {
-                                emptyState(width: geometry.size.width, margin: margin, page: spread?.leadingWidth, spread: spread)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .frame(minHeight: max(240, geometry.size.height * 0.4))
-                            } else {
-                                listingContent(availableWidth: geometry.size.width, margin: margin, spread: spread, scroll: scroll)
+                        ZStack(alignment: .bottomTrailing) {
+                            ScrollView {
+                                Color.clear.frame(height: 1).id(ScrollAnchor.top)
+                                refreshFailureView(margin: margin)
+                                if items.isEmpty {
+                                    emptyState(width: geometry.size.width, margin: margin, page: spread?.leadingWidth, spread: spread)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .frame(minHeight: max(240, geometry.size.height * 0.4))
+                                } else {
+                                    listingContent(availableWidth: geometry.size.width, margin: margin, spread: spread, scroll: scroll)
+                                }
                             }
-                        }.accessibilityIdentifier("libraryScroll")
+                            .scrollDismissesKeyboard(.interactively)
+                            .refreshable { await refresh() }
+                            .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y > 700 } action: { _, value in
+                                if value != scrolledDown {
+                                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { scrolledDown = value }
+                                }
+                            }
+                            .accessibilityIdentifier("libraryScroll")
+                            if scrolledDown && !items.isEmpty {
+                                Button {
+                                    ReelHaptics.light()
+                                    if reduceMotion { scroll.scrollTo(ScrollAnchor.top, anchor: .top) }
+                                    else { withAnimation(.snappy) { scroll.scrollTo(ScrollAnchor.top, anchor: .top) } }
+                                } label: {
+                                    Image(systemName: "arrow.up")
+                                        .font(.system(size: 16, weight: .bold))
+                                        .foregroundStyle(Color.reelText)
+                                        .frame(width: 44, height: 44)
+                                        .background(.ultraThinMaterial, in: Circle())
+                                        .overlay(Circle().strokeBorder(Color.reelHairlineStrong, lineWidth: 1))
+                                        .shadow(color: .black.opacity(0.45), radius: 12, y: 6)
+                                }
+                                .buttonStyle(ReelCardButtonStyle(scale: 0.92))
+                                .padding(.trailing, margin)
+                                .padding(.bottom, 16)
+                                .accessibilityLabel("Scroll to top")
+                                .transition(.scale(scale: 0.85).combined(with: .opacity))
+                            }
+                        }
                     }
                 }
             }
@@ -167,13 +202,14 @@ struct LibraryView: View {
                 HStack(spacing: 8) {
                     ForEach(filters, id: \.self) { name in
                         let selected = filter == name
-                        Button { chooseCategory(name) } label: {
+                        Button { ReelHaptics.selection(); chooseCategory(name) } label: {
                             Text(name).font(.subheadline.weight(.semibold))
                                 .fixedSize(horizontal: true, vertical: false).padding(.horizontal, 16).frame(minWidth: 44, minHeight: 44)
                                 .foregroundStyle(selected ? Color.reelText : Color.reelMuted)
-                                .background(selected ? Color.reelText.opacity(0.2) : Color.reelFill, in: Capsule())
+                                .background(selected ? Color.reelText.opacity(0.22) : Color.reelFill, in: Capsule())
+                                .overlay(Capsule().strokeBorder(selected ? Color.reelHairlineStrong : Color.reelHairline, lineWidth: 1))
                                 .contentShape(Capsule())
-                        }.buttonStyle(.plain).accessibilityIdentifier("filter-\(name)")
+                        }.buttonStyle(ReelCardButtonStyle(scale: 0.96)).accessibilityIdentifier("filter-\(name)")
                             .accessibilityAddTraits(selected ? .isSelected : [])
                     }
                 }
@@ -251,9 +287,29 @@ struct LibraryView: View {
                 }
             }.padding(.horizontal, margin)
             if !filterDescription.isEmpty {
-                Text(filterDescription).font(.footnote).foregroundStyle(Color.reelMuted)
-                    .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, margin).accessibilityIdentifier("libraryFilterSummary")
+                HStack(spacing: 10) {
+                    Text(filterDescription).font(.footnote).foregroundStyle(Color.reelMuted)
+                        .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("libraryFilterSummary")
+                    if activeFilters > 0 {
+                        Button {
+                            ReelHaptics.light()
+                            clearFilters()
+                        } label: {
+                            Label("Clear", systemImage: "xmark")
+                                .labelStyle(.titleAndIcon)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color.reelText)
+                                .padding(.horizontal, 10).padding(.vertical, 5)
+                                .background(Color.reelFill, in: Capsule())
+                                .overlay(Capsule().strokeBorder(Color.reelHairline, lineWidth: 1))
+                        }
+                        .buttonStyle(ReelCardButtonStyle(scale: 0.95))
+                        .accessibilityLabel("Clear active filters")
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, margin)
             }
             if optionsLoading {
                 ProgressView(preparedContext == scopeIdentity ? "Loading filter choices…" : "Checking saved filters…")
@@ -284,18 +340,22 @@ struct LibraryView: View {
                 Text(sortLabel(sort)).lineLimit(oneLine ? 1 : nil).fixedSize(horizontal: oneLine, vertical: true).multilineTextAlignment(.leading)
                 Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.bold)).foregroundStyle(Color.reelTertiary)
             }.font(.subheadline.weight(.semibold)).foregroundStyle(Color.reelText).padding(.horizontal, 14)
-                .frame(minHeight: 44, alignment: .leading).background(Color.reelFill, in: Capsule()).contentShape(Capsule())
+                .frame(minHeight: 44, alignment: .leading).background(Color.reelFill, in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.reelHairline, lineWidth: 1))
+                .contentShape(Capsule())
         }.accessibilityIdentifier("librarySort").accessibilityValue(sortLabel(sort))
     }
 
     private var directionControl: some View {
-        Button { chooseDirection() } label: {
+        Button { ReelHaptics.selection(); chooseDirection() } label: {
             Label(direction == .ascending ? "Ascending" : "Descending", systemImage: direction == .ascending ? "arrow.up" : "arrow.down")
                 // The circle grows with the arrow at accessibility sizes instead of clipping it.
                 .labelStyle(.iconOnly).font(.subheadline.weight(.semibold))
                 .padding(dynamicTypeSize.isAccessibilitySize ? 10 : 0).frame(minWidth: 44, minHeight: 44)
-                .background(Color.reelFill, in: Circle()).contentShape(Circle())
-        }.buttonStyle(.plain).accessibilityIdentifier("libraryDirection").accessibilityValue(direction.rawValue)
+                .background(Color.reelFill, in: Circle())
+                .overlay(Circle().strokeBorder(Color.reelHairline, lineWidth: 1))
+                .contentShape(Circle())
+        }.buttonStyle(ReelCardButtonStyle(scale: 0.94)).accessibilityIdentifier("libraryDirection").accessibilityValue(direction.rawValue)
     }
 
     private var filterControl: some View {
@@ -323,7 +383,9 @@ struct LibraryView: View {
                 if dynamicTypeSize.isAccessibilitySize { Text("Filters") }
                 if activeFilters > 0 { Text("\(activeFilters)").font(.caption.weight(.bold)).foregroundStyle(Color.reelBlue) }
             }.font(.subheadline.weight(.semibold)).padding(.horizontal, activeFilters > 0 || dynamicTypeSize.isAccessibilitySize ? 14 : 0)
-                .frame(minWidth: 44, minHeight: 44).background(Color.reelFill, in: Capsule()).contentShape(Capsule())
+                .frame(minWidth: 44, minHeight: 44).background(Color.reelFill, in: Capsule())
+                .overlay(Capsule().strokeBorder(activeFilters > 0 ? Color.reelBlue.opacity(0.4) : Color.reelHairline, lineWidth: 1))
+                .contentShape(Capsule())
                 .foregroundStyle(Color.reelText)
         }.accessibilityLabel(activeFilters == 0 ? "Filters" : "Filters, \(activeFilters) active").accessibilityIdentifier("libraryFilters")
     }
@@ -402,6 +464,7 @@ struct LibraryView: View {
             }
         }
         .padding(.horizontal, margin).frame(maxWidth: .infinity, alignment: .topLeading)
+        .modifier(ReelShimmer())
         .accessibilityElement().accessibilityLabel(label)
     }
 
@@ -416,7 +479,9 @@ struct LibraryView: View {
                         // take over pull-to-refresh on Details.
                         else { DetailView(item: item) }
                     } label: { libraryCard(item, width: grid.width) }
-                        .buttonStyle(.plain).accessibilityIdentifier("item-\(item.id)")
+                        .buttonStyle(ReelCardButtonStyle())
+                        .mediaCardQuickActions(for: item)
+                        .accessibilityIdentifier("item-\(item.id)")
                 }
             }.padding(.horizontal, margin)
             if let error, !refreshFailed {
@@ -425,9 +490,13 @@ struct LibraryView: View {
                     .disabled(loading).accessibilityIdentifier("libraryRetry")
             }
             if page.hasMore && error == nil {
-                Button { Task { await load(reset: false) } } label: {
-                    if loading { ProgressView() } else { Text("Load more titles") }
-                }.buttonStyle(QuietButton()).disabled(loading || preparedContext != scopeIdentity).padding(24).accessibilityIdentifier("loadMore")
+                Button { ReelHaptics.light(); Task { await load(reset: false) } } label: {
+                    if loading { ProgressView() }
+                    else if let total = page.total, total > items.count {
+                        Text("Load more · \(total - items.count) left")
+                    } else { Text("Load more titles") }
+                }.buttonStyle(QuietButton()).disabled(loading || preparedContext != scopeIdentity).padding(24)
+                    .accessibilityLabel("Load more titles").accessibilityIdentifier("loadMore")
             }
             if page.nextIndex > 60 {
                 Button {
@@ -446,17 +515,35 @@ struct LibraryView: View {
             // and does not break mid-word.
             (dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12)) : AnyLayout(HStackLayout(alignment: .top, spacing: 16))) {
                 Artwork(item: item, width: 300).frame(width: 88, height: 132)
+                    .overlay(alignment: .topLeading) {
+                        if item.UserData?.Played == true {
+                            Image(systemName: "checkmark.circle.fill").font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(Color.reelBlue, Color.reelBackground.opacity(0.82)).padding(5)
+                        }
+                    }
                     .overlay(alignment: .topTrailing) {
                         if item.isFavorite {
                             Image(systemName: "heart.fill").font(.system(size: 11)).padding(6)
                                 .background(.black.opacity(0.65), in: Circle()).padding(5).foregroundStyle(Color.reelBlue)
                         }
-                    }.clipShape(RoundedRectangle(cornerRadius: ReelRadius.artwork))
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(item.title).font(.body.weight(.medium)).foregroundStyle(Color.reelText)
+                    }
+                    .overlay(alignment: .bottom) {
+                        if item.progress > 0, item.UserData?.Played != true { WatchProgressBar(value: item.progress).padding(6) }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: ReelRadius.artwork))
+                    .overlay(RoundedRectangle(cornerRadius: ReelRadius.artwork).strokeBorder(Color.reelHairline, lineWidth: 1))
+                    .shadow(color: .black.opacity(0.28), radius: 8, y: 4)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(item.title).font(.body.weight(.semibold)).foregroundStyle(Color.reelText)
                         .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("libraryRowTitle-\(item.id)")
                     Text(item.subtitle).font(.subheadline).foregroundStyle(Color.reelMuted)
                         .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("libraryRowSubtitle-\(item.id)")
+                    if let score = item.CommunityRating, score > 0 {
+                        HStack(spacing: 4) {
+                            Image(systemName: "star.fill").font(.caption2).foregroundStyle(Color.reelStar).accessibilityHidden(true)
+                            Text(String(format: "%.1f", score)).font(.caption.weight(.medium)).foregroundStyle(Color.reelText)
+                        }
+                    }
                     UnwatchedCountBadge(item: item)
                     if let date = catalogueLabel(item) { Text(date).font(.caption).foregroundStyle(Color.reelMuted).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("libraryAddedDate-\(item.id)") }
                 }.frame(maxWidth: .infinity, alignment: .leading)

@@ -14,6 +14,127 @@ extension Color {
     static let reelStar = Color(red: 0.95, green: 0.80, blue: 0.49)
 }
 
+/// Lightweight tactile haptics on iOS so playback controls, filters, and quick actions feel responsive.
+@MainActor enum ReelHaptics {
+    static func light() {
+        #if os(iOS)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        #endif
+    }
+
+    static func soft() {
+        #if os(iOS)
+        UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+        #endif
+    }
+
+    static func medium() {
+        #if os(iOS)
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        #endif
+    }
+
+    static func selection() {
+        #if os(iOS)
+        UISelectionFeedbackGenerator().selectionChanged()
+        #endif
+    }
+
+    static func success() {
+        #if os(iOS)
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        #endif
+    }
+}
+
+/// Tactile press-down spring for media posters, episode tiles, and cards.
+struct ReelCardButtonStyle: ButtonStyle {
+    var scale: CGFloat = 0.965
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed && !reduceMotion ? scale : 1)
+            .brightness(configuration.isPressed ? -0.04 : 0)
+            .animation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.72), value: configuration.isPressed)
+    }
+}
+
+/// Native long-press context menu for movies, series, and episodes across Home, Library, and Details.
+struct MediaCardQuickActions: ViewModifier {
+    let item: MediaItem
+    @Environment(Session.self) private var session
+    @Environment(PlaybackController.self) private var playback
+
+    func body(content: Content) -> some View {
+        if item.isContainer {
+            content
+        } else {
+            content.contextMenu {
+                if !item.isSeries {
+                    Button {
+                        ReelHaptics.light()
+                        playback.present(item)
+                    } label: {
+                        Label(item.resumeTicks > 0 ? "Resume" : "Play", systemImage: "play.fill")
+                    }
+                    if item.resumeTicks > 0 {
+                        Button {
+                            ReelHaptics.light()
+                            var beginning = item
+                            beginning.UserData?.PlaybackPositionTicks = 0
+                            playback.present(beginning, fromBeginning: true)
+                        } label: {
+                            Label("Play from beginning", systemImage: "arrow.counterclockwise")
+                        }
+                    }
+                }
+                if let api = session.api, let account = session.account, !api.isSimulatorPreview {
+                    let revision = session.revision
+                    Button {
+                        let next = !item.isFavorite
+                        Task { @MainActor in
+                            do {
+                                try await api.favorite(item.id, value: next)
+                                ReelHaptics.success()
+                                _ = session.invalidateCatalogue(accountID: account.id, revision: revision)
+                            } catch { }
+                        }
+                    } label: {
+                        Label(item.isFavorite ? "Remove from Favorites" : "Add to Favorites",
+                              systemImage: item.isFavorite ? "heart.slash" : "heart")
+                    }
+                    if api.recordsHistory, !item.isSeries, item.supportsWatchedMutation,
+                       let currentPlayed = item.itemWatched {
+                        let nextPlayed = !currentPlayed
+                        let plan = WatchedMutationPlan(item: item, played: nextPlayed, account: account, revision: revision)
+                        if !plan.requiresConfirmation, let path = plan.path {
+                            Button {
+                                Task { @MainActor in
+                                    do {
+                                        try await api.post(path, query: ["userId": api.userID ?? ""], method: plan.method)
+                                        ReelHaptics.success()
+                                        _ = session.invalidateCatalogue(accountID: account.id, revision: revision)
+                                    } catch { }
+                                }
+                            } label: {
+                                Label(nextPlayed ? "Mark as watched" : "Mark as unwatched",
+                                      systemImage: nextPlayed ? "checkmark.circle" : "circle")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+extension View {
+    func mediaCardQuickActions(for item: MediaItem) -> some View {
+        modifier(MediaCardQuickActions(item: item))
+    }
+}
+
 /// Subtle breathing shimmer for loading placeholders; stays still when Reduce Motion is enabled.
 struct ReelShimmer: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -458,6 +579,13 @@ struct PosterCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Artwork(item: item, width: 400).frame(width: width, height: width * 1.5)
+                .overlay(alignment: .topLeading) {
+                    if item.UserData?.Played == true {
+                        Image(systemName: "checkmark.circle.fill").font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(Color.reelBlue, Color.reelBackground.opacity(0.82))
+                            .padding(7).accessibilityLabel("Watched")
+                    }
+                }
                 .overlay(alignment: .topTrailing) {
                     if item.isFavorite { Image(systemName: "heart.fill").font(.system(size: 11)).padding(7).background(.black.opacity(0.6), in: Circle()).padding(7).foregroundStyle(Color.reelBlue) }
                 }

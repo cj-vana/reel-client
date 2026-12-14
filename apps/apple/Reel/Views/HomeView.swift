@@ -28,6 +28,8 @@ struct HomeView: View {
     @State private var isVisible = false
     /// The featured band has scrolled up under the navigation bar.
     @State private var condensed = false
+    /// Pull-down stretch distance at the top of Home.
+    @State private var pull: CGFloat = 0
     private var featured: [MediaItem] {
         let items = category == "Movies" ? data.movies : category == "Series" ? data.shows : Array(data.movies.prefix(4)) + Array(data.shows.prefix(2))
         return Array(items.prefix(8))
@@ -101,6 +103,7 @@ struct HomeView: View {
                         if condensed { Color.reelBackground.frame(height: geometry.safeAreaInsets.top).ignoresSafeArea(edges: [.top, .horizontal]).allowsHitTesting(false) }
                     }
                     .scrollEdgeEffectHidden(!condensed, for: .top)
+                    .onScrollGeometryChange(for: CGFloat.self) { max(0, -($0.contentOffset.y + $0.contentInsets.top)) } action: { _, value in pull = value }
                     .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > band - 96 } action: { _, value in condensed = value }
                     .refreshable { await reload() }
                     .accessibilityIdentifier("homeScroll")
@@ -183,9 +186,24 @@ struct HomeView: View {
         }
         .background {
             if let item {
-                FeaturedArtwork(item: item, wide: wide, tallText: dynamicTypeSize.isAccessibilitySize).id(item.id).transition(.opacity)
+                FeaturedArtwork(item: item, wide: wide, tallText: dynamicTypeSize.isAccessibilitySize)
+                    .scaleEffect(1 + pull / max(1, height), anchor: .bottom)
+                    .id(item.id).transition(.opacity)
             }
         }
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 24)
+                .onEnded { value in
+                    guard featured.count > 1, abs(value.translation.width) > abs(value.translation.height) * 1.4 else { return }
+                    let currentIndex = featured.firstIndex(where: { $0.id == (featuredID ?? featured.first?.id) }) ?? 0
+                    let delta = value.translation.width < 0 ? 1 : -1
+                    let nextIndex = (currentIndex + delta + featured.count) % featured.count
+                    ReelHaptics.selection()
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.24)) {
+                        featuredID = featured[nextIndex].id
+                    }
+                }
+        )
         .animation(reduceMotion ? nil : .easeOut(duration: 0.24), value: item?.id)
     }
 
@@ -194,7 +212,7 @@ struct HomeView: View {
             HStack(spacing: 8) {
                 ForEach(["For you", "Movies", "Series"], id: \.self) { name in
                     let selected = category == name
-                    Button { category = name; featuredID = nil } label: {
+                    Button { ReelHaptics.selection(); category = name; featuredID = nil } label: {
                         Text(name).font(.subheadline.weight(.semibold))
                             .lineLimit(1).fixedSize(horizontal: true, vertical: false)
                             .padding(.horizontal, 16)
@@ -208,7 +226,7 @@ struct HomeView: View {
                                     .overlay { Capsule().strokeBorder(selected ? Color.reelHairlineStrong : Color.reelHairline, lineWidth: 1) }
                             }
                             .contentShape(Capsule())
-                    }.buttonStyle(.plain).accessibilityIdentifier("home-\(name)")
+                    }.buttonStyle(ReelCardButtonStyle(scale: 0.96)).accessibilityIdentifier("home-\(name)")
                         .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
@@ -223,7 +241,7 @@ struct HomeView: View {
             HStack(spacing: 0) {
                 ForEach(featured) { item in
                     let selected = (featuredID ?? featured.first?.id) == item.id
-                    Button { withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { featuredID = item.id } } label: {
+                    Button { ReelHaptics.selection(); withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { featuredID = item.id } } label: {
                         Capsule().fill(selected ? Color.reelText : Color.reelText.opacity(0.32))
                             .frame(width: 32, height: 3)
                             .shadow(color: selected ? Color.reelText.opacity(0.35) : .clear, radius: 4)
@@ -246,8 +264,10 @@ struct HomeView: View {
             if !data.resume.isEmpty {
                 shelf(title: "Continue watching", margin: margin, lead: lead, trail: trail) {
                     ForEach(data.resume) { item in
-                        Button { playback.present(item) } label: { ResumeCard(item: item, width: landscapeWidth(width, margin: margin, wide: wide)) }
-                            .buttonStyle(.plain).accessibilityIdentifier("resume-\(item.id)")
+                        Button { ReelHaptics.light(); playback.present(item) } label: { ResumeCard(item: item, width: landscapeWidth(width, margin: margin, wide: wide)) }
+                            .buttonStyle(ReelCardButtonStyle())
+                            .mediaCardQuickActions(for: item)
+                            .accessibilityIdentifier("resume-\(item.id)")
                     }
                 }
             }
@@ -381,7 +401,9 @@ struct HomeView: View {
                                 if item.Type == "Episode" { EpisodeCard(item: item, width: landscapeWidth(width, margin: margin, wide: wide)) }
                                 else { PosterCard(item: item, width: posterWidth(width, margin: margin, wide: wide)) }
                             }
-                            .buttonStyle(.plain).accessibilityIdentifier("item-\(item.id)")
+                            .buttonStyle(ReelCardButtonStyle())
+                            .mediaCardQuickActions(for: item)
+                            .accessibilityIdentifier("item-\(item.id)")
                         }
                     }.scrollTargetLayout()
                 }
@@ -426,7 +448,7 @@ private struct HeroDetails: View {
             }
             (dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))) {
                 if !item.isSeries {
-                    Button { playback.present(item) } label: {
+                    Button { ReelHaptics.light(); playback.present(item) } label: {
                         Label(item.resumeTicks > 0 ? "Resume" : "Play", systemImage: "play.fill").frame(maxWidth: wide ? nil : .infinity)
                     }.buttonStyle(PrimaryButton()).accessibilityIdentifier("heroPlay")
                 }

@@ -1,6 +1,31 @@
 import SwiftUI
 import ImageIO
 
+/// Thread-safe in-memory decoded image cache so scrolling and back-navigation render
+/// cached posters and backdrops on frame 0 with zero placeholder flash.
+final class DecodedArtworkCache: @unchecked Sendable {
+    static let shared = DecodedArtworkCache()
+    private let cache = NSCache<NSString, UIImage>()
+
+    private init() {
+        cache.totalCostLimit = 96 * 1024 * 1024
+        cache.countLimit = 320
+    }
+
+    func image(forKey key: String) -> UIImage? {
+        cache.object(forKey: key as NSString)
+    }
+
+    func store(_ image: UIImage, forKey key: String) {
+        let pixels = Int(image.size.width * image.scale * image.size.height * image.scale)
+        cache.setObject(image, forKey: key as NSString, cost: max(1, pixels * 4))
+    }
+
+    func clear() {
+        cache.removeAllObjects()
+    }
+}
+
 actor ArtworkPipeline {
     static let shared = ArtworkPipeline()
     private let cache = NSCache<NSString, NSData>()
@@ -13,6 +38,7 @@ actor ArtworkPipeline {
         pending.values.forEach { $0.cancel() }
         pending.removeAll()
         cache.removeAllObjects()
+        DecodedArtworkCache.shared.clear()
     }
     func data(request: URLRequest, userID: String, server: URL) async throws -> Data {
         let key = userID + "|" + (request.url?.absoluteString ?? "")
@@ -42,27 +68,49 @@ struct Artwork: View {
     var width = 500
     @Environment(Session.self) private var session
     @State private var image: UIImage?
+    @State private var loadedKey = ""
     @Environment(\.displayScale) private var scale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private var cacheKey: String? {
+        guard let api = session.api else { return nil }
+        let request = api.imageRequest(item, backdrop: backdrop, width: width)
+        let pixelSize = min(width, Int(CGFloat(width) * scale))
+        return "\(session.revision)|\(api.userID ?? "")|\(request.url?.absoluteString ?? "")|\(pixelSize)"
+    }
+
+    private var displayedImage: UIImage? {
+        if let key = cacheKey {
+            if loadedKey == key, let image { return image }
+            if let hit = DecodedArtworkCache.shared.image(forKey: key) { return hit }
+        }
+        return nil
+    }
+
     var body: some View {
+        let resolved = displayedImage
         // The color takes exactly the offered size; the filled image is drawn
         // over it and clipped, so overflow never covers neighbouring controls.
         Color.reelSurface
             .overlay {
-                if let image { Image(uiImage: image).resizable().scaledToFill().transition(.opacity) }
+                if let resolved { Image(uiImage: resolved).resizable().scaledToFill().transition(.opacity) }
                 else {
                     LinearGradient(colors: [Color.reelSurfaceRaised, Color.reelSurface], startPoint: .topLeading, endPoint: .bottomTrailing)
                     Image(systemName: item.isSeries ? "tv" : "film").font(.system(size: 30, weight: .ultraLight)).foregroundStyle(.white.opacity(0.15))
                 }
             }
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: image != nil)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: resolved != nil)
             .clipped()
             .contentShape(Rectangle())
         .accessibilityHidden(true)
         .task(id: "\(session.revision)|\(item.id)|\(backdrop)|\(width)") {
-            image = nil
-            guard let api = session.api else { return }
+            guard let api = session.api, let key = cacheKey else { image = nil; loadedKey = ""; return }
+            if let hit = DecodedArtworkCache.shared.image(forKey: key) {
+                image = hit
+                loadedKey = key
+                return
+            }
+            if loadedKey != key { image = nil }
             let request = api.imageRequest(item, backdrop: backdrop, width: width)
             do {
                 let data = try await ArtworkPipeline.shared.data(request: request, userID: api.userID ?? "", server: api.server)
@@ -74,7 +122,12 @@ struct Artwork: View {
                         kCGImageSourceThumbnailMaxPixelSize: pixelSize, kCGImageSourceCreateThumbnailWithTransform: true] as CFDictionary)
                 }.value
                 try Task.checkCancellation()
-                if let cgImage { image = UIImage(cgImage: cgImage) }
+                if let cgImage {
+                    let decoded = UIImage(cgImage: cgImage)
+                    DecodedArtworkCache.shared.store(decoded, forKey: key)
+                    image = decoded
+                    loadedKey = key
+                }
             } catch { /* Artwork is optional; the title and playback remain available. */ }
         }
     }

@@ -417,6 +417,7 @@ enum PlaybackStreamChange: Equatable {
     private(set) var endedSessionID: UUID?
     private(set) var restartingEnded = false
     private(set) var isPlaying = false
+    private(set) var isBuffering = false
     let player = AVPlayer()
     var speed: Float = 1 { didSet { player.defaultRate = speed; if player.rate > 0 { player.rate = speed } } }
     private(set) var sleepDeadline: Date?
@@ -454,6 +455,7 @@ enum PlaybackStreamChange: Equatable {
     private var preparationDeadline: Task<Void, Never>?
     private var statusObservation: NSKeyValueObservation?
     private var rateObservation: NSKeyValueObservation?
+    private var bufferingObservation: NSKeyValueObservation?
     private var heartbeat: Task<Void, Never>?
     private var periodicObserver: Any?
     private var endObserver: NSObjectProtocol?
@@ -1144,6 +1146,13 @@ enum PlaybackStreamChange: Equatable {
                         self.reportPauseState()
                     }
                 }
+                bufferingObservation = player.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] observed, _ in
+                    let waiting = observed.timeControlStatus == .waitingToPlayAtSpecifiedRate
+                    Task { @MainActor in
+                        guard let self, self.generation == current else { return }
+                        self.isBuffering = self.hasStarted && !self.ended && waiting
+                    }
+                }
                 heartbeat = Task { [weak self] in
                     while !Task.isCancelled {
                         do { try await Task.sleep(for: .seconds(10)) } catch { return }
@@ -1423,6 +1432,7 @@ enum PlaybackStreamChange: Equatable {
         generation = UUID()
         player.pause()
         isPlaying = false
+        isBuffering = false
         if hasStarted { report("Sessions/Playing/Stopped", cleanup: method == "Transcode" || source?.RequiresClosing == true) }
         else { cleanupPreparingStream() }
         hasStarted = false
@@ -1484,6 +1494,7 @@ enum PlaybackStreamChange: Equatable {
         preparationDeadline?.cancel(); preparationDeadline = nil
         statusObservation?.invalidate(); statusObservation = nil
         rateObservation?.invalidate(); rateObservation = nil
+        bufferingObservation?.invalidate(); bufferingObservation = nil
         heartbeat?.cancel(); heartbeat = nil
         if let periodicObserver { player.removeTimeObserver(periodicObserver); self.periodicObserver = nil }
         if let endObserver { NotificationCenter.default.removeObserver(endObserver); self.endObserver = nil }

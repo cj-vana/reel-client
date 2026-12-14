@@ -359,14 +359,14 @@ struct DetailView: View {
     @ViewBuilder private var primaryAction: some View {
         if current.isSeries {
             Button {
-                if let episode = featuredEpisode { playback.present(episode) }
+                if let episode = featuredEpisode { ReelHaptics.light(); playback.present(episode) }
             } label: {
                 PlayLabel(title: seriesPlayLabel, timeLeft: featuredEpisode?.remainingText).frame(maxWidth: .infinity)
             }.buttonStyle(PrimaryButton()).disabled(featuredEpisode == nil)
                 .accessibilityIdentifier("seriesPlay")
                 .accessibilityHint(featuredEpisode?.Name ?? "Choose a season with available episodes.")
         } else {
-            Button { playback.present(current, audio: audio, subtitle: subtitle, mediaSourceID: sourceID) } label: {
+            Button { ReelHaptics.light(); playback.present(current, audio: audio, subtitle: subtitle, mediaSourceID: sourceID) } label: {
                 PlayLabel(title: current.resumeTicks > 0 ? "Resume" : "Play", timeLeft: current.remainingText).frame(maxWidth: .infinity)
             }.buttonStyle(PrimaryButton()).accessibilityIdentifier("detailPlay")
                 .accessibilityHint(current.remainingText ?? "")
@@ -376,15 +376,16 @@ struct DetailView: View {
     @ViewBuilder private func secondaryActions(_ watched: WatchedStatusMenu, tileWidth: CGFloat?) -> some View {
         if !current.isSeries, current.resumeTicks > 0 {
             Button {
+                ReelHaptics.light()
                 var beginning = current; beginning.UserData?.PlaybackPositionTicks = 0
                 playback.present(beginning, audio: audio, subtitle: subtitle, fromBeginning: true, mediaSourceID: sourceID)
             } label: { ActionTile(title: "Restart", systemImage: "arrow.counterclockwise") }
-                .buttonStyle(.plain).frame(width: tileWidth).accessibilityIdentifier("detailStartOver")
+                .buttonStyle(ReelCardButtonStyle(scale: 0.95)).frame(width: tileWidth).accessibilityIdentifier("detailStartOver")
                 .accessibilityLabel("Restart from the beginning")
         }
         Button { Task { await toggleFavorite() } } label: {
             ActionTile(title: "Favorite", systemImage: current.isFavorite ? "heart.fill" : "heart", highlighted: current.isFavorite)
-        }.buttonStyle(.plain).frame(width: tileWidth).disabled(savingFavorite || session.api?.isSimulatorPreview == true)
+        }.buttonStyle(ReelCardButtonStyle(scale: 0.95)).frame(width: tileWidth).disabled(savingFavorite || session.api?.isSimulatorPreview == true)
             .accessibilityLabel(current.isFavorite ? "Remove favorite" : "Add favorite").accessibilityIdentifier("favorite")
         watched.frame(width: tileWidth)
         downloadAction(tileWidth: tileWidth)
@@ -480,7 +481,7 @@ struct DetailView: View {
                 ForEach([1.0, 0.92, 0.6], id: \.self) { fraction in
                     RoundedRectangle(cornerRadius: 4).fill(Color.reelSurface).frame(height: 12).containerRelativeFrame(.horizontal) { width, _ in width * fraction * 0.8 }
                 }
-            }.accessibilityLabel("Loading details")
+            }.modifier(ReelShimmer()).accessibilityLabel("Loading details")
         }
     }
 
@@ -581,7 +582,7 @@ struct DetailView: View {
                             }
                         }
                     }
-                }.accessibilityElement().accessibilityLabel("Loading episodes")
+                }.modifier(ReelShimmer()).accessibilityElement().accessibilityLabel("Loading episodes")
             }
             else if let episodeError { FailureView(message: episodeError) { Task { await loadEpisodes() } }.frame(minHeight: 180) }
             else if episodes.isEmpty {
@@ -639,6 +640,7 @@ struct DetailView: View {
                                     }
                                 }
                                     .frame(width: 84, height: 84).clipShape(Circle())
+                                    .overlay(Circle().strokeBorder(Color.reelHairline, lineWidth: 1))
                                 Text(person.Name).font(.subheadline.weight(.semibold)).lineLimit(large ? 3 : 2).multilineTextAlignment(large ? .leading : .center)
                                 Text(person.Role ?? "").font(.caption).foregroundStyle(Color.reelMuted).lineLimit(2).multilineTextAlignment(large ? .leading : .center)
                             }.frame(width: large ? castCellWidth : 100, alignment: large ? .leading : .center).accessibilityElement(children: .combine)
@@ -670,7 +672,9 @@ struct DetailView: View {
                     LazyHStack(alignment: .top, spacing: 14) {
                         ForEach(related) { item in
                             NavigationLink { DetailView(item: item) } label: { PosterCard(item: item, width: regular ? 160 : 132) }
-                                .buttonStyle(.plain).accessibilityIdentifier("related-\(item.id)")
+                                .buttonStyle(ReelCardButtonStyle())
+                                .mediaCardQuickActions(for: item)
+                                .accessibilityIdentifier("related-\(item.id)")
                         }
                     }.scrollTargetLayout()
                 }
@@ -744,6 +748,7 @@ struct DetailView: View {
             var updated = current
             if updated.UserData == nil { updated.UserData = UserData() }
             updated.UserData?.IsFavorite = value; detail = updated
+            ReelHaptics.success()
             // The accepted effect invalidates dependent lists before optional reads.
             _ = session.invalidateCatalogue(accountID: account.id, revision: accountRevision)
         } catch {
@@ -765,8 +770,9 @@ private struct EpisodeTile: View {
     var body: some View {
         let stacked = card || dynamicTypeSize.isAccessibilitySize
         (stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12)) : AnyLayout(HStackLayout(alignment: .top, spacing: 14))) {
-            Button { playback.present(episode) } label: { thumbnail }
-                .buttonStyle(.plain)
+            Button { ReelHaptics.light(); playback.present(episode) } label: { thumbnail }
+                .buttonStyle(ReelCardButtonStyle())
+                .mediaCardQuickActions(for: episode)
                 .frame(width: stacked ? nil : 150)
                 .accessibilityIdentifier("episodePlay-\(episode.id)")
                 .accessibilityLabel("\(episode.resumeTicks > 0 ? "Resume" : "Play") \(episode.Name)")
@@ -812,6 +818,7 @@ private struct EpisodeTile: View {
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: ReelRadius.artwork))
+            .overlay(RoundedRectangle(cornerRadius: ReelRadius.artwork).strokeBorder(Color.reelHairline, lineWidth: 1))
             .contentShape(RoundedRectangle(cornerRadius: ReelRadius.artwork))
     }
 }

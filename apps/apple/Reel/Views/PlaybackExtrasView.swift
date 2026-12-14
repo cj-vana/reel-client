@@ -4,78 +4,269 @@ import AVKit
 @preconcurrency import GoogleCast
 #endif
 
+/// Extracts real video preview frames locally from the active AVAsset when a server
+/// doesn't have Trickplay sheets generated (or when playing an offline download).
+@MainActor private final class LocalFramePreviewer {
+    private var assetID: ObjectIdentifier?
+    private var activeGenerator: AVAssetImageGenerator?
+    private var cache: [Int: UIImage] = [:]
+    private var order: [Int] = []
+
+    func frame(from asset: AVAsset, seconds: Double) async -> UIImage? {
+        let id = ObjectIdentifier(asset)
+        if assetID != id {
+            activeGenerator?.cancelAllCGImageGeneration()
+            activeGenerator = nil
+            assetID = id
+            cache.removeAll()
+            order.removeAll()
+        }
+        let bucket = max(0, Int((seconds / 2.0).rounded()))
+        if let hit = cache[bucket] { return hit }
+        activeGenerator?.cancelAllCGImageGeneration()
+        let target = CMTime(seconds: max(0, seconds), preferredTimescale: 600)
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 384, height: 216)
+        generator.requestedTimeToleranceBefore = CMTime(seconds: 1.5, preferredTimescale: 600)
+        generator.requestedTimeToleranceAfter = CMTime(seconds: 1.5, preferredTimescale: 600)
+        activeGenerator = generator
+        let cgImage: CGImage? = await withCheckedContinuation { continuation in
+            generator.generateCGImageAsynchronously(for: target) { image, _, _ in
+                continuation.resume(returning: image)
+            }
+        }
+        guard let cgImage, !Task.isCancelled, assetID == id else { return nil }
+        let image = UIImage(cgImage: cgImage)
+        cache[bucket] = image
+        order.removeAll { $0 == bucket }
+        order.append(bucket)
+        while order.count > 24 {
+            let evicted = order.removeFirst()
+            cache.removeValue(forKey: evicted)
+        }
+        return image
+    }
+
+    func reset() {
+        activeGenerator?.cancelAllCGImageGeneration()
+        activeGenerator = nil
+        assetID = nil
+        cache.removeAll()
+        order.removeAll()
+    }
+}
+
 struct TrickplayScrubber: View {
     let itemID: String
     var mediaSourceID: String?
     let duration: Double
-    /// Nil for a downloaded copy, which scrubs without preview frames.
+    /// Nil for a downloaded copy, which uses local video-frame previews when available.
     let api: JellyfinAPI?
     let currentTime: () -> Double
     let seek: (Double) -> Void
     /// The options sheet's timeline keeps "scrubTimeline"; the one over the picture has its own.
     var identifier = "scrubTimeline"
+    /// Optional chapters shown as subtle tick marks and named in the scrub preview bubble.
+    var chapters: [Chapter] = []
+    /// Supplies the active AVAsset for real-time local frame previews when server Trickplay is unavailable.
+    var assetProvider: () -> AVAsset? = { nil }
+    /// Current playback speed, used to show an accurate expected finish time.
+    var playbackRate: Double = 1.0
     /// Lets the player keep its controls up while a finger is on the timeline.
     var onScrubbingChanged: (Bool) -> Void = { _ in }
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var store = TrickplayStore()
+    @State private var localPreviewer = LocalFramePreviewer()
     @State private var scrubbing = false
     @State private var scrubPosition: Double?
+    @State private var scrubOrigin: Double = 0
     @State private var thumbnail: UIImage?
     @State private var thumbnailFailed = false
+    @State private var lastChapterIndex: Int?
+    @State private var trackWidth: CGFloat = 0
+
+    private var previewBucket: Int? {
+        guard scrubbing, let position = scrubPosition else { return nil }
+        if let frame = store.info?.frame(at: position) { return frame.thumbnail }
+        return max(0, Int((position / 2.0).rounded()))
+    }
+
+    private func chapterIndex(at seconds: Double) -> Int? {
+        guard !chapters.isEmpty else { return nil }
+        let ticks = Int64(max(0, seconds) * ticksPerSecond)
+        return chapters.lastIndex(where: { $0.StartPositionTicks <= ticks })
+    }
+
+    private func chapterName(at seconds: Double) -> String? {
+        guard let index = chapterIndex(at: seconds) else { return nil }
+        let name = chapters[index].Name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return name.isEmpty ? "Chapter \(index + 1)" : name
+    }
+
+    private func finishTimeText(remaining: Double) -> String? {
+        guard duration >= 60, remaining >= 10, !dynamicTypeSize.isAccessibilitySize else { return nil }
+        let rate = playbackRate > 0.1 ? playbackRate : 1.0
+        let endDate = Date().addingTimeInterval(remaining / rate)
+        return "Ends " + endDate.formatted(date: .omitted, time: .shortened)
+    }
 
     var body: some View {
         if duration.isFinite && duration > 0 {
-            TimelineView(.periodic(from: .now, by: 1)) { _ in
+            TimelineView(.periodic(from: .now, by: 0.25)) { _ in
                 let current = currentTime()
                 let actual = min(duration, max(0, current.isFinite ? current : 0))
                 let displayed = scrubbing ? scrubPosition ?? actual : actual
+                let remaining = max(0, duration - displayed)
+                let fraction = min(1, max(0, displayed / duration))
+                let previewWidth: CGFloat = 208
+                let clampedX = trackWidth > previewWidth
+                    ? min(trackWidth - previewWidth / 2, max(previewWidth / 2, trackWidth * fraction))
+                    : trackWidth / 2
                 VStack(spacing: 8) {
-                    PlaybackPositionSlider(value: displayed, duration: duration, identifier: identifier, onChange: { position in
-                        if scrubbing { scrubPosition = position }
-                        else { seek(position) }
-                    }, onEditingChanged: { editing in
-                        scrubbing = editing
-                        onScrubbingChanged(editing)
-                        if !editing {
-                            if let scrubPosition { seek(scrubPosition) }
-                            scrubPosition = nil
+                    ZStack {
+                        if !chapters.isEmpty {
+                            chapterTicks
+                                .allowsHitTesting(false)
                         }
-                    })
-                        .frame(height: 31)
-                        .overlay(alignment: .bottom) {
+                        PlaybackPositionSlider(value: displayed, duration: duration, identifier: identifier, onChange: { position in
                             if scrubbing {
-                                VStack(spacing: 8) {
-                                    if let thumbnail {
-                                        Image(uiImage: thumbnail).resizable().scaledToFit().frame(width: 192, height: 108)
-                                            .clipShape(RoundedRectangle(cornerRadius: 8)).accessibilityLabel("Preview at \(Self.timestamp(displayed))").accessibilityIdentifier("trickplayThumbnail")
-                                    } else if store.info != nil && !thumbnailFailed { ProgressView().frame(width: 192, height: 108) }
-                                    Text(Self.timestamp(displayed)).font(.caption.monospacedDigit()).foregroundStyle(Color.reelBlue)
+                                scrubPosition = position
+                                if let instant = store.cachedThumbnail(at: position) {
+                                    thumbnail = instant
+                                    thumbnailFailed = false
                                 }
-                                .padding(12).background(Color.reelSurface, in: RoundedRectangle(cornerRadius: 12))
-                                .offset(y: -44).allowsHitTesting(false)
+                                let chapter = chapterIndex(at: position)
+                                if chapter != lastChapterIndex {
+                                    if lastChapterIndex != nil { ReelHaptics.selection() }
+                                    lastChapterIndex = chapter
+                                }
+                            } else {
+                                ReelHaptics.soft()
+                                seek(position)
                             }
+                        }, onEditingChanged: { editing in
+                            scrubbing = editing
+                            onScrubbingChanged(editing)
+                            if editing {
+                                scrubOrigin = actual
+                                scrubPosition = actual
+                                lastChapterIndex = chapterIndex(at: actual)
+                                if let instant = store.cachedThumbnail(at: actual) {
+                                    thumbnail = instant
+                                    thumbnailFailed = false
+                                }
+                                ReelHaptics.light()
+                            } else {
+                                if let scrubPosition { seek(scrubPosition) }
+                                scrubPosition = nil
+                                lastChapterIndex = nil
+                                ReelHaptics.soft()
+                            }
+                        })
+                    }
+                    .frame(height: 31)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { trackWidth = $0 }
+                    .overlay(alignment: .bottomLeading) {
+                        if scrubbing {
+                            let delta = displayed - scrubOrigin
+                            VStack(spacing: 6) {
+                                if let thumbnail {
+                                    Image(uiImage: thumbnail).resizable().scaledToFill()
+                                        .frame(width: 192, height: 108)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.reelHairlineStrong, lineWidth: 1))
+                                        .accessibilityLabel("Preview at \(Self.timestamp(displayed))").accessibilityIdentifier("trickplayThumbnail")
+                                } else if (store.info != nil || assetProvider() != nil) && !thumbnailFailed {
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.reelSurfaceRaised)
+                                        .frame(width: 192, height: 108)
+                                        .overlay { ProgressView().controlSize(.small) }
+                                }
+                                if let chapter = chapterName(at: displayed) {
+                                    Text(chapter).font(.caption.weight(.semibold)).foregroundStyle(Color.reelText).lineLimit(1)
+                                }
+                                HStack(spacing: 6) {
+                                    Text(Self.timestamp(displayed)).font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(Color.reelBlue)
+                                    if abs(delta) >= 2 {
+                                        Text((delta > 0 ? "+" : "−") + Self.timestamp(abs(delta)))
+                                            .font(.caption2.monospacedDigit()).foregroundStyle(Color.reelMuted)
+                                    }
+                                }
+                            }
+                            .padding(8)
+                            .frame(width: previewWidth)
+                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.reelHairlineStrong, lineWidth: 1))
+                            .shadow(color: .black.opacity(0.55), radius: 18, y: 8)
+                            .offset(x: max(0, clampedX - previewWidth / 2), y: -46)
+                            .allowsHitTesting(false)
                         }
-                    HStack {
-                        Text(Self.timestamp(displayed)); Spacer(); Text("−" + Self.timestamp(max(0, duration - displayed)))
+                    }
+                    HStack(spacing: 8) {
+                        Text(Self.timestamp(displayed))
+                        Spacer(minLength: 8)
+                        if let finish = finishTimeText(remaining: remaining), !scrubbing {
+                            Text(finish).foregroundStyle(Color.reelTertiary)
+                            Text("·").foregroundStyle(Color.reelTertiary)
+                        }
+                        Text("−" + Self.timestamp(remaining))
                     }.font(.caption.monospacedDigit()).foregroundStyle(Color.reelMuted)
                 }
                 .zIndex(1)
-                .task(id: scrubbing ? store.info?.frame(at: displayed)?.thumbnail : nil) {
-                    guard scrubbing, let api else { thumbnail = nil; return }
+                .task(id: previewBucket) {
+                    guard scrubbing, let position = scrubPosition else { return }
+                    if let instant = store.cachedThumbnail(at: position) {
+                        thumbnail = instant
+                        thumbnailFailed = false
+                        return
+                    }
                     thumbnailFailed = false
                     do {
-                        try await Task.sleep(for: .milliseconds(80))
-                        let next = try await store.thumbnail(itemID: itemID, seconds: displayed, api: api)
+                        try await Task.sleep(for: .milliseconds(store.info != nil ? 25 : 70))
                         try Task.checkCancellation()
-                        thumbnail = next
-                        thumbnailFailed = next == nil
+                        if let api, store.info != nil {
+                            let next = try await store.thumbnail(itemID: itemID, seconds: position, api: api)
+                            try Task.checkCancellation()
+                            if let next {
+                                thumbnail = next
+                                thumbnailFailed = false
+                                return
+                            }
+                        }
+                        if let asset = assetProvider() {
+                            let extracted = await localPreviewer.frame(from: asset, seconds: position)
+                            try Task.checkCancellation()
+                            thumbnail = extracted
+                            thumbnailFailed = extracted == nil
+                        } else {
+                            thumbnailFailed = true
+                        }
                     } catch is CancellationError { }
-                    catch { thumbnail = nil; thumbnailFailed = true }
+                    catch { thumbnailFailed = true }
                 }
             }
             .task(id: "\(api?.server.absoluteString ?? "offline")|\(api?.userID ?? "")|\(itemID)|\(mediaSourceID ?? "")") {
                 thumbnail = nil
+                thumbnailFailed = false
+                localPreviewer.reset()
                 guard let api else { return }
                 await store.load(itemID: itemID, mediaSourceID: mediaSourceID, api: api)
+            }
+        }
+    }
+
+    private var chapterTicks: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            ForEach(Array(chapters.enumerated()), id: \.offset) { _, chapter in
+                let seconds = Double(chapter.StartPositionTicks) / ticksPerSecond
+                if seconds > 1 && seconds < duration - 1 {
+                    let fraction = seconds / duration
+                    Capsule()
+                        .fill(Color.white.opacity(0.45))
+                        .frame(width: 2, height: 8)
+                        .position(x: w * fraction, y: geo.size.height / 2)
+                }
             }
         }
     }
@@ -110,6 +301,9 @@ private struct PlaybackPositionSlider: UIViewRepresentable {
         slider.addTarget(context.coordinator, action: #selector(Coordinator.begin), for: .touchDown)
         slider.addTarget(context.coordinator, action: #selector(Coordinator.change), for: .valueChanged)
         slider.addTarget(context.coordinator, action: #selector(Coordinator.end), for: [.touchUpInside, .touchUpOutside, .touchCancel])
+        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped(_:)))
+        tap.cancelsTouchesInView = false
+        slider.addGestureRecognizer(tap)
         return slider
     }
     func updateUIView(_ slider: UISlider, context: Context) {
@@ -150,6 +344,15 @@ private struct PlaybackPositionSlider: UIViewRepresentable {
             parent.onChange(Double(slider.value))
             editing = false
             parent.onEditingChanged(false)
+        }
+        @objc func tapped(_ gesture: UITapGestureRecognizer) {
+            guard !editing, let slider = gesture.view as? UISlider, slider.bounds.width > 0 else { return }
+            let location = gesture.location(in: slider)
+            let fraction = min(1, max(0, location.x / slider.bounds.width))
+            let target = Double(slider.minimumValue) + Double(slider.maximumValue - slider.minimumValue) * Double(fraction)
+            slider.setValue(Float(target), animated: true)
+            slider.accessibilityValue = TrickplayScrubber.timestamp(target)
+            parent.onChange(target)
         }
     }
 }
