@@ -845,7 +845,8 @@ private struct SeerrLibraryView: View {
                 HStack(alignment: .center, spacing: 0) {
                     sectionPicker
                         .controlSize(compactPage ? .small : .regular)
-                        .padding(.leading, compactPage ? 12 : margin)
+                        .environment(\.dynamicTypeSize, (compactPage && sections.count > 2) ? .xSmall : dynamicTypeSize)
+                        .padding(.leading, compactPage ? 8 : margin)
                         .frame(width: leftWidth, alignment: .leading)
                         .clipped()
 
@@ -867,10 +868,10 @@ private struct SeerrLibraryView: View {
                     .frame(width: rightWidth, alignment: .leading)
                     .clipped()
                 }
-            } else if spread == nil && size.width >= 660 && !dynamicTypeSize.isAccessibilitySize {
+            } else if spread == nil && size.width >= 760 && !dynamicTypeSize.isAccessibilitySize {
                 HStack(alignment: .center, spacing: 12) {
                     sectionPicker
-                        .frame(maxWidth: sections.count > 2 ? 320 : 230)
+                        .frame(maxWidth: sections.count > 2 ? 380 : 230)
                         .padding(.leading, margin)
                     if showsDiscoverFeedStrip {
                         discoverFeedStrip(leadingMargin: 0, trailingMargin: margin, fadeLeading: true)
@@ -893,6 +894,9 @@ private struct SeerrLibraryView: View {
                     manageFilterStrip(leadingMargin: margin, trailingMargin: margin)
                 } else if section == "Issues" {
                     issueFilterStrip(leadingMargin: margin, trailingMargin: margin)
+                } else if section == "My requests" {
+                    myRequestsHeaderSummary(rightWidth: size.width - margin * 2, trailingMargin: margin)
+                        .padding(.leading, margin)
                 }
             }
 
@@ -920,6 +924,7 @@ private struct SeerrLibraryView: View {
             }
         }
         .padding(.top, 2)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func myRequestsHeaderSummary(rightWidth: CGFloat, trailingMargin: CGFloat) -> some View {
@@ -986,6 +991,7 @@ private struct SeerrLibraryView: View {
         .contentMargins(.leading, 0, for: .scrollContent)
         .contentMargins(.trailing, trailingMargin, for: .scrollContent)
         .scrollIndicators(.hidden)
+        .fixedSize(horizontal: false, vertical: true)
         .clipped()
     }
 
@@ -1120,6 +1126,7 @@ private struct SeerrLibraryView: View {
         .contentMargins(.leading, leadingMargin, for: .scrollContent)
         .contentMargins(.trailing, trailingMargin, for: .scrollContent)
         .scrollIndicators(.hidden)
+        .fixedSize(horizontal: false, vertical: true)
         .clipped()
         .mask {
             if fadeLeading {
@@ -1162,6 +1169,7 @@ private struct SeerrLibraryView: View {
         .contentMargins(.leading, leadingMargin, for: .scrollContent)
         .contentMargins(.trailing, trailingMargin, for: .scrollContent)
         .scrollIndicators(.hidden)
+        .fixedSize(horizontal: false, vertical: true)
         .clipped()
     }
 
@@ -1839,6 +1847,7 @@ private struct SeerrLibraryView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private func bookManageSplit(size: CGSize, margin: CGFloat, spread: FoldSpread) -> some View {
@@ -1929,6 +1938,7 @@ private struct SeerrLibraryView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private func bookIssuesSplit(size: CGSize, margin: CGFloat, spread: FoldSpread) -> some View {
@@ -2023,6 +2033,7 @@ private struct SeerrLibraryView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     @ViewBuilder
