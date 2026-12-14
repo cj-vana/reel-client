@@ -6,6 +6,7 @@ struct TVLibraryView: View {
     /// Set for a top-level tab pinned to one category, such as Movies.
     var section: String? = nil
     @Environment(TVCoordinator.self) private var coordinator
+    @Environment(SeerrStore.self) private var seerr
     @State private var store = TVBrowseStore()
     @State private var watched = TVWatchedStore()
     @State private var query = ""
@@ -13,6 +14,9 @@ struct TVLibraryView: View {
     @State private var confirmReset = false
     @State private var pickingSurprise = false
     @State private var lastSurpriseID: String?
+    @State private var seerrResults: [SeerrTitle] = []
+    @State private var seerrLoading = false
+    @State private var selectedSeerrTitle: SeerrTitle?
     @FocusState private var focus: Focus?
     private enum Focus: Hashable { case selection, search, category(String), libraryPill(String), sort, direction, filters, library, genre, watch, favorite, style, surprise, clear, options, defaults, preferences, item(String), more, refresh }
     private var sorts: [LibrarySort] { LibrarySort.allCases.filter { $0 != .latestEpisodeAdded || store.scope.category == "Series" } }
@@ -105,6 +109,26 @@ struct TVLibraryView: View {
             }
             if let api = coordinator.activeAPI {
                 await store.open(api: api, destination: destination, searching: searching, search: query)
+            }
+        }
+        .task(id: "\(searching)|\(seerr.revision)|\(query)") {
+            guard searching else { seerrResults = []; seerrLoading = false; return }
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, let api = seerr.api else {
+                seerrResults = []
+                seerrLoading = false
+                return
+            }
+            do { try await Task.sleep(for: .milliseconds(320)) } catch { return }
+            seerrLoading = true
+            defer { seerrLoading = false }
+            if let page = try? await api.browse(query: trimmed, page: 1), !Task.isCancelled {
+                seerrResults = TVSeerrHelpers.filterTitles(page.results, hideAvailable: false)
+            }
+        }
+        .fullScreenCover(item: $selectedSeerrTitle) { title in
+            if let connection = seerr.connection, let api = seerr.api {
+                TVSeerrDetailModal(initialTitle: title, api: api, user: connection.user)
             }
         }
         // The dialog takes the system tint so its focused action keeps a dark label (see ReelTVApp).
@@ -356,17 +380,37 @@ struct TVLibraryView: View {
         } else if store.items.isEmpty && store.optionsReady {
             let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
             if searching && !trimmed.isEmpty {
-                TVEmpty(
-                    title: "No titles found.",
-                    message: "Try another title or request it through Seerr.",
-                    symbol: "magnifyingglass"
-                ) {
-                    Button {
-                        coordinator.openSeerrSearch(trimmed)
-                    } label: {
-                        Label("Request “\(trimmed)”", systemImage: "sparkles.tv")
+                if seerr.isConnected && !seerrResults.isEmpty {
+                    VStack(alignment: .leading, spacing: 32) {
+                        HStack(spacing: 24) {
+                            Text("Not in your Jellyfin library yet.")
+                                .font(.system(size: 26, weight: .medium))
+                                .foregroundStyle(Color.tvMuted)
+                            Button {
+                                coordinator.openSeerrSearch(trimmed)
+                            } label: {
+                                Label("Request “\(trimmed)”", systemImage: "sparkles.tv")
+                            }
+                            .font(.system(size: 23, weight: .semibold))
+                            .accessibilityIdentifier("requestMissingSearch")
+                        }
+                        .focusSection()
+
+                        searchSeerrShelf(query: trimmed)
                     }
-                    .accessibilityIdentifier("requestMissingSearch")
+                } else {
+                    TVEmpty(
+                        title: "No titles found.",
+                        message: "Try another title or request it through Seerr.",
+                        symbol: "magnifyingglass"
+                    ) {
+                        Button {
+                            coordinator.openSeerrSearch(trimmed)
+                        } label: {
+                            Label("Request “\(trimmed)”", systemImage: "sparkles.tv")
+                        }
+                        .accessibilityIdentifier("requestMissingSearch")
+                    }
                 }
             } else {
                 TVEmpty(title: "No titles found.", message: searching ? "Try another title or a shorter search." : "Try another filter or clear the current filters.",
@@ -419,7 +463,33 @@ struct TVLibraryView: View {
                     } }
                 }.disabled(watched.busy || store.loading).accessibilityIdentifier("loadMore").focused($focus, equals: .more)
             }
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            if searching && !trimmed.isEmpty && seerr.isConnected && !seerrResults.isEmpty {
+                searchSeerrShelf(query: trimmed)
+                    .padding(.top, 24)
+            }
         }
+    }
+
+    private func searchSeerrShelf(query: String) -> some View {
+        TVShelf(title: "Discover on Seerr", identifier: "searchSeerrShelf") {
+            Button("See all in Requests") {
+                coordinator.openSeerrSearch(query)
+            }
+            .font(.system(size: 22, weight: .semibold))
+            .accessibilityIdentifier("searchSeeAllSeerr")
+        } content: {
+            ForEach(seerrResults.prefix(16), id: \.listingID) { title in
+                TVSeerrPosterCard(
+                    title: title,
+                    width: TVLayout.posterWidth,
+                    identifierPrefix: "searchSeerr-"
+                ) {
+                    selectedSeerrTitle = title
+                }
+            }
+        }
+        .padding(.horizontal, -TVLayout.margin)
     }
 
     private func restoreFocus(from previous: Focus, to target: Focus) {

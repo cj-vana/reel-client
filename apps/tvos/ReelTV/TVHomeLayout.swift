@@ -4,7 +4,7 @@ import SwiftUI
 
 /// Home rows in display order. Each row remembers the card that last had focus.
 enum TVHomeRow: String, CaseIterable, Codable, Hashable, Identifiable, Sendable {
-    case resume, next, movies, series, episodes
+    case resume, next, movies, series, episodes, seerrTrending
 
     var id: String { rawValue }
 
@@ -15,6 +15,7 @@ enum TVHomeRow: String, CaseIterable, Codable, Hashable, Identifiable, Sendable 
         case .movies: "Recently added movies"
         case .series: "Recently added series"
         case .episodes: "New episodes"
+        case .seerrTrending: "Trending on Seerr"
         }
     }
 
@@ -25,10 +26,11 @@ enum TVHomeRow: String, CaseIterable, Codable, Hashable, Identifiable, Sendable 
         case .movies: "film"
         case .series: "tv"
         case .episodes: "sparkles.tv"
+        case .seerrTrending: "flame"
         }
     }
 
-    static let defaultOrder: [TVHomeRow] = [.resume, .next, .movies, .series, .episodes]
+    static let defaultOrder: [TVHomeRow] = [.resume, .next, .movies, .series, .episodes, .seerrTrending]
 }
 
 struct TVHomeLayoutPreferences: Codable, Equatable, Sendable {
@@ -189,7 +191,7 @@ struct TVHomeLayoutEditorView: View {
                                 Text(row.title)
                                     .font(.system(size: 28, weight: .semibold))
                                     .foregroundStyle(hidden ? Color.tvMuted : Color.reelText)
-                                Text(hidden ? "Hidden on Home" : "Position \(index + 1)")
+                                Text(rowSubtitle(row: row, index: index, hidden: hidden))
                                     .font(.system(size: 22))
                                     .foregroundStyle(Color.tvTertiary)
                             }
@@ -233,5 +235,13 @@ struct TVHomeLayoutEditorView: View {
         .ignoresSafeArea(edges: .horizontal)
         .background(Color.reelBackground.ignoresSafeArea())
         .onExitCommand { dismiss() }
+    }
+
+    private func rowSubtitle(row: TVHomeRow, index: Int, hidden: Bool) -> String {
+        if hidden { return "Hidden on Home" }
+        if row == .seerrTrending && !coordinator.seerr.isConnected {
+            return "Position \(index + 1) · Shown when Seerr is connected"
+        }
+        return "Position \(index + 1)"
     }
 }

@@ -7,8 +7,11 @@ struct TVHomeFocus: Hashable {
 
 struct TVHomeView: View {
     @Environment(TVCoordinator.self) private var coordinator
+    @Environment(SeerrStore.self) private var seerr
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var store = TVHomeStore()
+    @State private var seerrTrending: [SeerrTitle] = []
+    @State private var selectedSeerrTitle: SeerrTitle?
     @State private var refresh = 0
     /// The focused card's item once focus has settled on it.
     @State private var spotlight: MediaItem?
@@ -117,8 +120,22 @@ struct TVHomeView: View {
                 reconcileFocusState()
             }
         }
+        .task(id: "\(seerr.revision)|\(coordinator.homeLayout.isHidden(.seerrTrending))|\(refresh)") {
+            guard !coordinator.homeLayout.isHidden(.seerrTrending), let api = seerr.api else {
+                seerrTrending = []
+                return
+            }
+            if let results = try? await api.browse(query: "", page: 1), !Task.isCancelled {
+                seerrTrending = TVSeerrHelpers.filterTitles(results.results, hideAvailable: false)
+            }
+        }
         .fullScreenCover(isPresented: $editingLayout) {
             TVHomeLayoutEditorView()
+        }
+        .fullScreenCover(item: $selectedSeerrTitle) { title in
+            if let connection = seerr.connection, let api = seerr.api {
+                TVSeerrDetailModal(initialTitle: title, api: api, user: connection.user)
+            }
         }
     }
 
@@ -167,6 +184,7 @@ struct TVHomeView: View {
         case .movies: items = store.movies
         case .series: items = store.series
         case .episodes: items = store.episodes
+        case .seerrTrending: return nil
         }
         return items.first { $0.id == focus.id }
     }
@@ -185,6 +203,7 @@ struct TVHomeView: View {
         case .movies: row(.movies, "Recently added movies", store.movies)
         case .series: row(.series, "Recently added series", store.series)
         case .episodes: episodeRow
+        case .seerrTrending: seerrTrendingRow
         }
     }
 
@@ -195,6 +214,12 @@ struct TVHomeView: View {
 
     private func reconcileFocusState() {
         for row in TVHomeRow.allCases {
+            if row == .seerrTrending {
+                if let saved = remembered[row], !seerrTrending.contains(where: { $0.listingID == saved }) {
+                    remembered.removeValue(forKey: row)
+                }
+                continue
+            }
             let currentItems = items(for: row)
             if let saved = remembered[row], !currentItems.contains(where: { $0.id == saved }) {
                 remembered.removeValue(forKey: row)
@@ -215,6 +240,7 @@ struct TVHomeView: View {
         case .movies: store.movies
         case .series: store.series
         case .episodes: store.episodes
+        case .seerrTrending: []
         }
     }
 
@@ -286,6 +312,31 @@ struct TVHomeView: View {
         }
         .defaultFocus($focus, TVHomeFocus(row: .episodes, id: validRememberedID(for: .episodes, in: store.episodes) ?? ""), priority: .userInitiated)
         .id(TVHomeRow.episodes)
+    }
+
+    @ViewBuilder private var seerrTrendingRow: some View {
+        if seerr.isConnected && !seerrTrending.isEmpty {
+            let visible = Array(seerrTrending.prefix(16))
+            let rememberedID = remembered[.seerrTrending].flatMap { saved in
+                visible.contains(where: { $0.listingID == saved }) ? saved : nil
+            } ?? visible[0].listingID
+            TVShelf(title: "Trending on Seerr", identifier: "seerrTrendingShelf") {
+                Button("See all") { coordinator.tab = .requests }
+                    .accessibilityIdentifier("seeAllSeerrTrending")
+            } content: {
+                ForEach(visible, id: \.listingID) { title in
+                    TVSeerrPosterCard(
+                        title: title,
+                        width: TVLayout.posterWidth,
+                        identifierPrefix: "homeSeerr-",
+                        action: { selectedSeerrTitle = title },
+                        focus: TVFocusTag(binding: $focus, value: TVHomeFocus(row: .seerrTrending, id: title.listingID))
+                    )
+                }
+            }
+            .defaultFocus($focus, TVHomeFocus(row: .seerrTrending, id: rememberedID), priority: .userInitiated)
+            .id(TVHomeRow.seerrTrending)
+        }
     }
 
     // MARK: States
