@@ -45,6 +45,25 @@ export function downloadable(item: MediaItem): boolean {
   return (item.Type === 'Movie' || item.Type === 'Episode') && !!item.MediaSources?.[0]?.Id;
 }
 
+/**
+ * Picks up to `count` next unwatched downloadable episodes for a series that are not
+ * already downloaded, downloading, or queued.
+ */
+export function pickNextUnwatchedEpisodes(
+  episodes: readonly MediaItem[],
+  existingDownloads: readonly OfflineEntry[],
+  count = 3
+): MediaItem[] {
+  const occupied = new Set(
+    existingDownloads
+      .filter(entry => entry.state === 'complete' || entry.state === 'downloading' || entry.state === 'queued')
+      .map(entry => entry.itemId)
+  );
+  return episodes
+    .filter(item => item.Type === 'Episode' && item.UserData?.Played !== true && downloadable(item) && !occupied.has(item.Id))
+    .slice(0, Math.max(0, count));
+}
+
 export function downloadRequest(account: Account, deviceId: string, item: MediaItem, size: DownloadSize, sourceId?: string): DownloadRequest {
   const source = item.MediaSources?.find(candidate => candidate.Id === sourceId) ?? item.MediaSources?.[0];
   if (!source?.Id) throw new Error('This title has no version to download.');

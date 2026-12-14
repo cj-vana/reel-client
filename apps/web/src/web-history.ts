@@ -6,7 +6,7 @@ export interface LinkRoute { name: string; item?: string }
 
 const PAGES: readonly (readonly [string, string])[] = [
   ['Home', ''], ['Library', 'library'], ['Favorites', 'favorites'], ['Search', 'search'], ['Music', 'music'], ['Photos', 'photos'],
-  ['Books', 'books'], ['Live TV', 'live-tv'], ['Devices', 'devices'], ['Settings', 'settings'], ['Connections', 'servers']
+  ['Books', 'books'], ['Live TV', 'live-tv'], ['Devices', 'devices'], ['Requests', 'requests'], ['Settings', 'settings'], ['Connections', 'servers']
 ];
 // A Jellyfin id is 32 hexadecimal digits, with or without dashes. Anything else in an address is refused.
 const ID = /^[0-9A-Za-z-]{1,64}$/;
@@ -15,6 +15,7 @@ const ID = /^[0-9A-Za-z-]{1,64}$/;
     folder inside a library reads as the Library. */
 export function routeAddress(route: LinkRoute): string {
   if (route.name === 'Details') return route.item && ID.test(route.item) ? '#/title/' + route.item : '#/';
+  if (route.name === 'Person') return route.item && ID.test(route.item) ? '#/person/' + route.item : '#/';
   const page = PAGES.find(([name]) => name === route.name);
   return '#/' + (page ? page[1] : '');
 }
@@ -31,6 +32,7 @@ export function addressRoute(hash: string): LinkRoute | undefined {
     return page ? { name: page[0] } : undefined;
   }
   if (parts.length === 2 && parts[0] === 'title' && ID.test(parts[1])) return { name: 'Details', item: parts[1] };
+  if (parts.length === 2 && parts[0] === 'person' && ID.test(parts[1])) return { name: 'Person', item: parts[1] };
   return undefined;
 }
 

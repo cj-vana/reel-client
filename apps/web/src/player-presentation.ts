@@ -76,7 +76,14 @@ export function installPlayerPresentation(player: HTMLElement, video: HTMLVideoE
     if (player.hidden) return;
     const target = event.target as HTMLElement;
     if (!target?.closest?.('[inert]') || !player.contains(target) && !background.some(node => node.contains(target))) return;
-    const fallback = panel ? player.querySelector<HTMLElement>('[data-action="close-format"]') : video;
+    const panelClose = () => {
+      for (const action of ['close-format', 'close-pro-tools', 'close-shortcuts']) {
+        const button = player.querySelector<HTMLElement>(`[data-action="${action}"]`);
+        if (button && !button.closest('[hidden]')) return button;
+      }
+      return player.querySelector<HTMLElement>('[data-action="close-format"]');
+    };
+    const fallback = panel ? (panelClose() ?? video) : video;
     fallback?.focus({ preventScroll: true });
   };
   player.ownerDocument.addEventListener('focusin', focusGuard, true);

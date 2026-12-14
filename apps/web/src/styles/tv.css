@@ -962,7 +962,11 @@ html[data-layout="tv"] .player .player-episode-choice:focus-visible { outline: n
    It comes last so it wins over the rest, selected and open states above. */
 html[data-layout="tv"] .home-category:focus-visible,
 html[data-layout="tv"] .browse-category:focus-visible,
+html[data-layout="tv"] .browse-library-pill:focus-visible,
 html[data-layout="tv"] .season-tab:focus-visible { outline: 3px solid var(--text); outline-offset: 4px; color: var(--text); }
+html[data-layout="tv"] .cast .cast-card:focus-visible,
+html[data-layout="tv"] .source-entry-row:focus-visible { outline: 3px solid var(--text); outline-offset: 4px; background: var(--raised-2); }
+html[data-layout="tv"] .player-scrub-preview { bottom: 13.5rem; }
 html[data-layout="tv"] .button:focus-visible:not(:disabled),
 html[data-layout="tv"] .tv-key:focus-visible,
 html[data-layout="tv"] .text-button:focus-visible,

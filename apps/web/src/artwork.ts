@@ -53,7 +53,9 @@ export class ArtworkCache {
         this.get(api, item, (image.dataset.shape ?? 'poster') as ArtworkShape, Number(image.dataset.width ?? 500)).then(url => { if (image.isConnected) { image.src = url; image.classList.add('loaded'); } }).catch(() => image.classList.add('unavailable'));
       });
     }, { rootMargin: '400px' });
-    root.querySelectorAll('img[data-art]').forEach(image => observer.observe(image));
+    root.querySelectorAll('img[data-art]').forEach(image => {
+      if (!image.classList.contains('loaded')) observer.observe(image);
+    });
     return () => observer.disconnect();
   }
 }

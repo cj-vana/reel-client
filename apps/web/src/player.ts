@@ -94,16 +94,65 @@ export class ReelPlayer {
     window.addEventListener('online', () => { void this.reports.flush(); });
   }
 
-  // A download playing from this device: no server session, report or transcode cleanup is involved.
-  private local?: { item: MediaItem; generation: number };
+  // A download or direct external stream playing without a Jellyfin session.
+  private local?: { item: MediaItem; generation: number; kind: 'offline' | 'direct'; url: string };
   /** Where a download stopped, so it resumes there next time. */
   onLocalPosition?: (item: MediaItem, seconds: number) => void;
+  /** Called when a local offline download finishes playback. */
+  onLocalEnded?: (item: MediaItem) => void;
+  private activeUrl?: string;
+
+  get activeMediaSource(): MediaSource | undefined { return this.current?.source; }
+  get activeMethod(): string | undefined { return this.current?.method ?? (this.local?.kind === 'offline' ? 'Offline' : this.local?.kind === 'direct' ? 'DirectStream' : undefined); }
+  get activeStreamUrl(): string | undefined { return this.activeUrl ?? this.local?.url; }
+
+  getPlaybackStats(): {
+    method: string; videoWidth: number; videoHeight: number;
+    bufferAhead: number; droppedFrames: number; totalFrames: number;
+    bitrate: number | undefined; videoCodec: string | undefined; audioCodec: string | undefined;
+    audioChannels: number | undefined; hdrRange: string | undefined; container: string | undefined;
+    playbackRate: number;
+  } {
+    const v = this.video;
+    let bufferAhead = 0;
+    const now = Number.isFinite(v.currentTime) ? v.currentTime : 0;
+    try {
+      for (let i = 0; i < v.buffered.length; i++) {
+        if (v.buffered.start(i) <= now + 0.5 && v.buffered.end(i) >= now) {
+          bufferAhead = Math.max(0, v.buffered.end(i) - now);
+          break;
+        }
+      }
+    } catch { /* buffered range unavailable */ }
+    const quality = typeof v.getVideoPlaybackQuality === 'function' ? v.getVideoPlaybackQuality() : undefined;
+    const source = this.current?.source;
+    const streams = Array.isArray(source?.MediaStreams) ? source.MediaStreams : [];
+    const videoStream = streams.find(s => s.Type === 'Video');
+    const audioStream = streams.find(s => s.Type === 'Audio');
+    const hlsLevel = this.hls && typeof this.hls.currentLevel === 'number' && this.hls.currentLevel >= 0 ? this.hls.levels?.[this.hls.currentLevel] : undefined;
+    const bitrate = hlsLevel?.bitrate || source?.Bitrate || ((videoStream?.BitRate ?? 0) + (audioStream?.BitRate ?? 0)) || undefined;
+    return {
+      method: this.activeMethod ?? 'Unknown',
+      videoWidth: v.videoWidth || videoStream?.Width || 0,
+      videoHeight: v.videoHeight || videoStream?.Height || 0,
+      bufferAhead,
+      droppedFrames: quality?.droppedVideoFrames ?? 0,
+      totalFrames: quality?.totalVideoFrames ?? 0,
+      bitrate,
+      videoCodec: videoStream?.Codec?.toUpperCase(),
+      audioCodec: audioStream?.Codec?.toUpperCase(),
+      audioChannels: audioStream?.Channels,
+      hdrRange: videoStream?.VideoRangeType && videoStream.VideoRangeType !== 'SDR' ? videoStream.VideoRangeType : undefined,
+      container: source?.Container?.toUpperCase(),
+      playbackRate: v.playbackRate || 1
+    };
+  }
 
   async openLocal(item: MediaItem, url: string, start: number): Promise<void> {
     this.close();
     this.last = undefined;
-    const generation = ++this.generation, local = { item, generation };
-    this.local = local; this.latestPosition = start; this.seeking = false;
+    const generation = ++this.generation, local = { item, generation, kind: 'offline' as const, url };
+    this.local = local; this.activeUrl = undefined; this.latestPosition = start; this.seeking = false;
     this.onFormat?.(null); this.onMethod?.('Offline'); this.onState?.('preparing');
     const active = () => this.local === local && this.generation === generation;
     let started = false, saved = 0;
@@ -116,7 +165,7 @@ export class ReelPlayer {
       ['pause', () => { if (active() && started && !this.video.ended) { save(); this.onState?.('paused'); } }],
       ['timeupdate', () => { if (active() && started && Date.now() - saved > 5000) { saved = Date.now(); save(); } }],
       ['seeked', save],
-      ['ended', () => { if (active()) { this.latestPosition = 0; this.onLocalPosition?.(item, 0); this.onState?.('ended'); } }],
+      ['ended', () => { if (active()) { this.latestPosition = 0; this.onLocalPosition?.(item, 0); this.onLocalEnded?.(item); this.onState?.('ended'); } }],
       ['error', fail],
       ['waiting', () => { if (active()) this.onState?.(started ? 'buffering' : 'preparing', 'Loading from this computer.'); }]
     ];
@@ -127,6 +176,50 @@ export class ReelPlayer {
     this.hls = new HlsConstructor({ maxBufferLength: 30, backBufferLength: 30, enableWorker: true });
     this.hls.on(HlsConstructor.Events.ERROR, (_event, data) => { if (data.fatal) fail(); });
     this.hls.loadSource(url); this.hls.attachMedia(this.video);
+  }
+
+  /** Plays a validated direct media URL, IPTV HLS channel, Plex stream, or WebDAV file. */
+  async openDirectUrl(item: MediaItem, url: string, start = 0, headers?: Record<string, string>): Promise<void> {
+    this.close();
+    this.last = undefined;
+    let parsed: URL;
+    try { parsed = new URL(url); } catch { this.onState?.('error', 'Enter a valid HTTP or HTTPS stream address.'); return; }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') { this.onState?.('error', 'Only HTTP and HTTPS streams can be played.'); return; }
+    const generation = ++this.generation, local = { item, generation, kind: 'direct' as const, url: parsed.toString() };
+    this.local = local; this.activeUrl = parsed.toString(); this.latestPosition = start; this.seeking = false;
+    const isHls = /\.m3u8(?:$|\?)/i.test(parsed.pathname + parsed.search);
+    this.onFormat?.(null); this.onMethod?.(isHls ? 'Transcode' : 'DirectStream'); this.onState?.('preparing');
+    const active = () => this.local === local && this.generation === generation;
+    let started = false;
+    const fail = () => { if (active()) { this.releaseCurrent(); this.onState?.('error', 'This stream could not be played. Check the address and CORS access, then try again.'); } };
+    const listeners: Array<[string, EventListener]> = [
+      ['loadedmetadata', () => { if (active() && start > 0.5 && Number.isFinite(this.video.duration)) this.video.currentTime = Math.min(start, Math.max(0, this.video.duration - 1)); }],
+      ['canplay', () => { if (!active() || started) return; started = true; void this.video.play().catch(() => { if (active()) this.onState?.('paused', 'Press Play to start watching.'); }); }],
+      ['playing', () => { if (active()) this.onState?.('playing'); }],
+      ['pause', () => { if (active() && started && !this.video.ended) this.onState?.('paused'); }],
+      ['ended', () => { if (active()) { this.latestPosition = 0; this.onState?.('ended'); } }],
+      ['error', fail],
+      ['waiting', () => { if (active()) this.onState?.(started ? 'buffering' : 'preparing', 'Buffering stream.'); }]
+    ];
+    listeners.forEach(([event, listener]) => this.video.addEventListener(event, listener));
+    this.removeEvents = () => listeners.forEach(([event, listener]) => this.video.removeEventListener(event, listener));
+    const nativeHLS = isHls && Boolean(this.video.canPlayType('application/vnd.apple.mpegurl')) && !headers;
+    if (isHls && !nativeHLS) {
+      if (__REEL_NATIVE_HLS_ONLY__) { fail(); return; }
+      const { default: HlsConstructor } = await import('hls.js');
+      if (!active()) return;
+      if (!HlsConstructor.isSupported()) { fail(); return; }
+      this.hls = new HlsConstructor({
+        maxBufferLength: 30, backBufferLength: 30, enableWorker: true,
+        ...(headers ? { xhrSetup: (xhr: XMLHttpRequest) => { Object.entries(headers).forEach(([k, v]) => xhr.setRequestHeader(k, v)); } } : {})
+      });
+      this.hls.on(HlsConstructor.Events.ERROR, (_event, data) => { if (active() && data.fatal) fail(); });
+      this.hls.loadSource(parsed.toString()); this.hls.attachMedia(this.video);
+    } else {
+      this.video.src = parsed.toString();
+      if (!active()) return;
+      this.video.load();
+    }
   }
 
   async open(api: JellyfinAPI, item: MediaItem, options: PlaybackOptions): Promise<void> {
@@ -180,7 +273,7 @@ export class ReelPlayer {
       const directResume = positiveResume && stream.method === 'DirectPlay' && source.Container?.trim().toLowerCase() === 'mp4' && !audioItem;
       const scopedResume = positiveResume && (nativeHLS || directResume);
       const current: ActivePlayback = { api, item, source, sessionId, method: stream.method, generation, started: false, desiredStart: start, resourcesReleased: false, pausedIntent: options.paused === true, scopedResumePending: scopedResume };
-      this.current = current; pending = undefined; this.onMethod?.(stream.method);
+      this.current = current; this.activeUrl = stream.url; pending = undefined; this.onMethod?.(stream.method);
       this.onFormat?.(describePlayback(source, stream.method, options.audio));
       const active = () => this.current === current && this.generation === generation;
       let nativeReady = false, initialSeekAttempted = false, admitting = false;
@@ -443,7 +536,8 @@ export class ReelPlayer {
     this.removeEvents?.(); this.removeEvents = undefined;
     const local = this.local;
     this.local = undefined;
-    if (local && !this.video.ended && Number.isFinite(this.video.currentTime) && this.video.currentTime > 0) this.onLocalPosition?.(local.item, this.video.currentTime);
+    this.activeUrl = undefined;
+    if (local?.kind === 'offline' && !this.video.ended && Number.isFinite(this.video.currentTime) && this.video.currentTime > 0) this.onLocalPosition?.(local.item, this.video.currentTime);
     const current = this.current;
     if (current) {
       this.capturePosition(current);
