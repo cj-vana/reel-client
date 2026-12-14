@@ -266,6 +266,109 @@ sub main()
     expectScene("reload-focus-ignored-on-other-page", m.buttons.focusIndex, 0)
     expectScene("reload-focus-cleared-on-other-page", m.reloadFocus, invalid)
 
+    ' Per-show intro skip memory auto-skips once when intro markers arrive or playback enters intro.
+    resetEpisodeScene()
+    m.account.skipIntroShows = ["series"]
+    m.playAccount = ParseJson(FormatJson(m.account))
+    m.lastAbsolutePosition = 2
+    onPlayerResult(ownedRequest("playerIntro"), {ok: true, segments: [{Id: "intro", Type: "Intro", StartTicks: 0, EndTicks: 100000000}]})
+    expectScene("autoskip-intro-seeks-on-markers", m.video.seek, 10)
+    expectScene("autoskip-intro-latches-once", m.autoSkippedIntro, true)
+    m.video.seek = -1
+    m.video.position = 3
+    onVideoPosition()
+    expectScene("autoskip-intro-does-not-relatch-on-rewind", m.video.seek, -1)
+
+    ' Unlisted series does not auto-skip, and toggling from playback options enables, saves, and seeks.
+    resetEpisodeScene()
+    m.introSegments = [{Id: "intro", Type: "Intro", StartTicks: 0, EndTicks: 100000000}]
+    m.video.position = 2
+    onVideoPosition()
+    expectScene("autoskip-off-does-not-seek", m.video.seek, -1)
+    showPlayerOptions()
+    expectScene("player-options-panel-mode", m.episodePanelMode, "player-options")
+    expectScene("player-options-has-stream-info-and-skip", m.episodeChoices.content.join("|"), "Stream info|Always skip intro for this show: Off|Close")
+    m.episodeChoices.itemSelected = 1
+    onEpisodeChoice()
+    expectScene("player-options-toggle-enables-skip", RKShouldAutoSkipIntro(m.account, "series"), true)
+    expectScene("player-options-toggle-saves-metadata", m.savedMetadataCount, 1)
+    expectScene("player-options-toggle-seeks-immediately", m.video.seek, 10)
+    expectScene("player-options-label-refreshes-on", m.episodeChoices.content[1], "Always skip intro for this show: On")
+
+    ' In-player Stream info shows live Direct Play / Transcode and codec summary, and EOF closes it cleanly.
+    m.plan = {offset: 0, method: "DirectPlay", format: "mp4", bitrate: 20000000, sourceMeta: {container: "mkv", bitrate: 18500000, supportsDirectPlay: true, video: {codec: "hevc", bitDepth: 10, width: 3840, height: 2160, frameRate: 24, videoRangeType: "HDR10", videoRange: "HDR"}, audio: {codec: "eac3", channels: 6, language: "eng", displayTitle: "English Atmos"}, subtitleCount: 2}}
+    m.episodeChoices.itemSelected = 0
+    onEpisodeChoice()
+    expectScene("stream-info-panel-mode", m.episodePanelMode, "stream-info")
+    expectScene("stream-info-shows-playback-method", m.episodeChoices.content[0], "Playback: Direct Play " + chr(183) + " MP4")
+    expectScene("stream-info-shows-video-codec", m.episodeChoices.content[1], "Video: HEVC (H.265) " + chr(183) + " 10-bit")
+    expectScene("stream-info-shows-hdr", m.episodeChoices.content[3], "Dynamic range: HDR10")
+    m.playerNext = testEpisode("next")
+    closePlayer("finished")
+    expectScene("stream-info-not-pinned-on-eof", m.keepEpisodePanel, false)
+    stoppedCallback()
+    expectScene("eof-after-stream-info-opens-countdown", m.episodePanelMode, "countdown")
+
+    ' Countdown uses singular "1 second." at 1s remaining.
+    m.autoNextRemaining = 2
+    onNextEpisodeTimer()
+    expectScene("countdown-singular-one-second", m.texts["episodePanelMessage"], "next starts in 1 second.")
+
+    ' Details Stream info opens from Movie details and closes back to Details buttons.
+    resetBackScene()
+    m.detail = {Id: "m1", Type: "Movie", Name: "Sample", MediaSources: [{Id: "s1", Container: "mp4", Bitrate: 8000000, SupportsDirectPlay: true, MediaStreams: [{Type: "Video", Codec: "h264", Width: 1920, Height: 1080}, {Type: "Audio", Codec: "aac", Channels: 2}]}]}
+    showStreamInfo()
+    expectScene("details-stream-info-visible", m.episodePanel.visible, true)
+    expectScene("details-stream-info-method", m.episodeChoices.content[0], "Playback: Direct Play")
+    m.episodeChoices.itemSelected = m.episodeChoices.content.count() - 1
+    onEpisodeChoice()
+    expectScene("details-stream-info-close-restores-buttons", m.buttons.focused, true)
+
+    ' Series Details buttons include Random episode and Always skip intro; Movie Details includes Stream info.
+    resetBackScene()
+    seriesSpec = detailButtons({Id: "series", Type: "Series", reelNextUp: testEpisode("ep-1")})
+    expectScene("series-details-has-random-episode", seriesSpec.names.join("|"), "nextUp|seasonEpisodes|randomEpisode|toggleSkipIntro")
+    expectScene("series-details-skip-label-off", seriesSpec.labels[3], "Always skip intro: Off")
+    m.account.skipIntroShows = ["series"]
+    seriesSpecOn = detailButtons({Id: "series", Type: "Series"})
+    expectScene("series-details-skip-label-on", seriesSpecOn.labels[2], "Always skip intro: On")
+    movieSpec = detailButtons({Id: "m1", Type: "Movie"})
+    expectScene("movie-details-has-stream-info", movieSpec.names.join("|"), "play|tracks|streamInfo")
+
+    ' Connection choices include Local network address, and applyLocalServer persists and resets activeServer.
+    resetBackScene()
+    m.accounts = [{server: "https://fixture.example", localServer: "", activeServer: "https://fixture.example", userId: "viewer", token: "t"}]
+    m.active = 0
+    m.account = m.accounts[0]
+    expectScene("connection-choices-include-local", connectionChoices(0).join("|"), "Open|Local network address|Sign out|Remove connection|Cancel")
+    m.localServerIndex = 0
+    applyLocalServer("http://jellyfin.local:8096")
+    expectScene("apply-local-server-updates-account", m.account.localServer, "http://jellyfin.local:8096")
+    expectScene("apply-local-server-clears-active", m.account.activeServer, "")
+    expectScene("apply-local-server-saves-metadata", m.savedMetadataCount, 1)
+
+    ' Bugfix: paging a Series's seasons row while m.view = "details" pages seasons instead of loading library.
+    resetBackScene()
+    m.view = "details"
+    m.detail = {Id: "series", Type: "Series"}
+    m.collectionStart = 0
+    m.rows.content = fakeActionRowContent({Id: "__more__", Name: "Next page", reelAction: "more"})
+    m.rows.rowItemSelected = [0, 0]
+    onRowSelected()
+    expectScene("series-season-paging-advances-offset", m.collectionStart, 60)
+    expectScene("series-season-paging-calls-season-page", m.seasonPagesShown, 1)
+    expectScene("series-season-paging-does-not-load-library", m.requests.count(), 0)
+
+    ' Bugfix: selecting a Home "See all" browse tile syncs top tabs and account options bar.
+    resetBackScene()
+    m.view = "home"
+    m.rows.content = fakeActionRowContent({Id: "__browse_Movies", Name: "See all movies", reelAction: "browse", filter: "Movies"})
+    m.rows.rowItemSelected = [0, 0]
+    onRowSelected()
+    expectScene("browse-tile-sets-library-filter", m.options.filter, "Movies")
+    expectScene("browse-tile-syncs-tabs", m.tabsSynced, 1)
+    expectScene("browse-tile-updates-account-label", m.accountLabelsUpdated, 1)
+
     print "REEL_SCENE_RESULTS:"; FormatJson(m.checks)
 end sub
 
@@ -282,8 +385,20 @@ function contextResult() as object
 end function
 
 sub resetEpisodeScene()
-    m.account = {server: "https://fixture.example", userId: "viewer", autoNext: true}
-    m.playAccount = m.account
+    m.account = {server: "https://fixture.example", localServer: "", activeServer: "", userId: "viewer", autoNext: true, skipIntroShows: []}
+    m.accounts = [m.account]
+    m.active = 0
+    m.playAccount = ParseJson(FormatJson(m.account))
+    m.bitrate = 20000000
+    m.trackAudio = invalid
+    m.trackSubtitle = invalid
+    m.autoSkippedIntro = false
+    m.localServerIndex = -1
+    m.savedMetadataCount = 0
+    m.seasonPagesShown = 0
+    m.tabsSynced = 0
+    m.accountLabelsUpdated = 0
+    m.texts = {}
     m.generation = 1
     m.playerEpoch = 1
     m.pickerNonce = 0
@@ -341,7 +456,37 @@ function fakeFocusNode(focused as boolean) as object
 end function
 
 sub setText(id as string, value as string)
+    if m.texts <> invalid then m.texts[id] = value
 end sub
+
+sub saveMetadata(reset = false as boolean)
+    m.savedMetadataCount += 1
+end sub
+
+sub showSeasonPage()
+    m.seasonPagesShown += 1
+end sub
+
+sub openSeason(season as object)
+end sub
+
+sub openDetails(item as object, playFrom as double)
+end sub
+
+sub showSettings()
+end sub
+
+function fakeActionRowContent(item as object) as object
+    return {item: item, getChild: fakeActionRow}
+end function
+
+function fakeActionRow(index as integer) as object
+    return {item: m.item, getChild: fakeActionItem}
+end function
+
+function fakeActionItem(index as integer) as object
+    return {reelItem: m.item}
+end function
 
 function textContent(labels as object) as object
     return labels
@@ -456,9 +601,11 @@ sub setStatus(text as string, warning = false as boolean)
 end sub
 
 sub syncTabs()
+    m.tabsSynced += 1
 end sub
 
 sub updateAccountLabel()
+    m.accountLabelsUpdated += 1
 end sub
 
 sub showBackdrop(route as string, immediate as boolean)

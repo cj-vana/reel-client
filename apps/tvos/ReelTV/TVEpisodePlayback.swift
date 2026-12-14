@@ -69,6 +69,7 @@ struct TVNextEpisodeCountdown {
     }
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private weak var owner: TVCoordinator?
+    @ObservationIgnored private weak var tools: TVPlayerToolsState?
     @ObservationIgnored private var presentation: UUID?
     @ObservationIgnored private var accountRevision: UUID?
     private var item: MediaItem?
@@ -93,16 +94,27 @@ struct TVNextEpisodeCountdown {
     }
 
     var currentID: String? { item?.id }
+    var seriesID: String? { item?.SeriesId }
     var seriesTitle: String { item?.SeriesName ?? "Episodes" }
     var isEpisode: Bool { item?.Type == "Episode" && item?.SeriesId != nil }
+    var alwaysSkipShowIntro: Bool {
+        guard let owner, let series = item?.SeriesId else { return false }
+        return owner.introMemory.alwaysSkip(accountID: owner.session.account?.id, seriesID: series)
+    }
 
-    func load(owner: TVCoordinator, presentation: UUID) async {
+    func setAlwaysSkipShowIntro(_ enabled: Bool) {
+        guard let owner, let series = item?.SeriesId else { return }
+        owner.introMemory.setAlwaysSkip(enabled, accountID: owner.session.account?.id, seriesID: series)
+    }
+
+    func load(owner: TVCoordinator, presentation: UUID, tools: TVPlayerToolsState? = nil) async {
         invalidate()
         previous = nil; next = nil; neighborsError = nil; seasons = []; episodes = []; seasonID = ""
         segments = []; foundSegments = []; inCredits = false; skipped = []; browserPresented = false; countdown = TVNextEpisodeCountdown()
         loading = false; neighborsLoading = false; episodeLoading = false
-        self.owner = owner; self.presentation = presentation; accountRevision = owner.session.revision
-        item = owner.playback.activeItem; api = owner.session.api
+        self.owner = owner; self.tools = tools; self.presentation = presentation; accountRevision = owner.session.revision
+        item = owner.playback.activeItem; api = owner.activeAPI
+        tools?.bind(owner: owner, presentationID: presentation)
         guard ownsPresentation else { return }
         lifecycleObservers = [
             NotificationCenter.default.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
@@ -134,8 +146,8 @@ struct TVNextEpisodeCountdown {
     private var ownsPresentation: Bool {
         guard let owner, let item, let api else { return false }
         return owner.showingPlayer && owner.presentationID == presentation && owner.playback.activeItem?.id == item.id
-            && owner.session.revision == accountRevision && owner.session.api?.server == api.server
-            && owner.session.api?.userID == api.userID && owner.session.api?.token == api.token
+            && owner.session.revision == accountRevision && owner.activeAPI?.server == api.server
+            && owner.activeAPI?.userID == api.userID && owner.activeAPI?.token == api.token
     }
 
     func loadNeighbors() async {
@@ -293,10 +305,13 @@ struct TVNextEpisodeCountdown {
         }
         if inCredits != credits { inCredits = credits }
         let foreground = active && UIApplication.shared.applicationState == .active
-        if let intro, owner.preferences.segmentMode("Intro") == .auto, playback.isPlaying, foreground, !browserPresented, !skipped.contains(intro.id) { skipIntro() }
+        let introMode = owner.preferences.segmentMode("Intro")
+        let rememberSkip = introMode != .none && owner.introMemory.alwaysSkip(accountID: owner.session.account?.id, seriesID: item?.SeriesId)
+        if let intro, (introMode == .auto || rememberSkip), playback.isPlaying, foreground, !browserPresented, tools?.anyModalPresented != true, !skipped.contains(intro.id) { skipIntro() }
+        tools?.tick()
         let shouldPlay = countdown.update(endedID: playback.ended ? playback.endedSessionID : nil,
             eligible: autoplay && next != nil && !switching && !owner.transitioning && !playback.restartingEnded && playback.error == nil,
-            active: foreground && !browserPresented)
+            active: foreground && !browserPresented && tools?.anyModalPresented != true)
         if shouldPlay, let next { play(next) }
     }
 
@@ -307,7 +322,7 @@ struct TVNextEpisodeCountdown {
         lifecycleObservers.forEach(NotificationCenter.default.removeObserver)
         lifecycleObservers = []
         countdown.cancel(); intro = nil; inCredits = false
-        owner = nil; api = nil
+        owner = nil; tools = nil; api = nil
     }
 }
 
@@ -327,6 +342,10 @@ struct TVPlayerEpisodeBrowser: View {
                 }
                 Toggle("Play the next episode automatically", isOn: Binding(get: { store.autoplay }, set: { store.autoplay = $0 }))
                     .accessibilityIdentifier("autoplayNextEpisode")
+                if store.seriesID != nil {
+                    Toggle("Always skip intro for this show", isOn: Binding(get: { store.alwaysSkipShowIntro }, set: { store.setAlwaysSkipShowIntro($0) }))
+                        .accessibilityIdentifier("alwaysSkipShowIntro")
+                }
                 if store.neighborsLoading { ProgressView("Finding nearby episodes…") }
                 if let error = store.neighborsError {
                     Text(error).foregroundStyle(Color.tvMuted)

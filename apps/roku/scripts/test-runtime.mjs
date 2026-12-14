@@ -267,6 +267,95 @@ add('autonext-cancel-latch','autoNextAllowed',{...advance,cancelled:true},equal(
 add('manual-selection-owns-eof','playerEndReason',{state:'finished',pending:'episode-1'},equal('episode'));
 add('manual-selection-owns-old-error','playerEndReason',{state:'error',pending:'episode-1'},equal('episode'));
 add('ordinary-natural-end','playerEndReason',{state:'finished',pending:''},equal('finished'));
+// Bugfixes: RKString empty-string fallback, RKQuery empty string value, RKTickString zero/fraction.
+add('rkstring-empty-uses-fallback','rkString',{value:'',fallback:'Fallback'},equal('Fallback'));
+add('rkstring-nonempty-kept','rkString',{value:'Keep',fallback:'Fallback'},equal('Keep'));
+add('rkquery-empty-string-no-crash','rkQuery',{values:{a:'',b:42,c:true}},v=>{assert.ok(v.includes('a='));assert.ok(v.includes('b=42'));assert.ok(v.includes('c=true'))});
+add('tick-string-zero','tickString',{seconds:0},equal('0'));
+add('tick-string-subsecond','tickString',{seconds:0.5},equal('5000000'));
+add('tick-string-whole-and-fraction','tickString',{seconds:90.05},equal('900500000'));
+fmt('display-title-empty-seriesname-falls-back',{fn:'displayTitle',item:{Type:'Episode',SeriesName:'',Name:'Pilot'}},'Pilot');
+add('revoke-empty-name-falls-back-to-username','revokeNotice',{source:{account:{...account,name:''},job:'j1'},result:{ok:false}},v=>{assert.ok(v.label.startsWith('viewer on '))});
+
+// Surprise Me & Random Episode logic and operations.
+for(const [filter,type] of [['All','Movie,Series'],['Movies','Movie'],['Series','Series'],['Episodes','Episode']])add('surprise-query-'+filter,'surpriseQuery',{account,options:{filter,sort:'Year',start:120}},v=>{assert.equal(v.includeItemTypes,type);assert.equal(v.sortBy,'Random');assert.equal(v.startIndex,0);assert.equal(v.limit,20)});
+add('random-episode-query','randomEpisodeQuery',{account,seriesId:'series-1'},v=>{assert.equal(v.parentId,'series-1');assert.equal(v.includeItemTypes,'Episode');assert.equal(v.sortBy,'Random');assert.equal(v.isMissing,false);assert.equal(v.recursive,true);assert.equal(v.fields,'Overview,Genres,MediaSources')});
+const pickPool=[{Id:'__more__',Name:'Next page',reelAction:'more'},{Id:'m1',Name:'One'},{Id:'m2',Name:'Two'},{Id:'m3',Name:'Three'}];
+add('random-pick-skips-action-tiles','randomPick',{items:pickPool,roll:0.0},v=>assert.equal(v.Id,'m1'));
+add('random-pick-upper-roll','randomPick',{items:pickPool,roll:0.99},v=>assert.equal(v.Id,'m3'));
+add('random-pick-excludes-previous','randomPick',{items:[{Id:'m1'},{Id:'m2'}],roll:0.0,excludeId:'m1'},v=>assert.equal(v.Id,'m2'));
+add('random-pick-single-ignores-exclude','randomPick',{items:[{Id:'m1'}],roll:0.0,excludeId:'m1'},v=>assert.equal(v.Id,'m1'));
+add('random-pick-empty-returns-null','randomPick',{items:[{Id:'__more__',reelAction:'more'}],roll:0.5},equal(null));
+operation('operation-surprise-movies',nativeRequest('surprise',{options:{filter:'Movies',sort:'Name',start:60},roll:0.5}),[{route:'Items',method:'GET',query:{userId:account.userId,recursive:true,includeItemTypes:'Movie',fields:'Overview,Genres',enableUserData:true,startIndex:0,limit:20,sortBy:'Random',sortOrder:'Ascending'}}],v=>{ok(v);assert.ok(v.item.Id.startsWith('movie-'))});
+add('operation-surprise-empty','perform',nativeRequest('surprise',{options:{filter:'Movies'}}),bad);
+operation('operation-random-episode',nativeRequest('randomEpisode',{seriesId:'series-1',roll:0.5}),[{route:'Items',method:'GET',query:{userId:account.userId,parentId:'series-1',recursive:true,includeItemTypes:'Episode',isMissing:false,sortBy:'Random',limit:20,fields:'Overview,Genres,MediaSources',enableUserData:true}}],v=>{ok(v);assert.equal(v.item.SeriesId,'series-1');assert.equal(v.item.Type,'Episode')});
+add('operation-random-episode-foreign-only','perform',nativeRequest('randomEpisode',{seriesId:'series-1',roll:0.0}),bad);
+
+// Per-show intro skip memory & registry validation.
+add('skip-shows-normalize','normalizeSkipShows',{value:[' s1 ','','s1',123,'s2']},equal(['s1','s2']));
+add('skip-shows-match','shouldAutoSkip',{account:{...account,skipIntroShows:['series-1']},seriesId:'series-1'},equal(true));
+add('skip-shows-other-false','shouldAutoSkip',{account:{...account,skipIntroShows:['series-1']},seriesId:'series-2'},equal(false));
+add('skip-shows-enable-and-disable','setAutoSkip',{account:{...account,skipIntroShows:['s1']},seriesId:'s2',enabled:true},equal(['s1','s2']));
+add('skip-shows-disable-removes','setAutoSkip',{account:{...account,skipIntroShows:['s1','s2']},seriesId:'s1',enabled:false},equal(['s2']));
+add('skip-shows-metadata-save','metadata',{accounts:[{...account,skipIntroShows:['series-1','series-1']}],device:'fixture-device'},v=>{assert.deepEqual(v.accounts[0].skipIntroShows,['series-1']);assert.equal(v.accounts[0].token,undefined)});
+add('skip-shows-restore','restore',{value:{accounts:[{...account,skipIntroShows:['series-1']}]}},v=>assert.deepEqual(v.accounts[0].skipIntroShows,['series-1']));
+add('skip-shows-reauth-preserved','upsert',{accounts:[{...account,skipIntroShows:['series-1']}],incoming:{...account,token:'renewed'}},v=>assert.deepEqual(v.accounts[0].skipIntroShows,['series-1']));
+const savedSkip={version:1,device:'fixture-device',accounts:[{...metadata.accounts[0],skipIntroShows:['series-1','series-2']}]};
+add('skip-shows-registry-valid','registryDecode',{read:{ok:true,exists:true,raw:JSON.stringify(savedSkip)}},v=>{assert.equal(v.canSave,true);assert.deepEqual(v.metadata.accounts[0].skipIntroShows,['series-1','series-2'])});
+for(const [name,badShows] of [['not-array','series-1'],['non-string',[123]],['empty',['']],['duplicate',['s1','s1']]])add('skip-shows-registry-invalid-'+name,'registryDecode',{read:{ok:true,exists:true,raw:JSON.stringify({...savedSkip,accounts:[{...savedSkip.accounts[0],skipIntroShows:badShows}]})}},v=>{assert.equal(v.canSave,false);assert.equal(v.state,'invalid-schema')});
+const epIntro={ItemId:currentEpisode.Id,Type:'Intro',StartTicks:100000000,EndTicks:300000000};
+add('autoskip-intro-enabled-seeks','autoSkipTarget',{account:{...account,skipIntroShows:['series-1']},items:[epIntro],item:currentEpisode,position:15,offset:0,duration:900,alreadySkipped:false},equal(30));
+add('autoskip-intro-hls-offset','autoSkipTarget',{account:{...account,skipIntroShows:['series-1']},items:[epIntro],item:currentEpisode,position:15,offset:12,duration:888,alreadySkipped:false},equal(18));
+add('autoskip-intro-latched-no-loop','autoSkipTarget',{account:{...account,skipIntroShows:['series-1']},items:[epIntro],item:currentEpisode,position:15,offset:0,duration:900,alreadySkipped:true},equal(-1));
+add('autoskip-intro-disabled-show','autoSkipTarget',{account:{...account,skipIntroShows:['other']},items:[epIntro],item:currentEpisode,position:15,offset:0,duration:900,alreadySkipped:false},equal(-1));
+add('autoskip-intro-movie-ignored','autoSkipTarget',{account:{...account,skipIntroShows:['series-1']},items:[introSegment],item,position:15,offset:0,duration:900,alreadySkipped:false},equal(-1));
+
+// Dual Local LAN + Remote URL fallback & metadata persistence.
+const localHttp='http://jellyfin.local:8096';
+const localHttps='https://lan.media.example/jellyfin';
+const dualAccount={...account,localServer:localHttp};
+add('local-server-empty-ok','normalizeLocal',{value:'  '},v=>{ok(v);assert.equal(v.url,'')});
+add('local-server-http-lan-ok','normalizeLocal',{value:'http://192.168.1.5:8096/'},v=>{ok(v);assert.equal(v.url,'http://192.168.1.5:8096');assert.equal(v.insecure,true)});
+add('local-server-http-remote-rejected','normalizeLocal',{value:'http://remote.example'},bad);
+add('candidates-lan-first','serverCandidates',{account:dualAccount,preferLocal:false},equal([localHttp,account.server]));
+add('candidates-remote-active-no-http-downgrade','serverCandidates',{account:{...dualAccount,activeServer:account.server},preferLocal:false},equal([account.server]));
+add('candidates-remote-active-https-lan-backup','serverCandidates',{account:{...account,localServer:localHttps,activeServer:account.server},preferLocal:false},equal([account.server,localHttps]));
+add('candidates-prefer-local-reprobes-lan','serverCandidates',{account:{...dualAccount,activeServer:account.server},preferLocal:true},equal([localHttp,account.server]));
+add('candidates-dedup-same-url','serverCandidates',{account:{...account,localServer:account.server},preferLocal:false},equal([account.server]));
+add('account-server-prefers-active','accountServer',{account:{...dualAccount,activeServer:account.server}},equal(account.server));
+add('account-server-defaults-to-local','accountServer',{account:dualAccount},equal(localHttp));
+add('fallback-allowed-transport-error','fallbackAllowed',{response:{ok:false,transportError:true,error:'timeout'}},equal(true));
+add('fallback-refused-expired','fallbackAllowed',{response:{ok:false,expired:true,transportError:true,error:'401'}},equal(false));
+add('fallback-refused-http-status','fallbackAllowed',{response:{ok:false,error:'404'}},equal(false));
+add('local-server-metadata-save','metadata',{accounts:[{...dualAccount,activeServer:localHttp}],device:'fixture-device'},v=>{assert.equal(v.accounts[0].localServer,localHttp);assert.equal(v.accounts[0].activeServer,undefined)});
+add('local-server-restore','restore',{value:{accounts:[dualAccount]}},v=>{assert.equal(v.accounts[0].localServer,localHttp);assert.equal(v.accounts[0].activeServer,'')});
+add('local-server-reauth-preserved','upsert',{accounts:[dualAccount],incoming:{...account,token:'renewed'}},v=>assert.equal(v.accounts[0].localServer,localHttp));
+const savedDual={version:1,device:'fixture-device',accounts:[{...metadata.accounts[0],localServer:localHttp}]};
+add('local-server-registry-valid','registryDecode',{read:{ok:true,exists:true,raw:JSON.stringify(savedDual)}},v=>{assert.equal(v.canSave,true);assert.equal(v.metadata.accounts[0].localServer,localHttp)});
+add('local-server-registry-invalid-remote-http','registryDecode',{read:{ok:true,exists:true,raw:JSON.stringify({...savedDual,accounts:[{...savedDual.accounts[0],localServer:'http://remote.example'}]})}},v=>{assert.equal(v.canSave,false);assert.equal(v.state,'invalid-schema')});
+add('operation-lan-primary-succeeds','perform',nativeRequest('details',{account:dualAccount,itemId:item.Id}),v=>{ok(v);assert.equal(v.item.Id,item.Id);assert.equal(v.resolvedServer,localHttp)});
+add('operation-lan-fallback-to-remote','perform',nativeRequest('details',{account:dualAccount,itemId:item.Id}),v=>{ok(v);assert.equal(v.item.Id,item.Id);assert.equal(v.resolvedServer,account.server)});
+add('operation-lan-401-no-fallback','perform',nativeRequest('details',{account:dualAccount,itemId:item.Id}),v=>{bad(v);assert.equal(v.expired,true)});
+add('operation-lan-home-batch-fallback','perform',nativeRequest('home',{account:dualAccount}),v=>{ok(v);assert.equal(v.rows.length,5);assert.equal(v.resolvedServer,account.server)});
+add('operation-lan-auth-fallback','perform',nativeRequest('auth',{account:{server:account.server,localServer:localHttp,token:'',userId:'',history:false},username:'viewer',password:'fixture-password',preferLocal:true}),v=>{ok(v);assert.equal(v.account.server,account.server);assert.equal(v.account.localServer,localHttp);assert.equal(v.account.activeServer,account.server)});
+add('operation-lan-playback-uses-lan-origin','perform',nativeRequest('playback',{account:dualAccount,item,options}),v=>{ok(v);assert.equal(new URL(v.url).origin,localHttp);assert.equal(v.accountKey,plan.accountKey);assert.equal(v.resolvedServer,localHttp)});
+
+// Stream Info / Codec Summary formatting.
+for(const [bps,expected] of [[0,''],[640000,'640 kbps'],[8000000,'8.0 Mbps'],[18500000,'18.5 Mbps']])fmt('bitrate-'+bps,{fn:'bitrateText',bps},expected);
+for(const [codec,expected] of [['hevc','HEVC (H.265)'],['h264','H.264'],['av1','AV1'],['vp9','VP9']])fmt('vcodec-'+codec,{fn:'videoCodec',codec},expected);
+for(const [codec,expected] of [['eac3','Dolby Digital Plus (E-AC-3)'],['aac','AAC'],['truehd','Dolby TrueHD'],['dts','DTS']])fmt('acodec-'+codec,{fn:'audioCodec',codec},expected);
+for(const [w,h,expected] of [[3840,2160,'4K (3840x2160)'],[1920,1080,'1080p (1920x1080)'],[1280,720,'720p (1280x720)']])fmt('resolution-'+h,{fn:'resolution',width:w,height:h},expected);
+for(const [rt,r,expected] of [['DOVIWithHDR10','HDR','Dolby Vision / HDR10'],['HDR10Plus','HDR','HDR10+'],['HLG','HDR','HLG'],['SDR','SDR','SDR']])fmt('range-'+rt,{fn:'dynamicRange',rangeType:rt,range:r},expected);
+fmt('framerate-23976',{fn:'frameRate',rate:23.976},'23.98 fps');
+fmt('framerate-24',{fn:'frameRate',rate:24},'24 fps');
+const detailedMovie={Id:'m-rich',Name:'Rich Film',Type:'Movie',MediaSources:[{Id:'s-rich',Container:'mkv',Bitrate:18500000,SupportsDirectPlay:true,MediaStreams:[{Type:'Video',Codec:'hevc',BitDepth:10,Width:3840,Height:2160,AverageFrameRate:23.976,VideoRangeType:'DOVIWithHDR10'},{Type:'Audio',Index:1,Codec:'eac3',Channels:6,Language:'eng',DisplayTitle:'English Dolby Atmos 5.1',IsDefault:true},{Type:'Audio',Index:2,Codec:'aac',Channels:2,Language:'jpn',DisplayTitle:'Japanese Stereo'},{Type:'Subtitle',Index:3,Language:'eng',DisplayTitle:'English'},{Type:'Subtitle',Index:4,Language:'spa',DisplayTitle:'Spanish'}]}]};
+add('stream-info-direct-play','format',{fn:'streamInfo',item:detailedMovie,plan:{method:'DirectPlay',format:'mp4',bitrate:20000000},bitrateCap:20000000},v=>{assert.equal(v.available,true);assert.equal(v.method,'Direct Play '+dot+' MP4');assert.equal(v.video,'HEVC (H.265) '+dot+' 10-bit');assert.equal(v.resolution,'4K (3840x2160) '+dot+' 23.98 fps');assert.equal(v.dynamicRange,'Dolby Vision / HDR10');assert.equal(v.audio,'Dolby Digital Plus (E-AC-3) '+dot+' 5.1 '+dot+' Atmos '+dot+' ENG');assert.equal(v.bitrate,'18.5 Mbps');assert.equal(v.container,'MKV');assert.ok(v.rows.includes('Subtitles: 2 tracks available'))});
+add('stream-info-transcode-custom-tracks','format',{fn:'streamInfo',item:detailedMovie,plan:{method:'Transcode',format:'hls',bitrate:8000000},bitrateCap:8000000,audio:2,subtitle:-1},v=>{assert.equal(v.method,'Transcode '+dot+' HLS (limit 8.0 Mbps)');assert.equal(v.audio,'AAC '+dot+' Stereo '+dot+' JPN');assert.ok(v.rows.includes('Subtitles: Off'))});
+add('stream-info-details-preview-exceeds-cap','format',{fn:'streamInfo',item:detailedMovie,bitrateCap:8000000},v=>{assert.equal(v.method,'Transcode (above quality limit)')});
+add('stream-info-unavailable','format',{fn:'streamInfo',item:{Id:'empty',Name:'Empty'}},v=>{assert.equal(v.available,false);assert.equal(v.method,'Unavailable')});
+fmt('local-server-label-active',{fn:'localServerLabel',account:{...dualAccount,activeServer:localHttp}},'Local network address: '+localHttp+' '+dot+' Active');
+fmt('local-server-label-remote',{fn:'localServerLabel',account:{...dualAccount,activeServer:account.server}},'Local network address: '+localHttp+' '+dot+' Using remote');
+fmt('local-server-label-unset',{fn:'localServerLabel',account},'Local network address: Not set');
 const server=createServer(async(req,res)=>{
  let record;
  try{
@@ -289,7 +378,8 @@ const server=createServer(async(req,res)=>{
    else if(route==='Items/series-1'||route==='Items/series-2')result={Id:route.slice('Items/'.length),Name:'Fixture series',Type:'Series'};
    else if(route==='UserItems/Resume'||route==='Shows/NextUp')result={Items:[item],TotalRecordCount:1};
    else if(route==='Items/Latest'){const type=url.searchParams.get('includeItemTypes');result=type==='Episode'?(url.searchParams.get('groupItems')==='false'?[{Id:'episode-new-2',Name:'Fixture episode 2',Type:'Episode',SeriesId:'series-group'},{Id:'episode-new-1',Name:'Fixture episode 1',Type:'Episode',SeriesId:'series-group'}]:[{Id:'series-group',Name:'Fixture grouped series',Type:'Series',ChildCount:2}]):[{...item,Id:type.toLowerCase()+'-latest',Type:type}]}
-   else if(route==='Items'){const count=url.searchParams.get('searchTerm')==='nothing'?0:75;const start=Number(url.searchParams.get('startIndex')??0);result={Items:Array.from({length:Math.min(60,Math.max(0,count-start))},(_,i)=>({...item,Id:'movie-'+String(start+i+1).padStart(3,'0')})),TotalRecordCount:count}}
+   else if(route==='Items'&&url.searchParams.get('parentId')==='series-1'&&url.searchParams.get('includeItemTypes')==='Episode'){result={Items:[{Id:'foreign-ep',Name:'Foreign',Type:'Episode',SeriesId:'series-other'},...episodeItems],TotalRecordCount:4}}
+   else if(route==='Items'){const count=url.searchParams.get('searchTerm')==='nothing'?0:75;const start=Number(url.searchParams.get('startIndex')??0);const lim=Number(url.searchParams.get('limit')??60);result={Items:Array.from({length:Math.min(lim,Math.max(0,count-start))},(_,i)=>({...item,Id:'movie-'+String(start+i+1).padStart(3,'0')})),TotalRecordCount:count}}
    else if(route==='Items/'+item.Id)result=item;
    else if(route==='Shows/series-1/Seasons'){assert.equal(url.searchParams.has('startIndex'),false);assert.equal(url.searchParams.has('limit'),false);result={Items:Array.from({length:375},(_,i)=>({Id:'season-'+(i+1),Name:'Fixture season',Type:'Season',SeriesId:'series-1'})),TotalRecordCount:375}}
    else if(route==='Shows/series-1/Episodes'&&url.searchParams.has('adjacentTo')){assert.equal(url.searchParams.get('adjacentTo'),'episode-2');assert.equal(url.searchParams.get('isMissing'),'false');result={Items:episodeItems}}
@@ -302,9 +392,10 @@ const server=createServer(async(req,res)=>{
    else if(route==='Sessions/Logout'){assert.equal(req.method,'POST');result={}}
    else throw new Error('Unowned fixture route '+route);
   }
-  record.responseCode=200;res.writeHead(200,{'content-type':'application/json; charset=utf-8'});res.end(JSON.stringify(result));
- }catch(error){if(record)record.responseCode=500;const kind=error instanceof assert.AssertionError?'AssertionError':'FixtureError';res.writeHead(500,{'content-type':'application/json; charset=utf-8'});res.end(JSON.stringify({error:kind}))}
+  record.responseCode=200;res.writeHead(200,{'content-type':'application/json; charset=utf-8',connection:'close'});res.end(JSON.stringify(result));
+ }catch(error){if(record)record.responseCode=500;const kind=error instanceof assert.AssertionError?'AssertionError':'FixtureError';res.writeHead(500,{'content-type':'application/json; charset=utf-8',connection:'close'});res.end(JSON.stringify({error:kind}))}
 });
+server.keepAliveTimeout=60000;
 await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve)});
 const origin='http://127.0.0.1:'+server.address().port;
 try{
@@ -328,8 +419,16 @@ try{
  cases.find(c=>c.id==='operation-permission-expired').responses=[{ok:false,expired:true,error:'Synthetic permission error'}];
  cases.find(c=>c.id==='operation-invalid-page').responses=[{ok:true,data:{wrong:[]}}];
  cases.find(c=>c.id==='operation-wrong-details').responses=[{ok:true,data:{Id:'other'}}];
+ cases.find(c=>c.id==='operation-surprise-empty').responses=[{ok:true,data:{Items:[],TotalRecordCount:0}}];
+ cases.find(c=>c.id==='operation-random-episode-foreign-only').responses=[{ok:true,data:{Items:[{Id:'foreign-1',Type:'Episode',SeriesId:'other-series'}],TotalRecordCount:1}}];
+ cases.find(c=>c.id==='operation-lan-primary-succeeds').responses=[{ok:true,data:item}];
+ cases.find(c=>c.id==='operation-lan-fallback-to-remote').responses=[{ok:false,transportError:true,error:'LAN unreachable'},{ok:true,data:item}];
+ cases.find(c=>c.id==='operation-lan-401-no-fallback').responses=[{ok:false,expired:true,error:'Expired'}];
+ cases.find(c=>c.id==='operation-lan-home-batch-fallback').responses=[...Array.from({length:5},()=>({ok:false,transportError:true,error:'LAN timeout'})),...homeResponses];
+ cases.find(c=>c.id==='operation-lan-auth-fallback').responses=[{ok:false,transportError:true,error:'LAN unreachable'},{ok:true,data:{ServerName:'Fixture A'}},{ok:true,data:{AccessToken:account.token,User:{Id:account.userId,Name:account.name}}}];
+ cases.find(c=>c.id==='operation-lan-playback-uses-lan-origin').responses=[{ok:true,data:info}];
  const testRoot=path.join(root,'tests/interpreter-root');mkdirSync(testRoot,{recursive:true});writeFileSync(path.join(testRoot,'manifest'),'title=Reel synthetic runtime\nmajor_version=0\nminor_version=1\nbuild_version=1\n');writeFileSync(path.join(testRoot,'cases.json'),JSON.stringify(cases));
- const run=spawnSync(path.join(root,'node_modules/.bin/brs'),['-r',testRoot,path.join(root,'channel/source/Core.brs'),path.join(root,'channel/source/Format.brs'),path.join(root,'channel/source/EpisodePlayback.brs'),path.join(root,'channel/source/Operations.brs'),path.join(root,'tests/RuntimeTests.brs')],{cwd:root,encoding:'utf8',timeout:30000,maxBuffer:4*1024*1024});
+ const run=spawnSync(path.join(root,'node_modules/.bin/brs'),['-r',testRoot,path.join(root,'channel/source/Core.brs'),path.join(root,'channel/source/Format.brs'),path.join(root,'channel/source/EpisodePlayback.brs'),path.join(root,'channel/source/Operations.brs'),path.join(root,'tests/RuntimeTests.brs')],{cwd:root,encoding:'utf8',timeout:60000,maxBuffer:4*1024*1024});
  writeFileSync(path.join(root,'evidence/synthetic-stdout.log'),run.stdout??'');writeFileSync(path.join(root,'evidence/synthetic-stderr.log'),run.stderr??'');
  assert.equal(run.error,undefined);assert.equal(run.signal,null);assert.equal(run.status,0);
  const malformedReads=cases.filter(c=>{const read=c.op==='registryDecode'?c.args.read:c.storageRead;if(!read?.ok||!read.exists)return false;try{JSON.parse(read.raw);return false}catch{return true}});
@@ -348,7 +447,14 @@ try{
    assert.deepEqual(storage.map(x=>({operation:x.operation})),specimen.expectedStorage??[]);
    for(const effect of storage.filter(x=>x.operation==='write')){const saved=JSON.parse(effect.raw);assert.equal(saved.version,1);if(specimen.expectedSavedUserIds)assert.deepEqual(saved.accounts.map(a=>a.userId),specimen.expectedSavedUserIds);else assert.equal(saved.accounts[0].userId,account.userId);assert.ok(saved.accounts.every(a=>a.token===undefined&&a.password===undefined))}
    const expected=requests.get(value.id);
-   if(!value.id.startsWith('operation-home-partial')&&!value.id.startsWith('operation-home-all-failed')&&!value.id.startsWith('operation-permission-expired')&&!value.id.startsWith('operation-invalid-page')&&!value.id.startsWith('operation-wrong-details')){
+   const syntheticOnly=value.id.startsWith('operation-home-partial')||value.id.startsWith('operation-home-all-failed')||value.id.startsWith('operation-permission-expired')||value.id.startsWith('operation-invalid-page')||value.id.startsWith('operation-wrong-details')||value.id.startsWith('operation-surprise-empty')||value.id.startsWith('operation-random-episode-foreign')||value.id.startsWith('operation-lan-');
+   if(value.id==='operation-lan-primary-succeeds'){assert.equal(value.effects.length,1);assert.equal(new URL(value.effects[0].url).origin,localHttp);assert.equal(value.effects[0].timeoutMs,3000)}
+   else if(value.id==='operation-lan-fallback-to-remote'){assert.equal(value.effects.length,2);assert.equal(new URL(value.effects[0].url).origin,localHttp);assert.equal(new URL(value.effects[1].url).origin,'https://media.example');assert.equal(value.effects[1].timeoutMs,undefined)}
+   else if(value.id==='operation-lan-401-no-fallback'){assert.equal(value.effects.length,1);assert.equal(new URL(value.effects[0].url).origin,localHttp)}
+   else if(value.id==='operation-lan-home-batch-fallback'){assert.equal(value.effects.length,10);assert.ok(value.effects.slice(0,5).every(e=>new URL(e.url).origin===localHttp&&e.timeoutMs===3000));assert.ok(value.effects.slice(5).every(e=>new URL(e.url).origin==='https://media.example'))}
+   else if(value.id==='operation-lan-auth-fallback'){assert.equal(value.effects.length,3);assert.equal(new URL(value.effects[0].url).origin,localHttp);assert.equal(new URL(value.effects[1].url).origin,'https://media.example');assert.equal(new URL(value.effects[2].url).origin,'https://media.example')}
+   else if(value.id==='operation-lan-playback-uses-lan-origin'){assert.equal(value.effects.length,1);assert.equal(new URL(value.effects[0].url).origin,localHttp)}
+   if(!syntheticOnly){
     assert.equal(value.effects.length,expected.length);
     for(const [i,effect] of value.effects.entries()){
       const e=expected[i];const url=new URL(effect.url);assert.equal(url.origin,'https://media.example');assert.equal(url.pathname,'/jellyfin/'+e.route);assert.equal(effect.method,e.method);

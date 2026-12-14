@@ -1,5 +1,6 @@
 import ImageIO
 import SwiftUI
+import Synchronization
 
 extension Color {
     /// Canvas and raised surfaces. Content artwork supplies the color; chrome stays neutral.
@@ -219,14 +220,17 @@ struct TVMetadataLine: View {
 struct TVBackdrop: View {
     let item: MediaItem?
     @Environment(Session.self) private var session
+    @Environment(TVCoordinator.self) private var coordinator: TVCoordinator?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var shown: Shown?
 
     private struct Shown: Equatable {
-        let id: String
+        let key: String
         let image: UIImage
         let poster: Bool
     }
+
+    private var activeAPI: JellyfinAPI? { coordinator?.activeAPI ?? session.api }
 
     var body: some View {
         ZStack {
@@ -235,23 +239,29 @@ struct TVBackdrop: View {
                 Image(uiImage: shown.image).resizable().scaledToFill()
                     .blur(radius: shown.poster ? 40 : 0).opacity(shown.poster ? 0.55 : 1)
                     .frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
-                    .id(shown.id).transition(.opacity)
+                    .id(shown.key).transition(.opacity)
             }
             LinearGradient(stops: [.init(color: Color.reelBackground.opacity(0.94), location: 0), .init(color: Color.reelBackground.opacity(0.7), location: 0.42), .init(color: Color.reelBackground.opacity(0.08), location: 0.8)], startPoint: .leading, endPoint: .trailing)
             LinearGradient(stops: [.init(color: .clear, location: 0.3), .init(color: Color.reelBackground.opacity(0.72), location: 0.62), .init(color: Color.reelBackground, location: 0.98)], startPoint: .top, endPoint: .bottom)
         }
         .ignoresSafeArea()
         .accessibilityHidden(true)
-        .task(id: "\(session.revision)|\(item?.id ?? "")") { await load() }
+        .task(id: "\(session.revision)|\(coordinator?.localServers.endpointRevision ?? 0)|\(item?.id ?? "")") { await load() }
     }
 
     private func load() async {
-        guard let item, let api = session.api else { set(nil); return }
+        TVImageCache.shared.sync(revision: session.revision)
+        guard let item, let api = activeAPI else { set(nil); return }
+        let key = "\(session.revision)|\(api.server.absoluteString)|\(item.id)"
+        if shown?.key == key { return }
         let reference = item.imageReference(backdrop: true)
-        if shown?.id == item.id { return }
+        if let hit = TVImages.cached(item, backdrop: true, pixels: 1920, api: api, revision: session.revision) {
+            set(Shown(key: key, image: hit, poster: reference.type == "Primary"))
+            return
+        }
         do {
-            let image = try await TVImages.load(item, backdrop: true, pixels: 1920, api: api)
-            set(image.map { Shown(id: item.id, image: $0, poster: reference.type == "Primary") })
+            let image = try await TVImages.load(item, backdrop: true, pixels: 1920, api: api, revision: session.revision)
+            set(image.map { Shown(key: key, image: $0, poster: reference.type == "Primary") })
         } catch is CancellationError {
         } catch { set(nil) }
     }
@@ -262,48 +272,291 @@ struct TVBackdrop: View {
     }
 }
 
-enum TVImages {
-    /// Fetches through the shared artwork cache and decodes a downscaled image off the main actor.
-    static func load(_ item: MediaItem, backdrop: Bool, pixels: Int, api: JellyfinAPI) async throws -> UIImage? {
-        let request = api.imageRequest(item, backdrop: backdrop, width: pixels)
-        let data = try await ArtworkPipeline.shared.data(request: request, userID: api.userID ?? "", server: api.server)
-        try Task.checkCancellation()
-        let image = await Task.detached(priority: .utility) { () -> CGImage? in
-            guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-            return CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceThumbnailMaxPixelSize: pixels, kCGImageSourceCreateThumbnailWithTransform: true] as CFDictionary)
-        }.value
-        try Task.checkCancellation()
-        return image.map { UIImage(cgImage: $0) }
+/// Thread-safe in-memory decoded image cache scoped to the active session revision so scrolling
+/// rows and returning from Details render cached artwork instantaneously with zero placeholder blink.
+final class TVImageCache: @unchecked Sendable {
+    static let shared = TVImageCache()
+    private let cache = NSCache<NSString, UIImage>()
+    private let revisionState = Mutex<UUID?>(nil)
+
+    init(totalCostLimit: Int = 96 * 1024 * 1024, countLimit: Int = 360) {
+        cache.totalCostLimit = totalCostLimit
+        cache.countLimit = countLimit
+    }
+
+    /// Automatically clears all decoded images when the session revision changes (account switch / sign-out).
+    func sync(revision: UUID) {
+        let shouldClear = revisionState.withLock { current -> Bool in
+            guard current != revision else { return false }
+            let hadPrevious = current != nil
+            current = revision
+            return hadPrevious
+        }
+        if shouldClear { cache.removeAllObjects() }
+    }
+
+    func image(forKey key: String) -> UIImage? {
+        cache.object(forKey: key as NSString)
+    }
+
+    func store(_ image: UIImage, forKey key: String) {
+        let pixels = Int(image.size.width * image.scale * image.size.height * image.scale)
+        cache.setObject(image, forKey: key as NSString, cost: max(1, pixels * 4))
+    }
+
+    func clear() {
+        revisionState.withLock { $0 = nil }
+        cache.removeAllObjects()
     }
 }
 
-/// Card artwork for tvOS. The image replaces the placeholder without an animated transition:
-/// with the shared view's animated swap, a card that tvOS refocused after Back drew as focused
-/// while the accessibility tree reported no focused element.
+enum TVImages {
+    private static let remoteTransport: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: configuration)
+    }()
+
+    static func cacheKey(_ item: MediaItem, backdrop: Bool, pixels: Int, api: JellyfinAPI, revision: UUID?) -> String {
+        let request = api.imageRequest(item, backdrop: backdrop, width: pixels)
+        let prefix = revision?.uuidString ?? "session"
+        return "\(prefix)|\(api.userID ?? "")|\(request.url?.absoluteString ?? "")|\(pixels)"
+    }
+
+    static func cached(_ item: MediaItem, backdrop: Bool, pixels: Int, api: JellyfinAPI, revision: UUID?, cache: TVImageCache = .shared) -> UIImage? {
+        if let revision { cache.sync(revision: revision) }
+        return cache.image(forKey: cacheKey(item, backdrop: backdrop, pixels: pixels, api: api, revision: revision))
+    }
+
+    /// Fetches through the shared artwork cache and decodes a downscaled image off the main actor.
+    static func load(_ item: MediaItem, backdrop: Bool, pixels: Int, api: JellyfinAPI, revision: UUID? = nil, cache: TVImageCache = .shared) async throws -> UIImage? {
+        if let revision { cache.sync(revision: revision) }
+        let key = cacheKey(item, backdrop: backdrop, pixels: pixels, api: api, revision: revision)
+        if let hit = cache.image(forKey: key) { return hit }
+        let request = api.imageRequest(item, backdrop: backdrop, width: pixels)
+        let data = try await ArtworkPipeline.shared.data(request: request, userID: api.userID ?? "", server: api.server)
+        try Task.checkCancellation()
+        guard let decoded = await decode(data: data, maxPixels: pixels) else { return nil }
+        try Task.checkCancellation()
+        cache.store(decoded, forKey: key)
+        return decoded
+    }
+
+    static func personRequest(_ person: Person, pixels: Int, api: JellyfinAPI) -> URLRequest {
+        var query = ["maxWidth": String(pixels), "quality": "85"]
+        query["tag"] = person.PrimaryImageTag
+        return api.request("Items/\(person.Id)/Images/Primary", query: query)
+    }
+
+    static func personCacheKey(_ person: Person, pixels: Int, api: JellyfinAPI, revision: UUID?) -> String {
+        let request = personRequest(person, pixels: pixels, api: api)
+        let prefix = revision?.uuidString ?? "session"
+        return "person|\(prefix)|\(api.userID ?? "")|\(request.url?.absoluteString ?? "")|\(pixels)"
+    }
+
+    static func cachedPerson(_ person: Person, pixels: Int, api: JellyfinAPI, revision: UUID?, cache: TVImageCache = .shared) -> UIImage? {
+        if let revision { cache.sync(revision: revision) }
+        return cache.image(forKey: personCacheKey(person, pixels: pixels, api: api, revision: revision))
+    }
+
+    static func loadPerson(_ person: Person, pixels: Int, api: JellyfinAPI, revision: UUID? = nil, cache: TVImageCache = .shared) async throws -> UIImage? {
+        if let revision { cache.sync(revision: revision) }
+        let key = personCacheKey(person, pixels: pixels, api: api, revision: revision)
+        if let hit = cache.image(forKey: key) { return hit }
+        let request = personRequest(person, pixels: pixels, api: api)
+        let data = try await ArtworkPipeline.shared.data(request: request, userID: api.userID ?? "", server: api.server)
+        try Task.checkCancellation()
+        guard let decoded = await decode(data: data, maxPixels: pixels) else { return nil }
+        try Task.checkCancellation()
+        cache.store(decoded, forKey: key)
+        return decoded
+    }
+
+    static func cachedRemote(url: URL, pixels: Int, cache: TVImageCache = .shared) -> UIImage? {
+        cache.image(forKey: "remote|\(url.absoluteString)|\(pixels)")
+    }
+
+    static func loadRemote(url: URL, pixels: Int, cache: TVImageCache = .shared) async throws -> UIImage? {
+        guard url.scheme?.lowercased() == "https" else { return nil }
+        let key = "remote|\(url.absoluteString)|\(pixels)"
+        if let hit = cache.image(forKey: key) { return hit }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 15
+        let (data, response) = try await remoteTransport.data(for: request)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              data.count < 16 * 1024 * 1024 else { return nil }
+        try Task.checkCancellation()
+        guard let decoded = await decode(data: data, maxPixels: pixels) else { return nil }
+        try Task.checkCancellation()
+        cache.store(decoded, forKey: key)
+        return decoded
+    }
+
+    private static func decode(data: Data, maxPixels: Int) async -> UIImage? {
+        let cgImage = await Task.detached(priority: .utility) { () -> CGImage? in
+            guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+            return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixels,
+                kCGImageSourceCreateThumbnailWithTransform: true
+            ] as CFDictionary)
+        }.value
+        return cgImage.map { UIImage(cgImage: $0) }
+    }
+}
+
+/// Card artwork for tvOS. Reads from `TVImageCache` synchronously on frame 0 so scrolling and
+/// returning from Details never flash a placeholder. Replaces the placeholder without an animated
+/// transition: with an animated swap, a card that tvOS refocused after Back drew as focused while
+/// the accessibility tree reported no focused element.
 struct TVArtwork: View {
     let item: MediaItem
     var backdrop = false
     var width = 500
     @Environment(Session.self) private var session
+    @Environment(TVCoordinator.self) private var coordinator: TVCoordinator?
     @State private var image: UIImage?
+    @State private var loadedKey = ""
+
+    private var activeAPI: JellyfinAPI? { coordinator?.activeAPI ?? session.api }
+
+    private var cacheKey: String? {
+        guard let api = activeAPI else { return nil }
+        return TVImages.cacheKey(item, backdrop: backdrop, pixels: width, api: api, revision: session.revision)
+    }
+
+    private var displayedImage: UIImage? {
+        guard let api = activeAPI, let key = cacheKey else { return nil }
+        if loadedKey == key, let image { return image }
+        return TVImages.cached(item, backdrop: backdrop, pixels: width, api: api, revision: session.revision)
+    }
 
     var body: some View {
+        let resolved = displayedImage
         ZStack {
             Color.reelSurface
-            if let image {
-                Image(uiImage: image).resizable().scaledToFill()
+            if let resolved {
+                Image(uiImage: resolved).resizable().scaledToFill()
             } else {
                 Image(systemName: item.isSeries ? "tv" : "film").font(.system(size: 30, weight: .ultraLight)).foregroundStyle(Color.tvTertiary)
             }
         }
         .clipped()
         .accessibilityHidden(true)
-        .task(id: "\(session.revision)|\(item.id)|\(backdrop)|\(width)") {
-            image = nil
-            guard let api = session.api else { return }
+        .task(id: "\(session.revision)|\(coordinator?.localServers.endpointRevision ?? 0)|\(item.id)|\(backdrop)|\(width)") {
+            guard let api = activeAPI, let key = cacheKey else { image = nil; loadedKey = ""; return }
+            if let hit = TVImages.cached(item, backdrop: backdrop, pixels: width, api: api, revision: session.revision) {
+                image = hit
+                loadedKey = key
+                return
+            }
+            if loadedKey != key { image = nil }
             // Artwork is optional; the title and playback stay available without it.
-            image = try? await TVImages.load(item, backdrop: backdrop, pixels: width, api: api)
+            if let decoded = try? await TVImages.load(item, backdrop: backdrop, pixels: width, api: api, revision: session.revision) {
+                image = decoded
+                loadedKey = key
+            }
+        }
+    }
+}
+
+/// Cached portrait artwork for Cast & Crew cards and Person filmography headers.
+struct TVPersonArtwork: View {
+    let person: Person
+    var pixels = 360
+    @Environment(Session.self) private var session
+    @Environment(TVCoordinator.self) private var coordinator: TVCoordinator?
+    @State private var image: UIImage?
+    @State private var loadedKey = ""
+
+    private var activeAPI: JellyfinAPI? { coordinator?.activeAPI ?? session.api }
+
+    private var cacheKey: String? {
+        guard let api = activeAPI else { return nil }
+        return TVImages.personCacheKey(person, pixels: pixels, api: api, revision: session.revision)
+    }
+
+    private var displayedImage: UIImage? {
+        guard let api = activeAPI, let key = cacheKey else { return nil }
+        if loadedKey == key, let image { return image }
+        return TVImages.cachedPerson(person, pixels: pixels, api: api, revision: session.revision)
+    }
+
+    var body: some View {
+        let resolved = displayedImage
+        ZStack {
+            Color.reelSurfaceRaised
+            if let resolved {
+                Image(uiImage: resolved).resizable().scaledToFill()
+            } else {
+                Image(systemName: "person.fill")
+                    .font(.system(size: 46, weight: .light))
+                    .foregroundStyle(Color.tvTertiary)
+            }
+        }
+        .clipped()
+        .accessibilityHidden(true)
+        .task(id: "\(session.revision)|\(coordinator?.localServers.endpointRevision ?? 0)|\(person.Id)|\(pixels)") {
+            guard let api = activeAPI, let key = cacheKey else { image = nil; loadedKey = ""; return }
+            if let hit = TVImages.cachedPerson(person, pixels: pixels, api: api, revision: session.revision) {
+                image = hit
+                loadedKey = key
+                return
+            }
+            if loadedKey != key { image = nil }
+            if let decoded = try? await TVImages.loadPerson(person, pixels: pixels, api: api, revision: session.revision) {
+                image = decoded
+                loadedKey = key
+            }
+        }
+    }
+}
+
+/// Cached HTTPS poster/backdrop artwork for Seerr discovery results.
+struct TVRemoteArtwork: View {
+    let url: URL?
+    var pixels = 480
+    var fallbackSymbol = "film"
+    @State private var image: UIImage?
+    @State private var loadedKey = ""
+
+    private var displayedImage: UIImage? {
+        guard let url else { return nil }
+        let key = "\(url.absoluteString)|\(pixels)"
+        if loadedKey == key, let image { return image }
+        return TVImages.cachedRemote(url: url, pixels: pixels)
+    }
+
+    var body: some View {
+        let resolved = displayedImage
+        ZStack {
+            Color.reelSurface
+            if let resolved {
+                Image(uiImage: resolved).resizable().scaledToFill()
+            } else {
+                Image(systemName: fallbackSymbol)
+                    .font(.system(size: 32, weight: .ultraLight))
+                    .foregroundStyle(Color.tvTertiary)
+            }
+        }
+        .clipped()
+        .accessibilityHidden(true)
+        .task(id: "\(url?.absoluteString ?? "")|\(pixels)") {
+            guard let url else { image = nil; loadedKey = ""; return }
+            let key = "\(url.absoluteString)|\(pixels)"
+            if let hit = TVImages.cachedRemote(url: url, pixels: pixels) {
+                image = hit
+                loadedKey = key
+                return
+            }
+            if loadedKey != key { image = nil }
+            if let decoded = try? await TVImages.loadRemote(url: url, pixels: pixels) {
+                image = decoded
+                loadedKey = key
+            }
         }
     }
 }

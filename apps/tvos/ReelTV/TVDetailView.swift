@@ -7,6 +7,9 @@ struct TVDetailView: View {
     @State private var store = TVDetailStore()
     @State private var refresh = 0
     @State private var loadedKey: String?
+    @State private var pickingRandomEpisode = false
+    @State private var lastRandomEpisodeID: String?
+    @State private var scrollTask: Task<Void, Never>?
     @FocusState private var seasonsFocused: Bool
 
     var body: some View {
@@ -26,27 +29,34 @@ struct TVDetailView: View {
                             header(item, scroll: scroll)
                                 .containerRelativeFrame(.vertical, alignment: .bottomLeading) { length, _ in length * (item.isSeries ? 0.8 : 0.92) }
                             if item.isSeries { seasons(store: store).id("seasons") }
+                            if let people = item.People, !people.isEmpty {
+                                castShelf(people).id("cast").padding(.top, 36)
+                            }
                         }
                     }
                     // Kept short: with an episode focused the page sits at its end, and every point here
                     // pushes the genre and title up toward the TV's top overscan edge.
-                    .padding(.bottom, 8)
+                    .padding(.bottom, 24)
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .ignoresSafeArea(edges: .horizontal)
         .background { TVBackdrop(item: store.item) }
-        .task(id: "\(id)|\(coordinator.session.revision)|\(refresh)") {
-            guard let api = coordinator.session.api else { return }
-            let key = "\(id)|\(coordinator.session.revision)|\(refresh)"
+        .onDisappear { scrollTask?.cancel(); scrollTask = nil }
+        .task(id: "\(id)|\(coordinator.session.revision)|\(coordinator.localServers.endpointRevision)|\(refresh)") {
+            guard let api = coordinator.activeAPI else { return }
+            let key = "\(id)|\(coordinator.session.revision)|\(coordinator.localServers.endpointRevision)|\(refresh)"
             // Returning from an episode or the player keeps the chosen season; only user data refreshes.
             if loadedKey == key, store.item != nil, store.error == nil { await store.refreshUserData(api: api); return }
             loadedKey = key
             await store.load(id: id, api: api)
         }
-        .task(id: coordinator.session.libraryRevision) { if let api = coordinator.session.api { await store.refreshUserData(api: api) } }
-        .onChange(of: store.seasonID) { _, _ in Task { if let api = coordinator.session.api { await store.loadEpisodes(api: api) } } }
+        .task(id: coordinator.session.libraryRevision) { if let api = coordinator.activeAPI { await store.refreshUserData(api: api) } }
+        .onChange(of: store.seasonID) { _, newValue in
+            guard !newValue.isEmpty, newValue != store.loadedSeasonID else { return }
+            Task { if let api = coordinator.activeAPI { await store.loadEpisodes(api: api) } }
+        }
     }
 
     private var loading: some View {
@@ -84,7 +94,7 @@ struct TVDetailView: View {
             if let error = store.userDataError {
                 Text(error).font(.system(size: 23)).foregroundStyle(Color.tvMuted).accessibilityIdentifier("watchedDataError")
                 HStack {
-                    Button("Retry watched status") { if let api = coordinator.session.api { Task { await store.refreshUserData(api: api) } } }
+                    Button("Retry watched status") { if let api = coordinator.activeAPI { Task { await store.refreshUserData(api: api) } } }
                         .accessibilityIdentifier("retryWatchedData")
                     Spacer()
                 }.focusSection()
@@ -139,14 +149,22 @@ struct TVDetailView: View {
                 }
                 Button {
                     seasonsFocused = true
+                    scrollTask?.cancel()
                     // Scroll after the focus engine's own scroll to the picker, or the episodes stay
                     // cut off by the bottom edge.
-                    Task {
-                        try? await Task.sleep(for: .milliseconds(60))
+                    scrollTask = Task {
+                        do { try await Task.sleep(for: .milliseconds(60)) } catch { return }
                         if reduceMotion { scroll.scrollTo("seasons", anchor: .top) } else { withAnimation(.tvState) { scroll.scrollTo("seasons", anchor: .top) } }
                     }
                 } label: { Label("Episodes", systemImage: "rectangle.stack") }
                     .accessibilityIdentifier("detailEpisodes")
+                Button {
+                    Task { await playRandomEpisode(seriesID: item.id) }
+                } label: {
+                    Label(pickingRandomEpisode ? "Picking…" : "Random episode", systemImage: "shuffle")
+                }
+                .disabled(coordinator.transitioning || pickingRandomEpisode)
+                .accessibilityIdentifier("randomEpisode")
             }
             Button { Task { await store.toggleFavorite(session: coordinator.session) } } label: {
                 Label("Favorite", systemImage: item.isFavorite ? "heart.fill" : "heart")
@@ -226,7 +244,7 @@ struct TVDetailView: View {
                 TVSkeletonRow(wide: true, count: 5).padding(.horizontal, TVLayout.margin).padding(.vertical, 24)
                 ProgressView().padding(.horizontal, TVLayout.margin)
             } else if let error = store.episodeError {
-                TVFailure(title: "Episodes couldn’t load.", message: error) { Task { if let api = coordinator.session.api { await store.loadEpisodes(api: api) } } }
+                TVFailure(title: "Episodes couldn’t load.", message: error) { Task { if let api = coordinator.activeAPI { await store.loadEpisodes(api: api) } } }
                     .padding(.horizontal, TVLayout.margin)
             } else if store.episodes.isEmpty {
                 TVEmpty(title: "No episodes here yet.", message: "Choose another season, or add episodes to this library.")
@@ -296,5 +314,50 @@ struct TVDetailView: View {
 
     private func play(_ item: MediaItem, beginning: Bool = false) {
         Task { await coordinator.play(item, sourceID: store.sourceID.isEmpty ? nil : store.sourceID, audio: store.audio, subtitle: store.subtitle, fromBeginning: beginning) }
+    }
+
+    private func playRandomEpisode(seriesID: String) async {
+        guard !pickingRandomEpisode, let api = coordinator.activeAPI else { return }
+        pickingRandomEpisode = true
+        defer { pickingRandomEpisode = false }
+        if let episode = await TVRandomPicker.pickRandomEpisode(api: api, seriesID: seriesID, loadedEpisodes: store.episodes, excluding: lastRandomEpisodeID) {
+            lastRandomEpisodeID = episode.id
+            await coordinator.play(episode, fromBeginning: true)
+        }
+    }
+
+    private func castShelf(_ people: [Person]) -> some View {
+        var seen: Set<String> = []
+        let unique = people.filter { seen.insert($0.Id).inserted }.prefix(24)
+        return TVShelf(title: "Cast & Crew", identifier: "castShelf") {
+            ForEach(Array(unique)) { person in
+                VStack(alignment: .leading, spacing: 16) {
+                    Button { coordinator.openPerson(person) } label: {
+                        TVPersonArtwork(person: person, pixels: 360)
+                            .aspectRatio(2.0 / 3, contentMode: .fit)
+                            .overlay(RoundedRectangle(cornerRadius: TVLayout.artworkRadius, style: .continuous).strokeBorder(Color.tvHairline, lineWidth: 1))
+                    }
+                    .buttonStyle(TVLiftStyle())
+                    .accessibilityLabel(person.Name)
+                    .accessibilityValue(person.Role ?? "")
+                    .accessibilityIdentifier("person-" + person.Id)
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(person.Name)
+                            .font(.system(size: 22, weight: .semibold))
+                            .foregroundStyle(Color.reelText)
+                            .lineLimit(1)
+                        if let role = person.Role?.trimmingCharacters(in: .whitespacesAndNewlines), !role.isEmpty {
+                            Text(role)
+                                .font(.system(size: 19))
+                                .foregroundStyle(Color.tvMuted)
+                                .lineLimit(1)
+                        }
+                    }
+                    .accessibilityHidden(true)
+                }
+                .frame(width: 200)
+            }
+        }
     }
 }
