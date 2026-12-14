@@ -376,4 +376,123 @@ final class SeerrEnhancementsTests: XCTestCase {
         SeerrArtworkCache.shared.clear()
         XCTAssertNil(SeerrArtworkCache.shared.image(forKey: key))
     }
+
+    // MARK: - Book Mode FoldSpread & PosterGrid for Requests / Seerr
+
+    func testSeerrBookModeSpreadGeometryOnDuo951x669And669x951() throws {
+        let landscapeFrame = CGRect(x: 0, y: 0, width: 951, height: 669)
+        let landscapeCrease = CGRect(x: 471, y: 0, width: 9, height: 669)
+        let landscapeSpread = try XCTUnwrap(FoldSpread(crease: landscapeCrease, in: landscapeFrame))
+        XCTAssertEqual(landscapeSpread.leadingWidth, 471)
+        XCTAssertEqual(landscapeSpread.trailingStart, 480)
+        let landscapeLeft = landscapeSpread.leadingWidth - FoldSpread.gutter
+        let landscapeHinge = landscapeSpread.crease.width + 2 * FoldSpread.gutter
+        let landscapeRight = landscapeFrame.width - landscapeSpread.trailingStart - FoldSpread.gutter
+        XCTAssertEqual(landscapeLeft, 455)
+        XCTAssertEqual(landscapeHinge, 41)
+        XCTAssertEqual(landscapeRight, 455)
+        XCTAssertEqual(landscapeLeft + landscapeHinge + landscapeRight, landscapeFrame.width)
+
+        let portraitFrame = CGRect(x: 0, y: 0, width: 669, height: 951)
+        let portraitCrease = CGRect(x: 330, y: 0, width: 9, height: 951)
+        let portraitSpread = try XCTUnwrap(FoldSpread(crease: portraitCrease, in: portraitFrame))
+        XCTAssertEqual(portraitSpread.leadingWidth, 330)
+        XCTAssertEqual(portraitSpread.trailingStart, 339)
+        let portraitLeft = portraitSpread.leadingWidth - FoldSpread.gutter
+        let portraitHinge = portraitSpread.crease.width + 2 * FoldSpread.gutter
+        let portraitRight = portraitFrame.width - portraitSpread.trailingStart - FoldSpread.gutter
+        XCTAssertEqual(portraitLeft, 314)
+        XCTAssertEqual(portraitHinge, 41)
+        XCTAssertEqual(portraitRight, 314)
+        XCTAssertEqual(portraitLeft + portraitHinge + portraitRight, portraitFrame.width)
+
+        // Folded outer screen and standard phone never create a two-page Book Mode spread.
+        XCTAssertNil(FoldSpread(crease: portraitCrease, in: CGRect(x: 0, y: 0, width: 466, height: 678)))
+        XCTAssertNil(FoldSpread(crease: nil, in: CGRect(x: 0, y: 0, width: 402, height: 874)))
+    }
+
+    func testSeerrPosterGridAndRowsClearCreaseInBookAndFlatPostures() throws {
+        let cases: [(name: String, width: CGFloat, height: CGFloat, crease: CGRect, margin: CGFloat)] = [
+            ("landscape-951x669", 951, 669, CGRect(x: 471, y: 0, width: 9, height: 669), 28),
+            ("portrait-669x951", 669, 951, CGRect(x: 330, y: 0, width: 9, height: 951), 28),
+        ]
+
+        for entry in cases {
+            let frame = CGRect(x: 0, y: 0, width: entry.width, height: entry.height)
+            let spread = try XCTUnwrap(FoldSpread(crease: entry.crease, in: frame))
+
+            // Symmetric 2+2 poster grid in Book Mode clears the crease by FoldSpread.gutter on both sides.
+            let bookGrid = PosterGrid.resolve(
+                availableWidth: entry.width,
+                margin: entry.margin,
+                minimum: 136,
+                spacing: 16,
+                single: false,
+                spread: spread
+            )
+            let pageColumns = try XCTUnwrap(bookGrid.pageColumns, entry.name)
+            let pageGap = try XCTUnwrap(bookGrid.pageGap, entry.name)
+            XCTAssertEqual(pageColumns, 2, entry.name)
+            XCTAssertEqual(bookGrid.count, 4, entry.name)
+            XCTAssertEqual(pageGap, entry.crease.width + 2 * FoldSpread.gutter, accuracy: 0.01, entry.name)
+            XCTAssertGreaterThanOrEqual(bookGrid.width, PosterGrid.spreadMinimum, entry.name)
+
+            var x = entry.margin + bookGrid.leadingInset
+            for column in 0..<bookGrid.count {
+                let colFrame = CGRect(x: x, y: 0, width: bookGrid.width, height: 200)
+                XCTAssertFalse(colFrame.intersects(entry.crease), "\(entry.name) col \(column)")
+                if column < pageColumns {
+                    XCTAssertLessThanOrEqual(colFrame.maxX, entry.crease.minX - FoldSpread.gutter + 0.01, "\(entry.name) left \(column)")
+                } else {
+                    XCTAssertGreaterThanOrEqual(colFrame.minX, entry.crease.maxX + FoldSpread.gutter - 0.01, "\(entry.name) right \(column)")
+                }
+                x = colFrame.maxX + (column == pageColumns - 1 ? pageGap : 16)
+            }
+
+            // Single-column-per-page Book Mode rows (requests / collections) put 1 card per page across the hinge.
+            let bookRows = PosterGrid.resolve(
+                availableWidth: entry.width,
+                margin: entry.margin,
+                minimum: 136,
+                spacing: 16,
+                single: true,
+                spread: spread,
+                rowMinimum: 340
+            )
+            XCTAssertEqual(bookRows.pageColumns, 1, entry.name)
+            XCTAssertEqual(bookRows.count, 2, entry.name)
+            XCTAssertEqual(bookRows.pageGap ?? 0, entry.crease.width + 2 * FoldSpread.gutter, accuracy: 0.01, entry.name)
+        }
+
+        // Open Flat Duo uses dense 5-across landscape / 4-across portrait grids and 2-column landscape list cards.
+        let flatLandscape = PosterGrid.resolve(availableWidth: 951, margin: 40, minimum: 136, spacing: 16, single: false, spread: nil)
+        XCTAssertEqual(flatLandscape.count, 5)
+        XCTAssertNil(flatLandscape.pageColumns)
+
+        let flatPortrait = PosterGrid.resolve(availableWidth: 669, margin: 28, minimum: 136, spacing: 16, single: false, spread: nil)
+        XCTAssertEqual(flatPortrait.count, 4)
+        XCTAssertNil(flatPortrait.pageColumns)
+
+        let flatLandscapeRows = PosterGrid.resolve(availableWidth: 951, margin: 40, minimum: 136, spacing: 16, single: true, spread: nil, rowMinimum: 340)
+        XCTAssertEqual(flatLandscapeRows.count, 2)
+
+        let flatPortraitRows = PosterGrid.resolve(availableWidth: 669, margin: 28, minimum: 136, spacing: 16, single: true, spread: nil, rowMinimum: 340)
+        XCTAssertEqual(flatPortraitRows.count, 1)
+    }
+
+    @MainActor
+    func testSeerrSheetsAndListsKeepClearOfBookCrease() throws {
+        let landscapeCrease = CGRect(x: 471, y: 0, width: 9, height: 669)
+        let portraitCrease = CGRect(x: 330, y: 0, width: 9, height: 951)
+
+        // Full-width sheets stop FoldSpread.gutter clear of the crease on both orientations.
+        XCTAssertEqual(ClearOfCrease.trailingInset(frame: CGRect(x: 0, y: 40, width: 951, height: 600), crease: landscapeCrease), 496)
+        XCTAssertEqual(ClearOfCrease.trailingInset(frame: CGRect(x: 0, y: 40, width: 669, height: 860), crease: portraitCrease), 355)
+
+        // ReadableColumn keeps fallback lists on the left page in Book Mode on both orientations.
+        let landscapeSpread = try XCTUnwrap(FoldSpread(crease: landscapeCrease, in: CGRect(x: 0, y: 0, width: 951, height: 669)))
+        XCTAssertEqual(ReadableColumn.layout(width: 951, spread: landscapeSpread), .leftPage(trailing: 500))
+        let portraitSpread = try XCTUnwrap(FoldSpread(crease: portraitCrease, in: CGRect(x: 0, y: 0, width: 669, height: 951)))
+        XCTAssertEqual(ReadableColumn.layout(width: 669, spread: portraitSpread), .leftPage(trailing: 359))
+    }
 }
