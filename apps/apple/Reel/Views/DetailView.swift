@@ -95,10 +95,10 @@ struct DetailView: View {
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: condensed)
             }
         }
-        .sheet(isPresented: $showingRemote) { NavigationStack { RemoteSessionsView(selectedItem: current) } }
+        .sheet(isPresented: $showingRemote) { NavigationStack { RemoteSessionsView(selectedItem: current) }.clearOfCrease() }
         .sheet(isPresented: Binding(get: { activeTrailerURL != nil }, set: { if !$0 { activeTrailerURL = nil } })) {
             if let url = activeTrailerURL {
-                SeerrTrailerSheet(url: url).ignoresSafeArea()
+                SeerrTrailerSheet(url: url).ignoresSafeArea().clearOfCrease()
             }
         }
         .sheet(isPresented: $reportingSeerrIssue) {
@@ -114,6 +114,7 @@ struct DetailView: View {
                 ) {
                     showActionNotice("Issue sent to Seerr.")
                 }
+                .clearOfCrease()
             }
         }
         .onChange(of: sourceID) { _, _ in audio = nil; subtitle = nil }
@@ -184,13 +185,17 @@ struct DetailView: View {
         }
     }
 
-    /// An open foldable: two pages split at the crease. The left page holds the title and its
-    /// actions, and a series' overview; the right page scrolls on its own with the episodes, or a
-    /// movie's overview and options, then cast and related titles. Only the backdrop crosses.
+    /// An open foldable held like a book: two pages split at the crease, each kept 16 points clear
+    /// of it. The left page holds the title, actions, metadata, overview, ratings, and any Missing
+    /// Seasons or Collection cards; the right page holds Seasons and Episodes, Cast and Crew,
+    /// More like this, and Info. Only the backdrop crosses.
     private func spreadLayout(_ geometry: GeometryProxy, spread: FoldSpread) -> some View {
         let top = geometry.safeAreaInsets.top
         let margin = AdaptiveLayout.margin(regular: true, width: spread.leadingWidth)
+        let leadExtra = max(0, screenInsets.leading - geometry.safeAreaInsets.leading)
         let trail = max(geometry.safeAreaInsets.trailing, screenInsets.trailing)
+        let leftWidth = max(0, spread.leadingWidth - FoldSpread.gutter)
+        let innerPadding = max(12, margin - FoldSpread.gutter)
         let backdropWidth = geometry.size.width + geometry.safeAreaInsets.trailing
         let backdropHeight = top + geometry.size.height * 0.62
         let stretch = reduceMotion ? 0 : min(240, max(0, pull))
@@ -203,47 +208,133 @@ struct DetailView: View {
                 .allowsHitTesting(false)
             HStack(alignment: .top, spacing: 0) {
                 ScrollView {
-                    information(regular: false, titleSize: titleSize, notes: current.isSeries)
-                        .padding(.horizontal, margin)
-                        .padding(.top, top + max(120, geometry.size.height * 0.3))
-                        .padding(.bottom, 32)
-                        // A short page, such as a movie's without its overview, settles at the foot
-                        // of the artwork instead of leaving an empty band under the actions.
-                        .frame(minHeight: top + geometry.size.height, alignment: .bottomLeading)
+                    VStack(alignment: .leading, spacing: 24) {
+                        information(regular: false, titleSize: titleSize, notes: true)
+                            .padding(.leading, margin + leadExtra)
+                            .padding(.trailing, innerPadding)
+                        if current.isSeries {
+                            missingSeasonsBanner
+                                .padding(.leading, margin + leadExtra)
+                                .padding(.trailing, innerPadding)
+                        } else {
+                            collectionSection(margin: margin, regular: false, lead: leadExtra, trailingMargin: innerPadding)
+                        }
+                    }
+                    .padding(.top, top + max(100, geometry.size.height * 0.24))
+                    .padding(.bottom, 32)
+                    .frame(width: leftWidth, alignment: .leading)
+                    // A short page settles at the foot of the artwork instead of leaving an empty
+                    // band under the actions.
+                    .frame(minHeight: top + geometry.size.height, alignment: .bottomLeading)
                 }
-                .frame(width: spread.leadingWidth)
+                .frame(width: leftWidth)
+                .clipped()
                 .scrollEdgeEffectHidden(!condensed, for: .top)
                 .onScrollGeometryChange(for: CGFloat.self) { max(0, -($0.contentOffset.y + $0.contentInsets.top)) } action: { _, value in pull = value }
                 .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > geometry.size.height * 0.24 } action: { _, value in condensed = value }
                 .accessibilityIdentifier("detailScroll").refreshable { await load() }
-                Color.clear.frame(width: spread.crease.width)
-                // The right page runs under the strip that holds the status and tab bars; its
-                // words stop short of the strip and its rows scroll beneath it.
+                Color.clear.frame(width: spread.crease.width + 2 * FoldSpread.gutter)
+                // The right page starts 16 points past the crease and runs under the outer strip;
+                // its words stop short of the strip and its rows clip clear of the crease.
                 ScrollView {
                     VStack(alignment: .leading, spacing: 32) {
                         if current.isSeries {
-                            missingSeasonsBanner.padding(.leading, margin).padding(.trailing, margin + trail)
-                            episodeSection(regular: false).padding(.leading, margin).padding(.trailing, margin + trail)
+                            episodeSection(regular: false)
+                                .padding(.leading, innerPadding)
+                                .padding(.trailing, margin + trail)
                         }
-                        else {
-                            VStack(alignment: .leading, spacing: 18) {
-                                overview
-                                optionChips
-                            }.padding(.leading, margin).padding(.trailing, margin + trail)
-                        }
-                        castSection(margin: margin, regular: false, trail: trail)
-                        collectionSection(margin: margin, regular: false, trail: trail)
-                        relatedSection(margin: margin, regular: false, trail: trail)
-                        errorSection(margin: margin, trail: trail)
+                        castSection(margin: innerPadding, regular: false, trailingMargin: margin + trail)
+                        relatedSection(margin: innerPadding, regular: false, trailingMargin: margin + trail)
+                        spreadInfoSection
+                            .padding(.leading, innerPadding)
+                            .padding(.trailing, margin + trail)
+                        errorSection(margin: innerPadding, trailingMargin: margin + trail)
                     }
                     .padding(.top, top + 20).padding(.bottom, 40)
                 }
                 .frame(maxWidth: .infinity)
+                .clipped()
                 .scrollEdgeEffectHidden(true, for: .top)
                 .accessibilityIdentifier("detailPage")
             }
             .ignoresSafeArea(edges: [.top, .trailing])
         }
+    }
+
+    @ViewBuilder private var spreadInfoSection: some View {
+        let rows = spreadInfoRows
+        if !rows.isEmpty {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Information").font(.title3.weight(.bold)).tracking(-0.3)
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
+                        if index > 0 {
+                            Divider().overlay(Color.reelHairline)
+                        }
+                        HStack(alignment: .firstTextBaseline, spacing: 12) {
+                            Text(row.label)
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(Color.reelMuted)
+                                .frame(minWidth: 84, alignment: .leading)
+                            Text(row.value)
+                                .font(.subheadline)
+                                .foregroundStyle(Color.reelText)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                        }
+                    }
+                }
+                .padding(14)
+                .background(Color.reelSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.reelHairline, lineWidth: 1))
+            }
+            .accessibilityIdentifier("detailSpreadInfo")
+        }
+    }
+
+    private var spreadInfoRows: [(label: String, value: String)] {
+        var rows: [(label: String, value: String)] = []
+        let genres = (current.Genres ?? []).filter { !$0.isEmpty }
+        if !genres.isEmpty {
+            rows.append(("Genres", genres.joined(separator: ", ")))
+        }
+        if let year = current.ProductionYear {
+            rows.append(("Released", String(year)))
+        }
+        if let rating = current.OfficialRating, !rating.isEmpty {
+            rows.append(("Rated", rating))
+        }
+        if !current.isSeries, let duration = current.duration {
+            rows.append(("Runtime", duration))
+        }
+        if !current.isSeries, let source = selectedSource {
+            let streams = source.MediaStreams ?? []
+            let video = streams.first { $0.Type == "Video" }
+            let audioStreams = streams.filter { $0.Type == "Audio" }
+            let subtitleStreams = streams.filter { $0.Type == "Subtitle" }
+            var videoParts: [String] = []
+            if let width = video?.Width, let height = video?.Height, width > 0, height > 0 {
+                videoParts.append("\(width) × \(height)")
+            }
+            if let codec = video?.Codec, !codec.isEmpty {
+                videoParts.append(codec.uppercased())
+            }
+            if let container = source.Container, !container.isEmpty {
+                videoParts.append(container.uppercased())
+            }
+            if !videoParts.isEmpty {
+                rows.append(("Video", videoParts.joined(separator: " · ")))
+            }
+            if !audioStreams.isEmpty {
+                let names = audioStreams.prefix(3).compactMap { $0.DisplayTitle ?? $0.Language }
+                let summary = names.isEmpty ? "\(audioStreams.count) tracks" : names.joined(separator: ", ")
+                rows.append(("Audio", summary))
+            }
+            if !subtitleStreams.isEmpty {
+                rows.append(("Subtitles", subtitleStreams.count == 1 ? "1 track" : "\(subtitleStreams.count) tracks"))
+            }
+        }
+        return rows
     }
 
     /// The backdrop of a spread: clear on the left page, dimmed behind the right page's list, and
@@ -268,12 +359,12 @@ struct DetailView: View {
             .clipped()
     }
 
-    @ViewBuilder private func errorSection(margin: CGFloat, lead: CGFloat = 0, trail: CGFloat = 0) -> some View {
+    @ViewBuilder private func errorSection(margin: CGFloat, lead: CGFloat = 0, trail: CGFloat = 0, trailingMargin: CGFloat? = nil) -> some View {
         if let error {
             VStack(alignment: .leading, spacing: 12) {
                 Label(error, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(Color.reelMuted)
                 Button("Retry details") { Task { await load() } }.buttonStyle(QuietButton())
-            }.padding(.leading, margin + lead).padding(.trailing, margin + trail)
+            }.padding(.leading, margin + lead).padding(.trailing, trailingMargin ?? (margin + trail))
         }
     }
 
@@ -364,7 +455,7 @@ struct DetailView: View {
             information(regular: true, titleSize: roomy ? wideTitleSize : titleSize).frame(maxWidth: 680, alignment: .leading)
         }
         .padding(.leading, margin + lead).padding(.trailing, margin + trail)
-        .padding(.top, geometry.safeAreaInsets.top + max(48, geometry.size.height * 0.16))
+        .padding(.top, geometry.safeAreaInsets.top + (geometry.size.height < 700 ? max(36, geometry.size.height * 0.11) : max(48, geometry.size.height * 0.16)))
         .padding(.bottom, 8)
         .frame(width: full, alignment: .leading)
         .background {
@@ -923,14 +1014,15 @@ struct DetailView: View {
         .accessibilityValue(seasons.first { $0.id == season }?.Name ?? "")
     }
 
-    @ViewBuilder private func castSection(margin: CGFloat, regular: Bool, lead: CGFloat = 0, trail: CGFloat = 0) -> some View {
+    @ViewBuilder private func castSection(margin: CGFloat, regular: Bool, lead: CGFloat = 0, trail: CGFloat = 0, trailingMargin: CGFloat? = nil) -> some View {
         if let people = current.People, !people.isEmpty {
             // At accessibility sizes a name needs more than 100 points or it breaks mid-word,
             // so cells widen with the text and sit on the heading's edge.
             let large = dynamicTypeSize.isAccessibilitySize
+            let effectiveTrailing = trailingMargin ?? (margin + trail)
             VStack(alignment: .leading, spacing: 14) {
                 Text("Cast & crew").font(.title3.weight(.bold)).tracking(-0.3)
-                    .padding(.leading, margin + lead).padding(.trailing, margin + trail)
+                    .padding(.leading, margin + lead).padding(.trailing, effectiveTrailing)
                     .readingAnchor("cast") { noteAnchor("cast", visible: $0, regular: regular) }
                 ScrollView(.horizontal) {
                     LazyHStack(alignment: .top, spacing: 16) {
@@ -963,8 +1055,8 @@ struct DetailView: View {
                 }
                 // Each 84 point portrait is centered in a 100 point cell; this puts the first
                 // portrait on the same edge as the heading.
-                .contentMargins(.leading, (large ? margin : margin - 8) + lead, for: .scrollContent)
-                .contentMargins(.trailing, margin - 8 + trail, for: .scrollContent)
+                .contentMargins(.leading, (large ? margin : max(0, margin - 8)) + lead, for: .scrollContent)
+                .contentMargins(.trailing, max(0, effectiveTrailing - 8), for: .scrollContent)
                 .scrollTargetBehavior(.viewAligned).scrollIndicators(.hidden)
             }
         }
@@ -976,11 +1068,12 @@ struct DetailView: View {
         return [words.first, words.count > 1 ? words.last : nil].compactMap { $0?.first.map(String.init) }.joined().uppercased()
     }
 
-    @ViewBuilder private func relatedSection(margin: CGFloat, regular: Bool, lead: CGFloat = 0, trail: CGFloat = 0) -> some View {
+    @ViewBuilder private func relatedSection(margin: CGFloat, regular: Bool, lead: CGFloat = 0, trail: CGFloat = 0, trailingMargin: CGFloat? = nil) -> some View {
         if !related.isEmpty {
+            let effectiveTrailing = trailingMargin ?? (margin + trail)
             VStack(alignment: .leading, spacing: 14) {
                 Text("More like this").font(.title3.weight(.bold)).tracking(-0.3)
-                    .padding(.leading, margin + lead).padding(.trailing, margin + trail)
+                    .padding(.leading, margin + lead).padding(.trailing, effectiveTrailing)
                     .readingAnchor("related") { noteAnchor("related", visible: $0, regular: regular) }
                 ScrollView(.horizontal) {
                     LazyHStack(alignment: .top, spacing: 14) {
@@ -993,7 +1086,7 @@ struct DetailView: View {
                     }.scrollTargetLayout()
                 }
                 .contentMargins(.leading, margin + lead, for: .scrollContent)
-                .contentMargins(.trailing, margin + trail, for: .scrollContent)
+                .contentMargins(.trailing, effectiveTrailing, for: .scrollContent)
                 .scrollTargetBehavior(.viewAligned).scrollIndicators(.hidden)
             }
         }
@@ -1084,7 +1177,7 @@ struct DetailView: View {
         }
     }
 
-    @ViewBuilder private func collectionSection(margin: CGFloat, regular: Bool, lead: CGFloat = 0, trail: CGFloat = 0) -> some View {
+    @ViewBuilder private func collectionSection(margin: CGFloat, regular: Bool, lead: CGFloat = 0, trail: CGFloat = 0, trailingMargin: CGFloat? = nil) -> some View {
         if !current.isSeries,
            let collection = seerrCollection,
            let parts = collection.parts,
@@ -1092,6 +1185,7 @@ struct DetailView: View {
            let seerrAPI = seerr?.api,
            let seerrUser = seerr?.connection?.user {
             let ordered = parts.sorted { ($0.releaseDate ?? "9999-99-99") < ($1.releaseDate ?? "9999-99-99") }
+            let effectiveTrailing = trailingMargin ?? (margin + trail)
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
                     Text("Part of \(collection.name)")
@@ -1119,7 +1213,7 @@ struct DetailView: View {
                     }
                 }
                 .padding(.leading, margin + lead)
-                .padding(.trailing, margin + trail)
+                .padding(.trailing, effectiveTrailing)
 
                 ScrollView(.horizontal) {
                     LazyHStack(alignment: .top, spacing: 14) {
@@ -1144,7 +1238,7 @@ struct DetailView: View {
                     .scrollTargetLayout()
                 }
                 .contentMargins(.leading, margin + lead, for: .scrollContent)
-                .contentMargins(.trailing, margin + trail, for: .scrollContent)
+                .contentMargins(.trailing, effectiveTrailing, for: .scrollContent)
                 .scrollTargetBehavior(.viewAligned)
                 .scrollIndicators(.hidden)
             }

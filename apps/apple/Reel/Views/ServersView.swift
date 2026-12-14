@@ -183,25 +183,25 @@ struct ServersView: View {
         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         .toolbarMinimizationBehavior(.never, for: .navigationBar)
         .sheet(item: $connection) { draft in
-            NavigationStack { ConnectView(addingServer: true, account: draft.account).id(draft.id) }
+            NavigationStack { ConnectView(addingServer: true, account: draft.account).id(draft.id) }.clearOfCrease()
         }
         .sheet(item: $editingLocalAccount) { account in
-            NavigationStack { LocalServerEditorSheet(account: account) }
+            NavigationStack { LocalServerEditorSheet(account: account) }.clearOfCrease()
         }
         .sheet(isPresented: $showingPlayURL) {
-            NavigationStack { PlayURLSheet { source in directSource = source } }
+            NavigationStack { PlayURLSheet { source in directSource = source } }.clearOfCrease()
         }
         .sheet(isPresented: $showingAddPlex) {
-            NavigationStack { AddPlexServerSheet(deviceID: session.deviceID) }
+            NavigationStack { AddPlexServerSheet(deviceID: session.deviceID) }.clearOfCrease()
         }
         .sheet(isPresented: $showingAddWebDAV) {
-            NavigationStack { AddWebDAVShareSheet() }
+            NavigationStack { AddWebDAVShareSheet() }.clearOfCrease()
         }
         .sheet(item: $activePlex) { plex in
-            NavigationStack { PlexBrowserView(connection: plex, deviceID: session.deviceID) { source in activePlex = nil; directSource = source } }
+            NavigationStack { PlexBrowserView(connection: plex, deviceID: session.deviceID) { source in activePlex = nil; directSource = source } }.clearOfCrease()
         }
         .sheet(item: $activeWebDAV) { dav in
-            NavigationStack { WebDAVBrowserView(connection: dav) { source in activeWebDAV = nil; directSource = source } }
+            NavigationStack { WebDAVBrowserView(connection: dav) { source in activeWebDAV = nil; directSource = source } }.clearOfCrease()
         }
         .fullScreenCover(item: $directSource) { source in
             DirectStreamPlayerSheet(source: source)
@@ -246,7 +246,7 @@ struct ServerSwitcher: View {
         }.accessibilityIdentifier("servers")
         .accessibilityLabel("Servers")
         .accessibilityValue(session.account?.serverName ?? "No server selected")
-        .sheet(isPresented: $showing) { NavigationStack { ServersView() } }
+        .sheet(isPresented: $showing) { NavigationStack { ServersView() }.clearOfCrease() }
     }
 }
 
@@ -316,6 +316,7 @@ struct LocalServerEditorSheet: View {
                     .accessibilityIdentifier("saveLocalServer")
             }
         }
+        .toolbarMinimizationBehavior(.never, for: .navigationBar)
         .onAppear {
             localAddress = session.localServer(for: account)?.absoluteString ?? ""
         }
@@ -424,6 +425,7 @@ struct PlayURLSheet: View {
         .scrollContentBackground(.hidden).background(Color.reelBackground)
         .navigationTitle("Play stream URL").navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
+        .toolbarMinimizationBehavior(.never, for: .navigationBar)
     }
 
     private func playCurrent() {
@@ -635,6 +637,7 @@ struct AddPlexServerSheet: View {
                 }.disabled(saving || server.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
+        .toolbarMinimizationBehavior(.never, for: .navigationBar)
     }
 }
 
@@ -733,6 +736,7 @@ struct PlexBrowserView: View {
         .listStyle(.plain).scrollContentBackground(.hidden).background(Color.reelBackground)
         .navigationTitle(breadcrumbs.last?.title ?? connection.name).navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        .toolbarMinimizationBehavior(.never, for: .navigationBar)
         .task { await loadInitial() }
     }
 
@@ -822,6 +826,7 @@ struct AddWebDAVShareSheet: View {
                 }.disabled(saving || server.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
+        .toolbarMinimizationBehavior(.never, for: .navigationBar)
     }
 }
 
@@ -898,6 +903,7 @@ struct WebDAVBrowserView: View {
         .listStyle(.plain).scrollContentBackground(.hidden).background(Color.reelBackground)
         .navigationTitle(stack.isEmpty ? connection.name : currentDirectory.lastPathComponent).navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        .toolbarMinimizationBehavior(.never, for: .navigationBar)
         .task { await load() }
     }
 
