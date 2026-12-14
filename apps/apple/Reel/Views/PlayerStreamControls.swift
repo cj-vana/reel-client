@@ -194,7 +194,7 @@ struct PlayerStreamControls: View {
                     tmdbID: tmdbID,
                     problemSeason: effectiveItem.ParentIndexNumber ?? 0,
                     problemEpisode: effectiveItem.IndexNumber ?? 0
-                )
+                ).clearOfCrease()
             }
         }
     }

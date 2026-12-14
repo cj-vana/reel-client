@@ -33,7 +33,7 @@ struct LibraryView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.foldCrease) private var foldCrease
     @Environment(\.onFoldable) private var onFoldable
-    @SceneStorage("librarySplitPreview") private var splitPreviewEnabled = false
+    @AppStorage("librarySplitPreview") private var splitPreviewEnabled = false
     @State private var page = LibraryPagination()
     @State private var libraries: [MediaItem] = []
     @State private var selectedLibrary = ""
@@ -224,9 +224,9 @@ struct LibraryView: View {
                         if canPinCurrentView {
                             Button { togglePinCurrentView() } label: {
                                 Image(systemName: isCurrentViewPinned ? "pin.fill" : "pin")
-                                    .font(.system(size: 16, weight: .semibold))
+                                    .font(.system(size: 15, weight: .semibold))
                                     .foregroundStyle(isCurrentViewPinned ? Color.reelBlue : Color.reelText)
-                                    .frame(width: 44, height: 44)
+                                    .frame(width: 30, height: 30)
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
@@ -244,9 +244,9 @@ struct LibraryView: View {
                                 }
                             } label: {
                                 Image(systemName: splitPreviewEnabled ? "rectangle.split.2x1.fill" : "rectangle.split.2x1")
-                                    .font(.system(size: 16, weight: .semibold))
+                                    .font(.system(size: 15, weight: .semibold))
                                     .foregroundStyle(splitPreviewEnabled ? Color.reelBlue : Color.reelText)
-                                    .frame(width: 44, height: 44)
+                                    .frame(width: 30, height: 30)
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
@@ -256,10 +256,9 @@ struct LibraryView: View {
                         Button { Task { await pickSurprise() } } label: {
                             Group {
                                 if pickingSurprise { ProgressView().controlSize(.small) }
-                                else { Image(systemName: "die.face.5").font(.system(size: 16, weight: .semibold)) }
+                                else { Image(systemName: "die.face.5").font(.system(size: 15, weight: .semibold)) }
                             }
-                            .frame(width: 36, height: 36)
-                            .frame(width: 44, height: 44)
+                            .frame(width: 30, height: 30)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -271,8 +270,8 @@ struct LibraryView: View {
                     Button { Task { await refresh() } } label: {
                         ZStack {
                             if loading { ProgressView().controlSize(.small).accessibilityHidden(true) }
-                            else { Image(systemName: "arrow.clockwise").font(.system(size: 16, weight: .semibold)).accessibilityHidden(true) }
-                        }.frame(width: 44, height: 44)
+                            else { Image(systemName: "arrow.clockwise").font(.system(size: 15, weight: .semibold)).accessibilityHidden(true) }
+                        }.frame(width: 30, height: 30)
                             .contentShape(Rectangle())
                     }.buttonStyle(.plain).disabled(loading || !request.canLoad || preparedContext != scopeIdentity)
                         .accessibilityIdentifier("libraryRefresh").accessibilityLabel(refreshLabel)
@@ -481,7 +480,7 @@ struct LibraryView: View {
     @ViewBuilder private func slimHeader(layout: HeaderLayout, width: CGFloat, margin: CGFloat, spread: FoldSpread?) -> some View {
         switch layout {
         case .wideFlat:
-            wideFlatHeader(margin: margin)
+            wideFlatHeader(width: width, margin: margin)
         case .bookSpread:
             if let spread {
                 bookSpreadHeader(width: width, margin: margin, spread: spread)
@@ -493,8 +492,9 @@ struct LibraryView: View {
         }
     }
 
-    private func wideFlatHeader(margin: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
+    private func wideFlatHeader(width: CGFloat, margin: CGFloat) -> some View {
+        let compactLibrary = width < 820
+        return VStack(alignment: .leading, spacing: 3) {
             if showsCategories || showsBrowseControls {
                 HStack(alignment: .center, spacing: 10) {
                     if showsCategories {
@@ -503,10 +503,10 @@ struct LibraryView: View {
                     }
                     if showsBrowseControls {
                         if !showsCategories {
-                            compactTrailingControls
+                            compactTrailingControls(compactLibrary: compactLibrary)
                             Spacer(minLength: 0)
                         } else {
-                            compactTrailingControls
+                            compactTrailingControls(compactLibrary: compactLibrary)
                                 .fixedSize(horizontal: true, vertical: false)
                         }
                     }
@@ -545,20 +545,21 @@ struct LibraryView: View {
             Group {
                 if showsBrowseControls {
                     ViewThatFits(in: .horizontal) {
-                        compactTrailingControls
+                        compactTrailingControls(compactLibrary: false)
+                        compactTrailingControls(compactLibrary: true)
                         VStack(alignment: .trailing, spacing: 2) {
                             if parent?.Type != "Playlist" {
-                                HStack(spacing: 6) {
-                                    compactSortControl
-                                    compactDirectionControl
-                                    compactFilterControl
+                                HStack(spacing: 4) {
+                                    compactSortControl(compact: true)
+                                    compactDirectionControl(compact: true)
+                                    compactFilterControl(compact: true)
                                 }
                             }
-                            HStack(spacing: 6) {
+                            HStack(spacing: 4) {
                                 if showsLibraryMenu {
-                                    librarySwitcherMenu
+                                    librarySwitcherMenu(compact: false)
                                 }
-                                compactViewStyleControl
+                                compactViewStyleControl(compact: true)
                             }
                         }
                     }
@@ -583,28 +584,38 @@ struct LibraryView: View {
                         ViewThatFits(in: .horizontal) {
                             HStack(spacing: 6) {
                                 if showsLibraryMenu {
-                                    librarySwitcherMenu
+                                    librarySwitcherMenu(compact: false)
                                 }
-                                compactSortControl
-                                compactDirectionControl
-                                compactFilterControl
+                                compactSortControl(compact: false)
+                                compactDirectionControl(compact: false)
+                                compactFilterControl(compact: false)
                                 Spacer(minLength: 0)
-                                compactViewStyleControl
+                                compactViewStyleControl(compact: false)
+                            }
+                            HStack(spacing: 5) {
+                                if showsLibraryMenu {
+                                    librarySwitcherMenu(compact: true)
+                                }
+                                compactSortControl(compact: true)
+                                compactDirectionControl(compact: true)
+                                compactFilterControl(compact: true)
+                                Spacer(minLength: 0)
+                                compactViewStyleControl(compact: true)
                             }
                             WrapLayout(spacing: 6, lineSpacing: 4) {
                                 if showsLibraryMenu {
-                                    librarySwitcherMenu
+                                    librarySwitcherMenu(compact: true)
                                 }
-                                compactSortControl
-                                compactDirectionControl
-                                compactFilterControl
-                                compactViewStyleControl
+                                compactSortControl(compact: false)
+                                compactDirectionControl(compact: false)
+                                compactFilterControl(compact: false)
+                                compactViewStyleControl(compact: false)
                             }
                         }
                     } else {
                         HStack {
                             Spacer(minLength: 0)
-                            compactViewStyleControl
+                            compactViewStyleControl(compact: false)
                         }
                     }
                 }
@@ -661,23 +672,23 @@ struct LibraryView: View {
         }
     }
 
-    @ViewBuilder private var compactTrailingControls: some View {
+    @ViewBuilder private func compactTrailingControls(compactLibrary: Bool) -> some View {
         if parent?.Type != "Playlist" {
-            HStack(spacing: 6) {
+            HStack(spacing: compactLibrary ? 4 : 6) {
                 if showsLibraryMenu {
-                    librarySwitcherMenu
+                    librarySwitcherMenu(compact: compactLibrary)
                 }
-                compactSortControl
-                compactDirectionControl
-                compactFilterControl
-                compactViewStyleControl
+                compactSortControl(compact: compactLibrary)
+                compactDirectionControl(compact: compactLibrary)
+                compactFilterControl(compact: compactLibrary)
+                compactViewStyleControl(compact: compactLibrary)
             }
         } else {
-            compactViewStyleControl
+            compactViewStyleControl(compact: compactLibrary)
         }
     }
 
-    private var librarySwitcherMenu: some View {
+    private func librarySwitcherMenu(compact: Bool) -> some View {
         let active = !selectedLibrary.isEmpty
         return Menu {
             Picker("Library", selection: Binding(get: { selectedLibrary }, set: chooseLibrary)) {
@@ -685,42 +696,57 @@ struct LibraryView: View {
                 ForEach(libraries) { Text($0.Name).tag($0.id) }
             }
         } label: {
-            HStack(spacing: 5) {
-                Image(systemName: active ? "folder.fill" : "square.stack")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(active ? Color.reelBlue : Color.reelMuted)
-                    .accessibilityHidden(true)
-                Text(currentLibraryTitle)
-                    .font(.footnote.weight(.semibold))
-                    .lineLimit(1)
-                    .frame(maxWidth: 112, alignment: .leading)
-                    .fixedSize(horizontal: true, vertical: false)
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(Color.reelTertiary)
-                    .accessibilityHidden(true)
+            Group {
+                if compact && !active {
+                    Image(systemName: "square.stack")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.reelText)
+                        .frame(width: 32, height: 32)
+                        .background(Color.reelFill, in: Circle())
+                        .overlay(Circle().strokeBorder(Color.reelHairline, lineWidth: 1))
+                        .padding(.vertical, 4)
+                        .frame(minWidth: 32, minHeight: 40)
+                        .contentShape(Rectangle())
+                } else {
+                    HStack(spacing: compact ? 4 : 5) {
+                        Image(systemName: active ? "folder.fill" : "square.stack")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(active ? Color.reelBlue : Color.reelMuted)
+                            .accessibilityHidden(true)
+                        Text(currentLibraryTitle)
+                            .font(.footnote.weight(.semibold))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(maxWidth: compact ? 70 : 112, alignment: .leading)
+                            .fixedSize(horizontal: !compact, vertical: false)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(Color.reelTertiary)
+                            .accessibilityHidden(true)
+                    }
+                    .foregroundStyle(Color.reelText)
+                    .padding(.horizontal, compact ? 8 : 10)
+                    .frame(height: compact ? 32 : 34)
+                    .background(active ? Color.reelBlue.opacity(0.16) : Color.reelFill, in: Capsule())
+                    .overlay(Capsule().strokeBorder(active ? Color.reelBlue.opacity(0.45) : Color.reelHairline, lineWidth: 1))
+                    .padding(.vertical, compact ? 4 : 3)
+                    .frame(minHeight: 40)
+                    .contentShape(Rectangle())
+                }
             }
-            .foregroundStyle(Color.reelText)
-            .padding(.horizontal, 10)
-            .frame(height: 34)
-            .background(active ? Color.reelBlue.opacity(0.16) : Color.reelFill, in: Capsule())
-            .overlay(Capsule().strokeBorder(active ? Color.reelBlue.opacity(0.45) : Color.reelHairline, lineWidth: 1))
-            .padding(.vertical, 3)
-            .frame(minHeight: 40)
-            .contentShape(Rectangle())
         }
         .accessibilityIdentifier("librarySwitcherMenu")
         .accessibilityLabel("Library")
         .accessibilityValue(currentLibraryTitle)
     }
 
-    private var compactSortControl: some View {
+    private func compactSortControl(compact: Bool) -> some View {
         Menu {
             Picker("Sort", selection: Binding(get: { sort }, set: chooseSort)) {
                 ForEach(availableSorts) { Text(sortLabel($0)).tag($0) }
             }
         } label: {
-            HStack(spacing: 5) {
+            HStack(spacing: compact ? 4 : 5) {
                 Image(systemName: "arrow.up.arrow.down")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(Color.reelMuted)
@@ -735,11 +761,11 @@ struct LibraryView: View {
                     .accessibilityHidden(true)
             }
             .foregroundStyle(Color.reelText)
-            .padding(.horizontal, 10)
-            .frame(height: 34)
+            .padding(.horizontal, compact ? 8 : 10)
+            .frame(height: compact ? 32 : 34)
             .background(Color.reelFill, in: Capsule())
             .overlay(Capsule().strokeBorder(Color.reelHairline, lineWidth: 1))
-            .padding(.vertical, 3)
+            .padding(.vertical, compact ? 4 : 3)
             .frame(minHeight: 40)
             .contentShape(Rectangle())
         }
@@ -747,18 +773,18 @@ struct LibraryView: View {
         .accessibilityValue(sortLabel(sort))
     }
 
-    private var compactDirectionControl: some View {
+    private func compactDirectionControl(compact: Bool) -> some View {
         Button { ReelHaptics.selection(); chooseDirection() } label: {
             Label(direction == .ascending ? "Ascending" : "Descending",
                   systemImage: direction == .ascending ? "arrow.up" : "arrow.down")
                 .labelStyle(.iconOnly)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(Color.reelText)
-                .frame(width: 34, height: 34)
+                .frame(width: compact ? 32 : 34, height: compact ? 32 : 34)
                 .background(Color.reelFill, in: Circle())
                 .overlay(Circle().strokeBorder(Color.reelHairline, lineWidth: 1))
-                .padding(.vertical, 3)
-                .frame(minWidth: 36, minHeight: 40)
+                .padding(.vertical, compact ? 4 : 3)
+                .frame(minWidth: compact ? 32 : 36, minHeight: 40)
                 .contentShape(Rectangle())
         }
         .buttonStyle(ReelCardButtonStyle(scale: 0.94))
@@ -766,7 +792,7 @@ struct LibraryView: View {
         .accessibilityValue(direction.rawValue)
     }
 
-    private var compactFilterControl: some View {
+    private func compactFilterControl(compact: Bool) -> some View {
         Menu {
             filterMenuItems
         } label: {
@@ -781,27 +807,27 @@ struct LibraryView: View {
                 }
             }
             .foregroundStyle(Color.reelText)
-            .padding(.horizontal, activeFilters > 0 ? 10 : 0)
-            .frame(minWidth: 34)
-            .frame(height: 34)
+            .padding(.horizontal, activeFilters > 0 ? (compact ? 8 : 10) : 0)
+            .frame(minWidth: compact ? 32 : 34)
+            .frame(height: compact ? 32 : 34)
             .background(activeFilters > 0 ? Color.reelBlue.opacity(0.16) : Color.reelFill, in: Capsule())
             .overlay(Capsule().strokeBorder(activeFilters > 0 ? Color.reelBlue.opacity(0.45) : Color.reelHairline, lineWidth: 1))
-            .padding(.vertical, 3)
-            .frame(minWidth: 36, minHeight: 40)
+            .padding(.vertical, compact ? 4 : 3)
+            .frame(minWidth: compact ? 32 : 36, minHeight: 40)
             .contentShape(Rectangle())
         }
         .accessibilityLabel(activeFilters == 0 ? "Filters" : "Filters, \(activeFilters) active")
         .accessibilityIdentifier("libraryFilters")
     }
 
-    private var compactViewStyleControl: some View {
+    private func compactViewStyleControl(compact: Bool) -> some View {
         Picker("View style", selection: Binding(get: { viewStyle }, set: chooseView)) {
             Label("Grid", systemImage: "square.grid.2x2").tag(BrowseViewStyle.grid)
             Label("List", systemImage: "list.bullet").tag(BrowseViewStyle.list)
         }
         .labelStyle(.iconOnly)
         .pickerStyle(.segmented)
-        .frame(width: 80)
+        .frame(width: compact ? 66 : 74)
         .frame(minHeight: 40)
         .accessibilityIdentifier("libraryViewStyle")
     }

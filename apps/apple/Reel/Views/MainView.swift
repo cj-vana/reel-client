@@ -10,7 +10,10 @@ struct MainView: View {
     @State private var playback = PlaybackController()
     @State private var seerr = SeerrStore()
     @State private var seerrRestoredAccountID: String?
-    @State private var selectedTab = RootTab.home
+    @State private var selectedTab: RootTab
+    init(initialTab: RootTab = .home) {
+        _selectedTab = State(initialValue: initialTab)
+    }
     @State private var activePinnedShelfID: String?
     @State private var finishedOfflineTarget: (accountID: String, itemID: String)?
     @State private var sidebarVisible = false
@@ -27,6 +30,13 @@ struct MainView: View {
     @Environment(\.simulatedFoldDivisions) private var simulatedFoldDivisions
     #endif
 
+    private var isFoldable: Bool {
+        #if DEBUG
+        if simulatedFoldDivisions != nil { return true }
+        #endif
+        return foldable
+    }
+
     /// The fold that every screen lays its two pages around while the phone is held part way open,
     /// like a book. Opened flat the screen is one surface and gets the ordinary wide layout, so no
     /// crease is published then, although the device still reports one. FoldSpread also ignores any
@@ -41,7 +51,7 @@ struct MainView: View {
     /// Reel's own sidebar, on a regular-width window wide enough for it. An open foldable keeps the
     /// bar beside the screen instead, so the library spans both pages.
     private func sidebarWidth(in windowWidth: CGFloat) -> CGFloat? {
-        guard horizontalSizeClass == .regular, !foldable, crease == nil else { return nil }
+        guard horizontalSizeClass == .regular, !isFoldable, crease == nil else { return nil }
         return ReelSidebar.width(for: windowWidth)
     }
 
@@ -81,7 +91,7 @@ struct MainView: View {
         }
         // After the player's cover, so the player and its sheets read the fold too.
         .environment(\.foldCrease, crease)
-        .environment(\.onFoldable, foldable)
+        .environment(\.onFoldable, isFoldable)
         .onChange(of: session.account?.id, initial: true) { _, accountID in
             if let accountID {
                 if seerrRestoredAccountID != accountID {
@@ -184,10 +194,9 @@ struct MainView: View {
         }
         // The system sidebar's selected row takes the tint as its fill, so it stays neutral there.
         .tint(sidebarVisible ? Color(red: 0.22, green: 0.22, blue: 0.235) : .reelBlue)
-        // Phones and foldables use the tab bar. On iPad, Reel's own sidebar stands in for the tab bar,
-        // and the tab-bar-only style keeps the system from adding a second sidebar beside it.
-        .modifier(AdaptiveTabStyle(tabBarOnly: hidesTabBar))
-        .defaultTabBarPlacement(.tabBar)
+        // Phones, foldables, and narrow windows use the compact tab bar without the system's
+        // floating top sidebar switcher; wide iPads hide the tab bar and show ReelSidebar instead.
+        .tabViewStyle(.tabBarOnly)
         .onGeometryChange(for: Bool.self) { proxy in
             guard #available(iOS 27.1, *) else { return false }
             return !proxy.reservedRegions(kind: .division, options: .includeInactive).isEmpty
@@ -214,13 +223,6 @@ struct MainView: View {
         } else {
             Label(title, systemImage: systemImage)
         }
-    }
-}
-
-private struct AdaptiveTabStyle: ViewModifier {
-    var tabBarOnly: Bool
-    func body(content: Content) -> some View {
-        if tabBarOnly { content.tabViewStyle(.tabBarOnly) } else { content.tabViewStyle(.sidebarAdaptable) }
     }
 }
 

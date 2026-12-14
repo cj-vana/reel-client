@@ -937,10 +937,24 @@ final class ReelTests: XCTestCase {
         let session = Session(storage: Vault(AccountVault(accounts: [account], activeID: account.id)), defaults: defaults)
         let signedOut = Session(storage: Vault(AccountVault()), defaults: defaults)
         let api = try XCTUnwrap(session.api)
-        let movie = try await api.item("movie-saltwater-kings")
-        let series = try await api.item("series-pier-seventeen")
+        let movie: MediaItem
+        if let preferred = try? await api.item("movie-saltwater-kings") {
+            movie = preferred
+        } else {
+            let page = try await api.page("Items", query: ["includeItemTypes": "Movie", "recursive": "true", "limit": "1"])
+            let first = try XCTUnwrap(page.Items.first)
+            movie = try await api.item(first.Id)
+        }
+        let series: MediaItem
+        if let preferred = try? await api.item("series-pier-seventeen") {
+            series = preferred
+        } else {
+            let page = try await api.page("Items", query: ["includeItemTypes": "Series", "recursive": "true", "limit": "1"])
+            let first = try XCTUnwrap(page.Items.first)
+            series = try await api.item(first.Id)
+        }
         let downloads = Downloads(), preferences = ServerPreferences(defaults: defaults)
-        let mediaHub = MediaHub(), remoteSessions = RemoteSessions(), syncPlay = SyncPlayClient()
+        let mediaHub = MediaHub(), remoteSessions = RemoteSessions(), syncPlay = SyncPlayClient(), seerr = SeerrStore()
 
         let window = UIWindow(windowScene: scene)
         window.frame = scene.effectiveGeometry.coordinateSpace.bounds
@@ -949,7 +963,7 @@ final class ReelTests: XCTestCase {
 
         func show(_ view: some View, on screen: Screen, as name: String, settle: Double) async throws {
             let root = view.environment(downloads).environment(preferences).environment(mediaHub)
-                .environment(remoteSessions).environment(syncPlay)
+                .environment(remoteSessions).environment(syncPlay).environment(seerr)
                 .preferredColorScheme(.dark).tint(Color.reelBlue).foregroundStyle(Color.reelText)
             let hosting = UIHostingController(rootView: root)
             hosting.traitOverrides.horizontalSizeClass = screen.sizeClass
@@ -1000,6 +1014,19 @@ final class ReelTests: XCTestCase {
                 settle: 3.5
             )
         }
+        // Full MainView(initialTab: .library) captures to verify TabView + NavigationStack + Library chrome together.
+        for target in libraryScreens.prefix(4) {
+            let divisions: [CGRect] = target.screen.spread.map { [$0] } ?? []
+            try await show(
+                MainView(initialTab: .library)
+                    .environment(session)
+                    .environment(\.simulatedFoldDivisions, divisions),
+                on: target.screen,
+                as: "main-library",
+                settle: 4.0
+            )
+        }
+        if environment["REEL_RENDER_LIBRARY_ONLY"] != nil { return }
 
         // REEL_RENDER_BROWSE_ONLY skips the player and sign-in, for a quick look at Home, Library and Details.
         let browseRun = environment["REEL_RENDER_BROWSE_ONLY"] != nil
