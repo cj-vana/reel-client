@@ -129,9 +129,9 @@ struct SettingsView: View {
         .modifier(ReadableColumn())
         .scrollContentBackground(.hidden).reelCanvas()
         .navigationTitle("Settings").navigationBarTitleDisplayMode(.inline)
-        .sheet(isPresented: $showingServers) { NavigationStack { ServersView() } }
+        .sheet(isPresented: $showingServers) { NavigationStack { ServersView() }.clearOfCrease() }
         .sheet(isPresented: $showingPlayURL) {
-            NavigationStack { PlayURLSheet { source in directSource = source } }
+            NavigationStack { PlayURLSheet { source in directSource = source } }.clearOfCrease()
         }
         .fullScreenCover(item: $directSource) { source in
             DirectStreamPlayerSheet(source: source)

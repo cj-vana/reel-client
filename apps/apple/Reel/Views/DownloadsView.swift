@@ -25,9 +25,27 @@ struct DownloadsView: View {
         downloads.storageReady && items.isEmpty && requestedKeys.isEmpty && downloads.errors["storage"] == nil && error == nil
     }
 
+    private var totalBytes: Int64 {
+        items.reduce(Int64(0)) { $0 + $1.bytes }
+    }
+
     var body: some View {
-        Group {
-            if showsInvitation { emptyLibrary } else { list }
+        GeometryReader { geometry in
+            let rawSpread = FoldSpread(crease: foldCrease, in: geometry.frame(in: .global))
+            let spread = dynamicTypeSize.isAccessibilitySize ? nil : rawSpread
+            if showsInvitation {
+                if let spread {
+                    spreadEmptyLibrary(size: geometry.size, spread: spread)
+                } else {
+                    emptyLibrary(size: geometry.size, pageLimit: rawSpread.map { max(0, $0.leadingWidth - FoldSpread.gutter) })
+                }
+            } else {
+                if let spread {
+                    spreadList(width: geometry.size.width, spread: spread)
+                } else {
+                    list
+                }
+            }
         }
         .reelCanvas().navigationTitle("Downloads").navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -53,6 +71,171 @@ struct DownloadsView: View {
             Button("Cancel", role: .cancel) { removing = nil }.accessibilityIdentifier("cancelRemoveDownload")
         } message: { _ in Text("Only the downloaded file is removed. The original stays on Jellyfin.") }
         .onChange(of: session.account?.id) { _, _ in removing = nil; error = nil }
+    }
+
+    private func spreadList(width: CGFloat, spread: FoldSpread) -> some View {
+        let leftWidth = max(0, spread.leadingWidth - FoldSpread.gutter)
+        let hingeWidth = spread.crease.width + 2 * FoldSpread.gutter
+        let rightWidth = max(0, width - spread.trailingStart - FoldSpread.gutter)
+        let outerPadding: CGFloat = min(leftWidth, rightWidth) < 360 ? 16 : 24
+        let optimizedCount = items.filter(\.isOptimized).count
+        let originalCount = items.count - optimizedCount
+
+        return HStack(alignment: .top, spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if let message = downloads.errors["storage"] {
+                        VStack(alignment: .leading, spacing: 14) {
+                            Label("Storage needs attention", systemImage: "externaldrive.badge.exclamationmark")
+                                .font(.headline).foregroundStyle(Color.reelText)
+                            Text(message).font(.subheadline).foregroundStyle(Color.reelMuted)
+                                .accessibilityIdentifier("downloadsStorageError")
+                            Button("Retry storage cleanup") { downloads.recoverStorage() }
+                                .buttonStyle(QuietButton()).accessibilityIdentifier("retryDownloadStorage")
+                        }
+                        .padding(16)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.reelSurface, in: RoundedRectangle(cornerRadius: 16))
+                        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.reelHairline, lineWidth: 1))
+                    }
+
+                    if !requestedKeys.isEmpty {
+                        Eyebrow(text: "Transfers").padding(.horizontal, 4)
+                        VStack(spacing: 10) {
+                            ForEach(requestedKeys, id: \.self) { key in
+                                transfer(key)
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 6)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(Color.reelSurface, in: RoundedRectangle(cornerRadius: 16))
+                                    .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.reelHairline, lineWidth: 1))
+                            }
+                        }
+                    }
+
+                    if !items.isEmpty {
+                        HStack {
+                            Eyebrow(text: "On this device")
+                            Spacer()
+                            Text("\(items.count) saved")
+                                .font(.caption.weight(.semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(Color.reelMuted)
+                        }
+                        .padding(.horizontal, 4)
+
+                        VStack(spacing: 10) {
+                            ForEach(items) { item in
+                                saved(item)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 6)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(Color.reelSurface, in: RoundedRectangle(cornerRadius: 16))
+                                    .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.reelHairline, lineWidth: 1))
+                            }
+                        }
+                    }
+
+                    if let error {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Label("Couldn’t remove the download", systemImage: "exclamationmark.circle")
+                                .font(.headline).foregroundStyle(Color.reelText)
+                            Text(error).font(.subheadline).foregroundStyle(Color.reelMuted)
+                                .accessibilityIdentifier("downloadRemovalError")
+                            Button("Dismiss") { self.error = nil }
+                                .buttonStyle(QuietButton()).accessibilityIdentifier("dismissDownloadError")
+                        }
+                        .padding(16)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.reelSurface, in: RoundedRectangle(cornerRadius: 16))
+                        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.reelHairline, lineWidth: 1))
+                    }
+                }
+                .padding(.leading, outerPadding)
+                .padding(.trailing, 0)
+                .padding(.vertical, 16)
+            }
+            .frame(width: leftWidth)
+
+            Color.clear.frame(width: hingeWidth)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Eyebrow(text: "Storage").padding(.horizontal, 4)
+
+                    VStack(alignment: .leading, spacing: 14) {
+                        HStack(alignment: .firstTextBaseline) {
+                            Text(ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file))
+                                .font(.title2.weight(.bold))
+                                .monospacedDigit()
+                                .foregroundStyle(Color.reelText)
+                            Spacer()
+                            Text(items.count == 1 ? "1 saved" : "\(items.count) saved")
+                                .font(.caption.weight(.semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(Color.reelBlue)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(Color.reelFill, in: Capsule())
+                        }
+
+                        if !items.isEmpty {
+                            let details = [
+                                originalCount > 0 ? "\(originalCount) original" : nil,
+                                optimizedCount > 0 ? "\(optimizedCount) optimized" : nil,
+                                !requestedKeys.isEmpty ? "\(requestedKeys.count) transferring" : nil,
+                            ].compactMap { $0 }.joined(separator: " · ")
+                            if !details.isEmpty {
+                                Text(details)
+                                    .font(.subheadline)
+                                    .foregroundStyle(Color.reelMuted)
+                            }
+                        } else if !requestedKeys.isEmpty {
+                            Text(requestedKeys.count == 1 ? "1 download in progress" : "\(requestedKeys.count) downloads in progress")
+                                .font(.subheadline)
+                                .foregroundStyle(Color.reelMuted)
+                        }
+
+                        Button(action: openLibrary) {
+                            Label("Browse library", systemImage: "square.grid.2x2").frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(QuietButton())
+                    }
+                    .padding(16)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.reelSurface, in: RoundedRectangle(cornerRadius: 16))
+                    .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.reelHairline, lineWidth: 1))
+
+                    Eyebrow(text: "Offline options").padding(.horizontal, 4)
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        Toggle("Auto-delete watched downloads", isOn: $autoDeleteWatched)
+                            .tint(Color.reelBlue)
+                            .accessibilityIdentifier("autoDeleteWatchedDownloads")
+                        Text("Remove finished offline downloads from this device after you finish watching them.")
+                            .font(.footnote).foregroundStyle(Color.reelMuted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(16)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.reelSurface, in: RoundedRectangle(cornerRadius: 16))
+                    .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.reelHairline, lineWidth: 1))
+
+                    Label {
+                        Text("Saved on this device. Offline progress stays local and never changes your server’s history.")
+                            .font(.footnote).fixedSize(horizontal: false, vertical: true)
+                    } icon: {
+                        Image(systemName: "internaldrive").accessibilityHidden(true)
+                    }
+                    .foregroundStyle(Color.reelMuted)
+                    .padding(.horizontal, 4)
+                }
+                .padding(.leading, 0)
+                .padding(.trailing, outerPadding)
+                .padding(.vertical, 16)
+            }
+            .frame(width: rightWidth)
+        }
     }
 
     private var list: some View {
@@ -124,33 +307,111 @@ struct DownloadsView: View {
         .modifier(ReadableColumn())
     }
 
-    private var emptyLibrary: some View {
-        GeometryReader { geometry in
-            let spread = FoldSpread(crease: foldCrease, in: geometry.frame(in: .global))
-            ScrollView {
-                VStack(spacing: 24) {
-                    Image(systemName: "arrow.down.circle")
-                        .font(.system(size: 30, weight: .regular)).foregroundStyle(Color.reelText)
-                        .frame(width: 72, height: 72).background(Color.reelSurface, in: Circle())
-                        .overlay(Circle().strokeBorder(Color.reelHairline))
-                        .accessibilityHidden(true)
-                    VStack(spacing: 8) {
-                        Text("Watch anywhere").font(.title2.weight(.bold))
-                            .foregroundStyle(Color.reelText).fixedSize(horizontal: false, vertical: true)
-                            .accessibilityIdentifier("downloadsEmpty")
-                        Text("Download a movie or an episode and it will wait here, ready to play offline.")
-                            .font(.body).foregroundStyle(Color.reelMuted)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }.multilineTextAlignment(.center)
-                    Button(action: openLibrary) {
-                        Text("Browse library").frame(maxWidth: .infinity)
-                    }.buttonStyle(PrimaryButton()).frame(maxWidth: 280).accessibilityIdentifier("downloadsBrowseLibrary")
-                }
+    private func emptyLibrary(size: CGSize, pageLimit: CGFloat? = nil) -> some View {
+        ScrollView {
+            emptyInvitation
                 .frame(maxWidth: 400).padding(.horizontal, 24).padding(.vertical, 32)
-                .frame(width: spread?.leadingWidth)
-                .frame(minHeight: geometry.size.height)
-                .frame(maxWidth: .infinity, alignment: spread == nil ? .center : .leading)
+                .frame(width: pageLimit)
+                .frame(minHeight: size.height)
+                .frame(maxWidth: .infinity, alignment: pageLimit == nil ? .center : .leading)
+        }
+    }
+
+    private func spreadEmptyLibrary(size: CGSize, spread: FoldSpread) -> some View {
+        let leftWidth = max(0, spread.leadingWidth - FoldSpread.gutter)
+        let hingeWidth = spread.crease.width + 2 * FoldSpread.gutter
+        let rightWidth = max(0, size.width - spread.trailingStart - FoldSpread.gutter)
+        let outerPadding: CGFloat = min(leftWidth, rightWidth) < 360 ? 16 : 24
+
+        return HStack(alignment: .top, spacing: 0) {
+            ScrollView {
+                emptyInvitation
+                    .frame(maxWidth: 360)
+                    .padding(.leading, outerPadding)
+                    .padding(.trailing, 8)
+                    .padding(.vertical, 32)
+                    .frame(minHeight: size.height)
+                    .frame(maxWidth: .infinity, alignment: .center)
             }
+            .frame(width: leftWidth)
+
+            Color.clear.frame(width: hingeWidth)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Eyebrow(text: "Offline playback").padding(.horizontal, 4)
+
+                    VStack(alignment: .leading, spacing: 16) {
+                        offlineFeatureRow(
+                            icon: "airplane",
+                            title: "Play without a connection",
+                            detail: "Saved movies and episodes stay ready on this device whenever you travel or lose signal."
+                        )
+                        Rectangle().fill(Color.reelHairline).frame(height: 1)
+                        offlineFeatureRow(
+                            icon: "internaldrive",
+                            title: "Private by default",
+                            detail: "Offline progress stays local and never changes your server’s history."
+                        )
+                        Rectangle().fill(Color.reelHairline).frame(height: 1)
+                        VStack(alignment: .leading, spacing: 8) {
+                            Toggle("Auto-delete watched downloads", isOn: $autoDeleteWatched)
+                                .tint(Color.reelBlue)
+                                .accessibilityIdentifier("autoDeleteWatchedDownloads")
+                            Text("Remove finished downloads from this device after you finish watching them.")
+                                .font(.footnote).foregroundStyle(Color.reelMuted)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .padding(18)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.reelSurface, in: RoundedRectangle(cornerRadius: 16))
+                    .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.reelHairline, lineWidth: 1))
+                }
+                .padding(.leading, 0)
+                .padding(.trailing, outerPadding)
+                .padding(.vertical, 32)
+                .frame(minHeight: size.height, alignment: .center)
+            }
+            .frame(width: rightWidth)
+        }
+    }
+
+    private var emptyInvitation: some View {
+        VStack(spacing: 24) {
+            Image(systemName: "arrow.down.circle")
+                .font(.system(size: 30, weight: .regular)).foregroundStyle(Color.reelText)
+                .frame(width: 72, height: 72).background(Color.reelSurface, in: Circle())
+                .overlay(Circle().strokeBorder(Color.reelHairline))
+                .accessibilityHidden(true)
+            VStack(spacing: 8) {
+                Text("Watch anywhere").font(.title2.weight(.bold))
+                    .foregroundStyle(Color.reelText).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("downloadsEmpty")
+                Text("Download a movie or an episode and it will wait here, ready to play offline.")
+                    .font(.body).foregroundStyle(Color.reelMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }.multilineTextAlignment(.center)
+            Button(action: openLibrary) {
+                Text("Browse library").frame(maxWidth: .infinity)
+            }.buttonStyle(PrimaryButton()).frame(maxWidth: 280).accessibilityIdentifier("downloadsBrowseLibrary")
+        }
+    }
+
+    private func offlineFeatureRow(icon: String, title: String, detail: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: icon)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(Color.reelBlue)
+                .frame(width: 34, height: 34)
+                .background(Color.reelFill, in: RoundedRectangle(cornerRadius: 10))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(Color.reelText)
+                Text(detail).font(.footnote).foregroundStyle(Color.reelMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 

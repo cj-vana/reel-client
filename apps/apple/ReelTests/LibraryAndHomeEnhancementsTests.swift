@@ -307,4 +307,71 @@ import XCTest
         XCTAssertEqual(PersonDetailView.initials("Zendaya"), "Z")
         XCTAssertEqual(PersonDetailView.initials("Helena Bonham Carter"), "HC")
     }
+
+    // MARK: - Posture-Aware Library Header & Grid Resolution
+
+    func testLibraryHeaderLayoutAndGridResolveFlatBookCompactAndAccessibility() throws {
+        let bookLandscape = try XCTUnwrap(FoldSpread(crease: CGRect(x: 471, y: 0, width: 9, height: 669),
+                                                     in: CGRect(x: 0, y: 0, width: 951, height: 669)))
+        let bookPortrait = try XCTUnwrap(FoldSpread(crease: CGRect(x: 330, y: 0, width: 9, height: 951),
+                                                    in: CGRect(x: 0, y: 0, width: 669, height: 951)))
+
+        // Wide flat Duo and iPad share the single-row wideFlat header; book mode splits across the hinge.
+        XCTAssertEqual(LibraryView.headerLayout(width: 951, spread: nil, splitActive: false, accessibility: false), .wideFlat)
+        XCTAssertEqual(LibraryView.headerLayout(width: 669, spread: nil, splitActive: false, accessibility: false), .wideFlat)
+        XCTAssertEqual(LibraryView.headerLayout(width: 951, spread: bookLandscape, splitActive: false, accessibility: false), .bookSpread)
+        XCTAssertEqual(LibraryView.headerLayout(width: 669, spread: bookPortrait, splitActive: false, accessibility: false), .bookSpread)
+
+        // Outer folded Duo, standard iPhone, and Split View left panes use the compact header.
+        XCTAssertEqual(LibraryView.headerLayout(width: 466, spread: nil, splitActive: false, accessibility: false), .compact)
+        XCTAssertEqual(LibraryView.headerLayout(width: 402, spread: nil, splitActive: false, accessibility: false), .compact)
+        XCTAssertEqual(LibraryView.headerLayout(width: 455, spread: nil, splitActive: true, accessibility: false), .compact)
+        XCTAssertEqual(LibraryView.headerLayout(width: 951, spread: bookLandscape, splitActive: true, accessibility: false), .compact)
+
+        // Accessibility text sizes always take the stacked accessibility layout.
+        XCTAssertEqual(LibraryView.headerLayout(width: 951, spread: nil, splitActive: false, accessibility: true), .accessibility)
+        XCTAssertEqual(LibraryView.headerLayout(width: 951, spread: bookLandscape, splitActive: false, accessibility: true), .accessibility)
+
+        // Poster density: 5 across on flat landscape Duo, 4 across on flat portrait Duo, 2+2 in Book Mode.
+        let duoFlatLandscape = LibraryView.resolveGrid(
+            size: CGSize(width: 951, height: 669), regular: true, onFoldable: true,
+            margin: 40, single: false, spread: nil, accessibility: false
+        )
+        XCTAssertEqual(duoFlatLandscape.count, 5)
+        XCTAssertNil(duoFlatLandscape.pageColumns)
+
+        let duoFlatPortrait = LibraryView.resolveGrid(
+            size: CGSize(width: 669, height: 951), regular: true, onFoldable: true,
+            margin: 28, single: false, spread: nil, accessibility: false
+        )
+        XCTAssertEqual(duoFlatPortrait.count, 4)
+
+        let duoBookLandscape = LibraryView.resolveGrid(
+            size: CGSize(width: 951, height: 669), regular: true, onFoldable: true,
+            margin: 40, single: false, spread: bookLandscape, accessibility: false
+        )
+        XCTAssertEqual(duoBookLandscape.count, 4)
+        XCTAssertEqual(duoBookLandscape.pageColumns, 2)
+        XCTAssertEqual(duoBookLandscape.pageGap ?? 0, 9 + 2 * FoldSpread.gutter, accuracy: 0.01)
+
+        let duoBookPortrait = LibraryView.resolveGrid(
+            size: CGSize(width: 669, height: 951), regular: true, onFoldable: true,
+            margin: 28, single: false, spread: bookPortrait, accessibility: false
+        )
+        XCTAssertEqual(duoBookPortrait.count, 4)
+        XCTAssertEqual(duoBookPortrait.pageColumns, 2)
+
+        // Flat list mode renders 2 columns on wide flat Duo and falls back to 1 column at accessibility sizes.
+        let duoFlatList = LibraryView.resolveGrid(
+            size: CGSize(width: 951, height: 669), regular: true, onFoldable: true,
+            margin: 40, single: true, spread: nil, accessibility: false
+        )
+        XCTAssertEqual(duoFlatList.count, 2)
+
+        let duoAccessibilityList = LibraryView.resolveGrid(
+            size: CGSize(width: 951, height: 669), regular: true, onFoldable: true,
+            margin: 40, single: true, spread: nil, accessibility: true
+        )
+        XCTAssertEqual(duoAccessibilityList.count, 1)
+    }
 }

@@ -711,7 +711,8 @@ final class ReelTests: XCTestCase {
         XCTAssertEqual(PosterGrid.resolve(availableWidth: 1032, margin: 40, minimum: 160, spacing: 16, single: false, spread: nil).count, 5)
         XCTAssertEqual(PosterGrid.resolve(availableWidth: 402, margin: 20, minimum: 150, spacing: 16, single: true, spread: nil).count, 1)
 
-        // The open inner screen: each page holds its own columns and the gap between them spans the crease.
+        // The open inner screen: each page holds its own columns and the gap between them spans the crease
+        // with the same gutter on each side.
         let view = CGRect(x: 0, y: 0, width: 866, height: 669)
         let crease = CGRect(x: 471, y: 0, width: 9, height: 669)
         let spread = try XCTUnwrap(FoldSpread(crease: crease, in: view))
@@ -720,12 +721,20 @@ final class ReelTests: XCTestCase {
             let pageColumns = try XCTUnwrap(grid.pageColumns), pageGap = try XCTUnwrap(grid.pageGap)
             // Both pages hold the same number of columns, at the narrower page's width.
             XCTAssertEqual(pageColumns, single ? 1 : 2); XCTAssertEqual(grid.count, pageColumns * 2)
-            // Walk the columns as the grid lays them out and check each against the crease and the margins.
-            var x: CGFloat = 28
+            XCTAssertEqual(pageGap, crease.width + 2 * FoldSpread.gutter, accuracy: 0.01)
+            let leftPage = spread.leadingWidth - 28 - FoldSpread.gutter
+            let rightPage = view.width - spread.trailingStart - 28 - FoldSpread.gutter
+            XCTAssertEqual(grid.leadingInset, leftPage - rightPage, accuracy: 0.01)
+            // Walk the columns as the grid lays them out and check each against the crease, gutter and margins.
+            var x: CGFloat = 28 + grid.leadingInset
             for column in 0..<grid.count {
                 let frame = CGRect(x: x, y: 0, width: grid.width, height: 10)
                 XCTAssertFalse(frame.intersects(crease), "column \(column) at \(frame.minX)-\(frame.maxX)")
-                XCTAssertEqual(frame.maxX <= crease.minX, column < pageColumns, "column \(column)")
+                if column < pageColumns {
+                    XCTAssertLessThanOrEqual(frame.maxX, crease.minX - FoldSpread.gutter + 0.01, "left column \(column)")
+                } else {
+                    XCTAssertGreaterThanOrEqual(frame.minX, crease.maxX + FoldSpread.gutter - 0.01, "right column \(column)")
+                }
                 x = frame.maxX + (column == pageColumns - 1 ? pageGap : 16)
             }
             XCTAssertEqual(x - 16, view.width - 28, accuracy: 0.01, "the last column ends on the trailing margin")
@@ -735,11 +744,57 @@ final class ReelTests: XCTestCase {
         // A page too narrow for one column falls back to the single-page grid.
         let cramped = try XCTUnwrap(FoldSpread(crease: CGRect(x: 300, y: 0, width: 9, height: 669), in: CGRect(x: 0, y: 0, width: 620, height: 669)))
         XCTAssertNil(PosterGrid.resolve(availableWidth: 620, margin: 180, minimum: 220, spacing: 16, single: false, spread: cramped).pageColumns)
-        // The open Duo simulator: a 25 point crease leaves two 322 point pages, which hold two posters each
-        // at the smaller spread minimum, not one poster filling each page.
+        // The open Duo simulator: a 25 point crease with 16 point gutters leaves a 314 point narrow page,
+        // holding two posters per page symmetrically centered around the crease.
         let duo = try XCTUnwrap(FoldSpread(crease: CGRect(x: 471, y: 0, width: 25, height: 669), in: view))
         let open = PosterGrid.resolve(availableWidth: 866, margin: 40, minimum: 160, spacing: 16, single: false, spread: duo)
-        XCTAssertEqual(open.count, 4); XCTAssertEqual(open.pageColumns, 2); XCTAssertEqual(open.width, 153, accuracy: 0.01)
+        XCTAssertEqual(open.count, 4); XCTAssertEqual(open.pageColumns, 2); XCTAssertEqual(open.width, 149, accuracy: 0.01)
+        XCTAssertEqual(open.pageGap ?? 0, 25 + 2 * FoldSpread.gutter, accuracy: 0.01)
+        XCTAssertEqual(open.leadingInset, 101, accuracy: 0.01)
+    }
+
+    func testFlatFoldableUsesFiveAcrossAndTwoColumnListRows() throws {
+        // Open flat iPhone Duo: 5 posters across in landscape and 4 across in portrait.
+        let flatLandscape = PosterGrid.resolve(availableWidth: 951, margin: 40, minimum: 136, spacing: 16, single: false, spread: nil)
+        XCTAssertEqual(flatLandscape.count, 5)
+        XCTAssertNil(flatLandscape.pageColumns)
+        XCTAssertEqual(flatLandscape.leadingInset, 0)
+
+        let publishedLandscape = PosterGrid.resolve(availableWidth: 890, margin: 40, minimum: 136, spacing: 16, single: false, spread: nil)
+        XCTAssertEqual(publishedLandscape.count, 5)
+
+        let flatPortrait = PosterGrid.resolve(availableWidth: 669, margin: 28, minimum: 136, spacing: 16, single: false, spread: nil)
+        XCTAssertEqual(flatPortrait.count, 4)
+
+        // List rows go two across on wide flat screens, staying single-column on narrow screens and accessibility text sizes.
+        let flatRows = PosterGrid.resolve(availableWidth: 951, margin: 40, minimum: 136, spacing: 16, single: true, spread: nil, rowMinimum: 340)
+        XCTAssertEqual(flatRows.count, 2)
+        XCTAssertEqual(PosterGrid.resolve(availableWidth: 890, margin: 40, minimum: 136, spacing: 16, single: true, spread: nil, rowMinimum: 340).count, 2)
+        XCTAssertEqual(PosterGrid.resolve(availableWidth: 669, margin: 28, minimum: 136, spacing: 16, single: true, spread: nil, rowMinimum: 340).count, 1)
+        XCTAssertEqual(PosterGrid.resolve(availableWidth: 951, margin: 40, minimum: 136, spacing: 16, single: true, spread: nil, rowMinimum: nil).count, 1)
+
+        // Book mode list rows keep one column on each page with a centered crease gutter.
+        let spread = try XCTUnwrap(FoldSpread(crease: CGRect(x: 471, y: 0, width: 9, height: 669), in: CGRect(x: 0, y: 0, width: 951, height: 669)))
+        let bookRows = PosterGrid.resolve(availableWidth: 951, margin: 40, minimum: 136, spacing: 16, single: true, spread: spread, rowMinimum: 340)
+        XCTAssertEqual(bookRows.pageColumns, 1)
+        XCTAssertEqual(bookRows.count, 2)
+        XCTAssertEqual(bookRows.pageGap ?? 0, 9 + 2 * FoldSpread.gutter, accuracy: 0.01)
+    }
+
+    func testClearOfCreaseKeepsSheetsOffTheFold() {
+        let crease = CGRect(x: 471, y: 0, width: 9, height: 669)
+        let fullSheet = CGRect(x: 0, y: 40, width: 951, height: 600)
+        // Flat posture or horizontal tabletop fold leaves sheets untouched.
+        XCTAssertEqual(ClearOfCrease.trailingInset(frame: fullSheet, crease: nil), 0)
+        XCTAssertEqual(ClearOfCrease.trailingInset(frame: fullSheet, crease: CGRect(x: 0, y: 330, width: 951, height: 9)), 0)
+        // Already clear of the crease and its 16 point gutter.
+        XCTAssertEqual(ClearOfCrease.trailingInset(frame: CGRect(x: 20, y: 40, width: 420, height: 600), crease: crease), 0)
+        // Panel encroaching into the gutter or onto the crease is trimmed back to crease.minX - gutter.
+        XCTAssertEqual(ClearOfCrease.trailingInset(frame: CGRect(x: 20, y: 40, width: 460, height: 600), crease: crease), 25)
+        // Full-width sheet spanning both pages stops short of the crease with a 16 point gutter.
+        XCTAssertEqual(ClearOfCrease.trailingInset(frame: fullSheet, crease: crease), 496)
+        // A sheet starting too close to the crease to leave a readable column is not crushed.
+        XCTAssertEqual(ClearOfCrease.trailingInset(frame: CGRect(x: 300, y: 40, width: 400, height: 600), crease: crease), 0)
     }
 
     func testNarrowRegularWindowsUseTighterMargins() {
@@ -882,19 +937,33 @@ final class ReelTests: XCTestCase {
         let session = Session(storage: Vault(AccountVault(accounts: [account], activeID: account.id)), defaults: defaults)
         let signedOut = Session(storage: Vault(AccountVault()), defaults: defaults)
         let api = try XCTUnwrap(session.api)
-        let movie = try await api.item("movie-saltwater-kings")
-        let series = try await api.item("series-pier-seventeen")
+        let movie: MediaItem
+        if let preferred = try? await api.item("movie-saltwater-kings") {
+            movie = preferred
+        } else {
+            let page = try await api.page("Items", query: ["includeItemTypes": "Movie", "recursive": "true", "limit": "1"])
+            let first = try XCTUnwrap(page.Items.first)
+            movie = try await api.item(first.Id)
+        }
+        let series: MediaItem
+        if let preferred = try? await api.item("series-pier-seventeen") {
+            series = preferred
+        } else {
+            let page = try await api.page("Items", query: ["includeItemTypes": "Series", "recursive": "true", "limit": "1"])
+            let first = try XCTUnwrap(page.Items.first)
+            series = try await api.item(first.Id)
+        }
         let downloads = Downloads(), preferences = ServerPreferences(defaults: defaults)
-        let mediaHub = MediaHub(), remoteSessions = RemoteSessions(), syncPlay = SyncPlayClient()
+        let mediaHub = MediaHub(), remoteSessions = RemoteSessions(), syncPlay = SyncPlayClient(), seerr = SeerrStore()
 
         let window = UIWindow(windowScene: scene)
         window.frame = scene.effectiveGeometry.coordinateSpace.bounds
         window.windowLevel = .normal + 1
         defer { window.isHidden = true; window.rootViewController = nil }
 
-        func show(_ view: some View, on screen: Screen, as name: String, settle: Double) async throws {
+        func show(_ view: some View, on screen: Screen, as name: String, settle: Double, seerrStore: SeerrStore? = nil) async throws {
             let root = view.environment(downloads).environment(preferences).environment(mediaHub)
-                .environment(remoteSessions).environment(syncPlay)
+                .environment(remoteSessions).environment(syncPlay).environment(seerrStore ?? seerr)
                 .preferredColorScheme(.dark).tint(Color.reelBlue).foregroundStyle(Color.reelText)
             let hosting = UIHostingController(rootView: root)
             hosting.traitOverrides.horizontalSizeClass = screen.sizeClass
@@ -922,7 +991,124 @@ final class ReelTests: XCTestCase {
             Screen(label: "phone-largetext-402x874", size: CGSize(width: 402, height: 874), sizeClass: .compact, fold: nil,
                    browseOnly: true, contentSize: .accessibilityExtraExtraExtraLarge),
         ]
-        // REEL_RENDER_BROWSE_ONLY skips the player and sign-in, for a quick look at Home and Details.
+        // Flat, Book, Outer folded, and Phone postures shared by Requests and Library captures.
+        let postureScreens: [(screen: Screen, onFoldable: Bool)] = [
+            (Screen(label: "flat-951x669", size: CGSize(width: 951, height: 669), sizeClass: .regular, fold: nil, spread: nil), true),
+            (Screen(label: "book-951x669", size: CGSize(width: 951, height: 669), sizeClass: .regular, fold: nil,
+                    spread: CGRect(x: 471, y: 0, width: 9, height: 669)), true),
+            (Screen(label: "flat-669x951", size: CGSize(width: 669, height: 951), sizeClass: .regular, fold: nil, spread: nil), true),
+            (Screen(label: "book-669x951", size: CGSize(width: 669, height: 951), sizeClass: .regular, fold: nil,
+                    spread: CGRect(x: 330, y: 0, width: 9, height: 951)), true),
+            (Screen(label: "outer-466x678", size: CGSize(width: 466, height: 678), sizeClass: .compact, fold: nil, spread: nil), false),
+            (Screen(label: "phone-402x874", size: CGSize(width: 402, height: 874), sizeClass: .compact, fold: nil, spread: nil), false),
+        ]
+
+        if let seerrAddress = environment["REEL_RENDER_SEERR_SERVER"],
+           let seerrURL = URL(string: seerrAddress), seerrURL.host == "127.0.0.1" {
+            seerr.restore(accountID: account.id)
+            defer {
+                try? seerr.disconnect()
+                SeerrArtworkCache.shared.clear()
+            }
+            try await seerr.connect(server: seerrAddress, key: "fixture-seerr", username: "", password: "", usingKey: true, accountID: account.id)
+            await seerr.refreshPendingCount()
+            if let seerrAPI = seerr.api, let seerrUser = seerr.connection?.user {
+                let existing = (try? await seerrAPI.myRequests(userID: seerrUser.id))?.results ?? []
+                if existing.isEmpty {
+                    _ = try? await seerrAPI.create(
+                        title: SeerrTitle(id: 101, mediaType: "movie"),
+                        kind: .movie,
+                        seasons: [],
+                        is4k: false,
+                        user: seerrUser
+                    )
+                }
+            }
+            let bookScreens = postureScreens.filter { $0.screen.spread != nil }
+            for target in postureScreens {
+                try await show(
+                    NavigationStack { RequestsView() }
+                        .environment(session)
+                        .environment(PlaybackController())
+                        .environment(\.foldCrease, target.screen.spread)
+                        .environment(\.onFoldable, target.onFoldable),
+                    on: target.screen,
+                    as: "requests-discover",
+                    settle: 3.0
+                )
+            }
+            for target in bookScreens {
+                try await show(
+                    NavigationStack { RequestsView(initialSection: "My requests") }
+                        .environment(session)
+                        .environment(PlaybackController())
+                        .environment(\.foldCrease, target.screen.spread)
+                        .environment(\.onFoldable, target.onFoldable),
+                    on: target.screen,
+                    as: "requests-my",
+                    settle: 3.0
+                )
+            }
+            if let landscapeBook = bookScreens.first {
+                try await show(
+                    NavigationStack { RequestsView() }
+                        .environment(session)
+                        .environment(PlaybackController())
+                        .environment(\.foldCrease, landscapeBook.screen.spread)
+                        .environment(\.onFoldable, landscapeBook.onFoldable),
+                    on: landscapeBook.screen,
+                    as: "requests-connect",
+                    settle: 2.0,
+                    seerrStore: SeerrStore()
+                )
+            }
+            for target in bookScreens {
+                let divisions: [CGRect] = target.screen.spread.map { [$0] } ?? []
+                try await show(
+                    MainView(initialTab: .more)
+                        .environment(session)
+                        .environment(\.simulatedFoldDivisions, divisions),
+                    on: target.screen,
+                    as: "more",
+                    settle: 2.5
+                )
+            }
+        }
+        if environment["REEL_RENDER_REQUESTS_ONLY"] != nil {
+            if environment["REEL_RENDER_SEERR_SERVER"] == nil {
+                throw XCTSkip("Set a loopback TEST_RUNNER_REEL_RENDER_SEERR_SERVER with REEL_RENDER_REQUESTS_ONLY.")
+            }
+            return
+        }
+
+        // Library renders across Flat, Book, Outer folded, and Phone postures.
+        for target in postureScreens {
+            try await show(
+                NavigationStack { LibraryView(mode: .library) }
+                    .environment(session)
+                    .environment(PlaybackController())
+                    .environment(\.foldCrease, target.screen.spread)
+                    .environment(\.onFoldable, target.onFoldable),
+                on: target.screen,
+                as: "library",
+                settle: 3.5
+            )
+        }
+        // Full MainView(initialTab: .library) captures to verify TabView + NavigationStack + Library chrome together.
+        for target in postureScreens.prefix(4) {
+            let divisions: [CGRect] = target.screen.spread.map { [$0] } ?? []
+            try await show(
+                MainView(initialTab: .library)
+                    .environment(session)
+                    .environment(\.simulatedFoldDivisions, divisions),
+                on: target.screen,
+                as: "main-library",
+                settle: 4.0
+            )
+        }
+        if environment["REEL_RENDER_LIBRARY_ONLY"] != nil { return }
+
+        // REEL_RENDER_BROWSE_ONLY skips the player and sign-in, for a quick look at Home, Library and Details.
         let browseRun = environment["REEL_RENDER_BROWSE_ONLY"] != nil
         for screen in screens {
             try await show(MainView().environment(session).environment(\.simulatedFoldDivisions, screen.spread.map { [$0] }),

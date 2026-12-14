@@ -338,4 +338,82 @@ final class PlayerEnhancementsTests: XCTestCase {
         XCTAssertEqual(LocalFramePreviewer.bucketStep(for: 7200), 2.0, accuracy: 0.001)
         XCTAssertEqual(LocalFramePreviewer.bucketStep(for: 0), 2.0, accuracy: 0.001)
     }
+
+    // MARK: - iPhone Duo flat vs book posture & Auto picture fill
+
+    func testBookPosturePublishesLeadingPageWidthForNoticesAndEndCard() {
+        for (size, fold) in [(CGSize(width: 951, height: 669), CGRect(x: 471, y: 0, width: 9, height: 669)),
+                             (CGSize(width: 669, height: 951), CGRect(x: 330, y: 0, width: 9, height: 951)),
+                             (CGSize(width: 626, height: 890), CGRect(x: 309, y: 0, width: 8, height: 890))] {
+            let stage = PlayerStage.resolve(container: size, divisions: [fold])
+            XCTAssertEqual(stage.posture, .book, "\(size)")
+            XCTAssertEqual(stage.leadingPageWidth, fold.minX, "\(size)")
+        }
+
+        let flat = PlayerStage.resolve(container: CGSize(width: 951, height: 669), divisions: [])
+        XCTAssertEqual(flat.posture, .flat)
+        XCTAssertNil(flat.leadingPageWidth)
+
+        let tabletop = PlayerStage.resolve(container: CGSize(width: 669, height: 951), divisions: [CGRect(x: 0, y: 456, width: 669, height: 40)])
+        XCTAssertEqual(tabletop.posture, .tabletop)
+        XCTAssertNil(tabletop.leadingPageWidth)
+    }
+
+    func testAutoFillsOnlyWhenLittleOfThePictureIsCutOff() {
+        let open = CGSize(width: 951, height: 669)
+        // Widescreen on the open screen would lose a fifth of its width: keep the whole picture.
+        XCTAssertFalse(PlayerStage.autoFills(container: open, pictureAspect: 16.0 / 9))
+        XCTAssertFalse(PlayerStage.autoFills(container: open, pictureAspect: 2.39))
+        // A picture close to the screen's own shape fills it.
+        XCTAssertTrue(PlayerStage.autoFills(container: open, pictureAspect: 4.0 / 3))
+        XCTAssertTrue(PlayerStage.autoFills(container: open, pictureAspect: 3.0 / 2))
+        XCTAssertTrue(PlayerStage.autoFills(container: open, pictureAspect: 951.0 / 669))
+        // Turned upright, filling would keep only a sliver of a widescreen picture.
+        XCTAssertFalse(PlayerStage.autoFills(container: CGSize(width: 669, height: 951), pictureAspect: 16.0 / 9))
+        // Until the picture's shape is known, nothing is cropped.
+        XCTAssertFalse(PlayerStage.autoFills(container: open, pictureAspect: nil))
+        XCTAssertFalse(PlayerStage.autoFills(container: .zero, pictureAspect: 16.0 / 9))
+    }
+
+    func testHomeCardFitSizesWholeCardsForSpreadPage() {
+        let page: CGFloat = 455 - 28
+        let fit = HomeView.CardFit(page: page)
+        XCTAssertEqual(fit.poster * 3 + HomeView.CardFit.spacing * 2, page, accuracy: 0.01)
+        XCTAssertEqual(fit.landscape * 2 + HomeView.CardFit.spacing, page, accuracy: 0.01)
+
+        // Narrow pages clamp cleanly to minimum card widths.
+        let narrow = HomeView.CardFit(page: 220)
+        XCTAssertEqual(narrow.poster, 96)
+        XCTAssertEqual(narrow.landscape, 160)
+    }
+
+    @MainActor func testHomeBandHeightTightensOnShortLandscapeFlatDuo() throws {
+        let flatDuo = CGSize(width: 951, height: 669)
+        let compactFlatDuo = CGSize(width: 890, height: 626)
+        let flatBand = HomeView.bandHeight(for: flatDuo, wide: true, spread: nil)
+        let compactBand = HomeView.bandHeight(for: compactFlatDuo, wide: true, spread: nil)
+        XCTAssertLessThanOrEqual(flatBand, 340)
+        XCTAssertLessThan(flatBand, flatDuo.height * 0.52)
+        XCTAssertLessThanOrEqual(compactBand, 340)
+        XCTAssertLessThan(compactBand, compactFlatDuo.height * 0.52)
+
+        // Book mode and taller iPad screens keep the standard hero band height.
+        let spread = try XCTUnwrap(FoldSpread(crease: CGRect(x: 471, y: 0, width: 9, height: 669), in: CGRect(origin: .zero, size: flatDuo)))
+        let bookBand = HomeView.bandHeight(for: flatDuo, wide: true, spread: spread)
+        XCTAssertGreaterThan(bookBand, flatBand)
+
+        let ipadBand = HomeView.bandHeight(for: CGSize(width: 1180, height: 820), wide: true, spread: nil)
+        XCTAssertGreaterThan(ipadBand, 450)
+    }
+
+    @MainActor func testClearOfCreaseKeepsPlayerSheetsOffFold() {
+        let crease = CGRect(x: 456, y: 0, width: 40, height: 669)
+        let fullSheet = CGRect(x: 76, y: 60, width: 800, height: 609)
+        XCTAssertEqual(ClearOfCrease.trailingInset(frame: fullSheet, crease: crease), 876 - 456 + FoldSpread.gutter)
+        XCTAssertEqual(ClearOfCrease.trailingInset(frame: CGRect(x: 9, y: 276, width: 458, height: 393), crease: crease), 467 - 456 + FoldSpread.gutter)
+        XCTAssertEqual(ClearOfCrease.trailingInset(frame: CGRect(x: 9, y: 276, width: 400, height: 393), crease: crease), 0)
+        XCTAssertEqual(ClearOfCrease.trailingInset(frame: fullSheet, crease: nil), 0)
+        XCTAssertEqual(ClearOfCrease.trailingInset(frame: fullSheet, crease: CGRect(x: 0, y: 300, width: 951, height: 40)), 0)
+        XCTAssertEqual(ClearOfCrease.trailingInset(frame: CGRect(x: 300, y: 0, width: 400, height: 600), crease: crease), 0)
+    }
 }

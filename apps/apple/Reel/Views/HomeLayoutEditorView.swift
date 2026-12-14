@@ -181,7 +181,9 @@ struct HomeLayoutEditorView: View {
                         .accessibilityIdentifier("homeLayoutDone")
                 }
             }
+            .toolbarMinimizationBehavior(.never, for: .navigationBar)
         }
+        .clearOfCrease()
     }
 
     private func pinPlacementChip(title: String, systemImage: String, active: Bool, action: @escaping () -> Void) -> some View {

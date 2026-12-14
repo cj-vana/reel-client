@@ -114,7 +114,7 @@ struct HubExportPresentation: ViewModifier {
     @Environment(MediaHub.self) private var hub
     func body(content: Content) -> some View {
         content
-            .sheet(item: $exporter.item, onDismiss: { exporter.cancel() }) { HubExportSheet(item: $0) }
+            .sheet(item: $exporter.item, onDismiss: { exporter.cancel() }) { HubExportSheet(item: $0).clearOfCrease() }
             .alert("Couldn’t export the saved file", isPresented: Binding(get: { exporter.failure != nil }, set: { if !$0 { exporter.failure = nil } })) {
                 Button("OK") { exporter.failure = nil }
             } message: { Text(exporter.failure?.message ?? "") }

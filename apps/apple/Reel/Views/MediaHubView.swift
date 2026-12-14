@@ -7,48 +7,133 @@ struct MediaHubView: View {
     @Environment(MediaHub.self) private var hub
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.foldCrease) private var foldCrease
     @State private var nowPlaying = false
     var body: some View {
-        ScrollView {
-            // The bar already says Media; the page starts with its first group, like Settings.
-            VStack(alignment: .leading, spacing: 32) {
-                group("Listen", sections: [.albums, .artists, .tracks, .playlists, .audiobooks])
-                group("Look & read", sections: [.photoAlbums, .photos, .books])
-                NavigationLink { HubSavedView() } label: {
-                    HStack(spacing: 16) {
-                        Image(systemName: "arrow.down.circle").font(.title2).foregroundStyle(Color.reelMuted).accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: 4) { Text("Saved music & books").font(.headline); Text("Original files, available on this device.").font(.subheadline).foregroundStyle(Color.reelMuted) }
-                        Spacer(minLength: 8)
-                        Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Color.reelTertiary).accessibilityHidden(true)
-                    }.padding(20).background(Color.reelSurface, in: RoundedRectangle(cornerRadius: Self.panelRadius))
-                }.buttonStyle(.plain).accessibilityIdentifier("hub-saved")
+        GeometryReader { geometry in
+            let rawSpread = FoldSpread(crease: foldCrease, in: geometry.frame(in: .global))
+            let spread = dynamicTypeSize.isAccessibilitySize ? nil : rawSpread
+            if let spread {
+                spreadBody(width: geometry.size.width, spread: spread)
+            } else {
+                let margin = AdaptiveLayout.margin(regular: horizontalSizeClass == .regular, width: rawSpread?.leadingWidth ?? geometry.size.width)
+                let grid = PosterGrid.resolve(availableWidth: geometry.size.width, margin: margin, minimum: 145, spacing: 16, single: false, spread: rawSpread)
+                let leadingPad = margin + grid.leadingInset
+                let leftLimit = rawSpread.map { max(0, $0.leadingWidth - leadingPad - FoldSpread.gutter) }
+                ScrollView {
+                    // The bar already says Media; the page starts with its first group, like Settings.
+                    VStack(alignment: .leading, spacing: 32) {
+                        group("Listen", sections: [.albums, .artists, .tracks, .playlists, .audiobooks], grid: grid, margin: margin)
+                        group("Look & read", sections: [.photoAlbums, .photos, .books], grid: grid, margin: margin)
+                        savedLink
+                            .frame(maxWidth: leftLimit ?? .infinity, alignment: .leading)
+                            .padding(.leading, leadingPad)
+                            .padding(.trailing, rawSpread != nil ? 0 : margin)
+                    }
+                    .padding(.vertical, 16)
+                }
             }
-            .padding(.horizontal, AdaptiveLayout.margin(regular: horizontalSizeClass == .regular, width: 0)).padding(.vertical, 16)
         }
-        .background(Color.reelBackground).navigationTitle("Media").navigationBarTitleDisplayMode(.inline)
+        .reelCanvas().navigationTitle("Media").navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .topBarTrailing) { ServerSwitcher() } }
         .safeAreaInset(edge: .bottom) { if hub.current != nil { HubMiniPlayer { nowPlaying = true } } }
-        .sheet(isPresented: $nowPlaying) { NavigationStack { HubNowPlayingView() } }
+        .sheet(isPresented: $nowPlaying) { NavigationStack { HubNowPlayingView() }.clearOfCrease() }
         .task(id: "\(session.revision)|\(session.privateViewing)") { if let account = session.account, let api = session.api { hub.bind(account: account, api: api) } }
         .onChange(of: scenePhase) { _, _ in hub.checkpoint() }
     }
-    private func group(_ title: String, sections: [HubSection]) -> some View {
+
+    private func spreadBody(width: CGFloat, spread: FoldSpread) -> some View {
+        let leftWidth = max(0, spread.leadingWidth - FoldSpread.gutter)
+        let hingeWidth = spread.crease.width + 2 * FoldSpread.gutter
+        let rightWidth = max(0, width - spread.trailingStart - FoldSpread.gutter)
+        let outerPadding: CGFloat = min(leftWidth, rightWidth) < 360 ? 16 : 24
+        let leftColumns = pageColumns(for: max(0, leftWidth - outerPadding))
+        let rightColumns = pageColumns(for: max(0, rightWidth - outerPadding))
+
+        return HStack(alignment: .top, spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("Listen").font(.title3.weight(.semibold))
+                    LazyVGrid(columns: leftColumns, alignment: .leading, spacing: 14) {
+                        ForEach([HubSection.albums, .artists, .tracks, .playlists, .audiobooks]) { section in
+                            sectionTile(section)
+                        }
+                    }
+                }
+                .padding(.leading, outerPadding)
+                .padding(.trailing, 0)
+                .padding(.vertical, 16)
+            }
+            .frame(width: leftWidth)
+
+            Color.clear.frame(width: hingeWidth)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        Text("Look & read").font(.title3.weight(.semibold))
+                        LazyVGrid(columns: rightColumns, alignment: .leading, spacing: 14) {
+                            ForEach([HubSection.photoAlbums, .photos, .books]) { section in
+                                sectionTile(section)
+                            }
+                        }
+                    }
+                    savedLink
+                }
+                .padding(.leading, 0)
+                .padding(.trailing, outerPadding)
+                .padding(.vertical, 16)
+            }
+            .frame(width: rightWidth)
+        }
+    }
+
+    private func pageColumns(for contentWidth: CGFloat) -> [GridItem] {
+        let count = contentWidth >= 280 ? 2 : 1
+        return Array(repeating: GridItem(.flexible(), spacing: 14, alignment: .top), count: count)
+    }
+
+    private var savedLink: some View {
+        NavigationLink { HubSavedView() } label: {
+            HStack(spacing: 16) {
+                Image(systemName: "arrow.down.circle").font(.title2).foregroundStyle(Color.reelMuted).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) { Text("Saved music & books").font(.headline); Text("Original files, available on this device.").font(.subheadline).foregroundStyle(Color.reelMuted) }
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Color.reelTertiary).accessibilityHidden(true)
+            }.padding(20).background(Color.reelSurface, in: RoundedRectangle(cornerRadius: Self.panelRadius))
+                .overlay(RoundedRectangle(cornerRadius: Self.panelRadius).strokeBorder(Color.reelHairline, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("hub-saved")
+    }
+
+    private func sectionTile(_ section: HubSection) -> some View {
+        NavigationLink { HubCatalogView(section: section) } label: {
+            // Icons sit in a fixed box so every label lands on the same line; the
+            // accent stays for playback and state, not for every tile.
+            VStack(alignment: .leading, spacing: 20) {
+                Image(systemName: section.icon).font(.system(size: 26, weight: .regular)).foregroundStyle(Color.reelText)
+                    .frame(height: 32, alignment: .bottomLeading).accessibilityHidden(true)
+                Text(section.rawValue).font(.headline).foregroundStyle(Color.reelText)
+            }.frame(maxWidth: .infinity, alignment: .leading).padding(20)
+                .background(Color.reelSurface, in: RoundedRectangle(cornerRadius: Self.panelRadius))
+                .overlay(RoundedRectangle(cornerRadius: Self.panelRadius).strokeBorder(Color.reelHairline, lineWidth: 1))
+        }.buttonStyle(.plain).accessibilityIdentifier("hub-\(section.itemTypes)")
+    }
+
+    private func group(_ title: String, sections: [HubSection], grid: PosterGrid, margin: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(title).font(.title3.weight(.semibold))
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 145), spacing: 16)], spacing: 16) {
+                .padding(.leading, margin + grid.leadingInset)
+                .padding(.trailing, margin)
+            LazyVGrid(columns: grid.columns(spacing: 16), alignment: .leading, spacing: 16) {
                 ForEach(sections) { section in
-                    NavigationLink { HubCatalogView(section: section) } label: {
-                        // Icons sit in a fixed box so every label lands on the same line; the
-                        // accent stays for playback and state, not for every tile.
-                        VStack(alignment: .leading, spacing: 20) {
-                            Image(systemName: section.icon).font(.system(size: 26, weight: .regular)).foregroundStyle(Color.reelText)
-                                .frame(height: 32, alignment: .bottomLeading).accessibilityHidden(true)
-                            Text(section.rawValue).font(.headline).foregroundStyle(Color.reelText)
-                        }.frame(maxWidth: .infinity, alignment: .leading).padding(20)
-                            .background(Color.reelSurface, in: RoundedRectangle(cornerRadius: Self.panelRadius))
-                    }.buttonStyle(.plain).accessibilityIdentifier("hub-\(section.itemTypes)")
+                    sectionTile(section)
                 }
             }
+            .padding(.leading, margin + grid.leadingInset)
+            .padding(.trailing, margin)
         }
     }
     /// Reel's panel radius.
@@ -60,6 +145,9 @@ struct HubCatalogView: View {
     var parent: HubItem?
     @Environment(Session.self) private var session
     @Environment(MediaHub.self) private var hub
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.foldCrease) private var foldCrease
     @State private var items: [HubItem] = []
     @State private var total = 0
     @State private var loading = true
@@ -73,40 +161,95 @@ struct HubCatalogView: View {
     private var audioCollection: Bool { [.tracks, .audiobooks].contains(section) || parent?.Type == "MusicAlbum" || parent?.Type == "Playlist" || parent?.Type == "AudioBook" }
     private var photos: [HubItem] { items.filter { $0.Type == "Photo" } }
     var body: some View {
-        Group {
-            if loading && items.isEmpty { ProgressView("Opening \(parent?.Name ?? section.rawValue.lowercased())…").frame(maxWidth: .infinity, maxHeight: .infinity) }
-            else if let error, items.isEmpty { FailureView(message: error) { Task { await load(reset: true) } } }
-            else if items.isEmpty { ContentUnavailableView("Nothing here yet", systemImage: section.icon, description: Text("Try another search or check that this library is available to your Jellyfin account.")) }
-            else {
+        GeometryReader { geometry in
+            let spread = FoldSpread(crease: foldCrease, in: geometry.frame(in: .global))
+            let pageLimit = spread.map { max(0, $0.leadingWidth - FoldSpread.gutter) }
+
+            if loading && items.isEmpty {
+                ProgressView("Opening \(parent?.Name ?? section.rawValue.lowercased())…")
+                    .frame(width: pageLimit)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: pageLimit == nil ? .center : .leading)
+            } else if let error, items.isEmpty {
+                FailureView(message: error) { Task { await load(reset: true) } }
+                    .frame(width: pageLimit)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: pageLimit == nil ? .center : .leading)
+            } else if items.isEmpty {
+                ContentUnavailableView("Nothing here yet", systemImage: section.icon, description: Text("Try another search or check that this library is available to your Jellyfin account."))
+                    .frame(width: pageLimit)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: pageLimit == nil ? .center : .leading)
+            } else {
+                let margin = AdaptiveLayout.margin(regular: horizontalSizeClass == .regular, width: spread?.leadingWidth ?? geometry.size.width)
+                let grid = PosterGrid.resolve(availableWidth: geometry.size.width, margin: margin, minimum: 145, spacing: 18, single: false, spread: spread)
+                let rowGrid = PosterGrid.resolve(
+                    availableWidth: geometry.size.width,
+                    margin: margin,
+                    minimum: 220,
+                    spacing: 16,
+                    single: true,
+                    spread: dynamicTypeSize.isAccessibilitySize ? nil : spread
+                )
+                let usesSpreadAudioRows = audioCollection && rowGrid.pageColumns != nil
+                let leadingPad = margin + (usesSpreadAudioRows ? rowGrid.leadingInset : (audioCollection ? 0 : grid.leadingInset))
+                let leftLimit = spread.map { max(0, $0.leadingWidth - leadingPad - FoldSpread.gutter) }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {
                         if audioCollection, items.contains(where: { $0.isAudio || $0.isFolder }) {
                             HStack(spacing: 12) {
                                 Button { playAll(shuffle: false) } label: { Label(playingAll ? "Opening queue…" : "Play all", systemImage: "play.fill") }.buttonStyle(PrimaryButton()).accessibilityIdentifier("hubPlayAll")
                                 Button { playAll(shuffle: true) } label: { Label("Shuffle", systemImage: "shuffle") }.buttonStyle(QuietButton()).accessibilityIdentifier("hubShuffle")
-                            }.disabled(playingAll)
+                            }
+                            .disabled(playingAll)
+                            .frame(maxWidth: leftLimit ?? .infinity, alignment: .leading)
+                            .padding(.leading, leadingPad)
+                            .padding(.trailing, spread != nil ? 0 : margin)
                         }
-                        if audioCollection {
+                        if usesSpreadAudioRows {
+                            LazyVGrid(columns: rowGrid.columns(spacing: 16), alignment: .leading, spacing: 0) {
+                                ForEach(Array(items.enumerated()), id: \.offset) { offset, item in row(item, offset: offset) }
+                            }
+                            .padding(.leading, margin + rowGrid.leadingInset)
+                            .padding(.trailing, margin)
+                        } else if audioCollection {
                             LazyVStack(spacing: 0) { ForEach(Array(items.enumerated()), id: \.offset) { offset, item in row(item, offset: offset) } }
+                                .frame(maxWidth: leftLimit ?? .infinity, alignment: .leading)
+                                .padding(.leading, leadingPad)
+                                .padding(.trailing, spread != nil ? 0 : margin)
                         } else {
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 145), spacing: 18)], alignment: .leading, spacing: 24) {
+                            LazyVGrid(columns: grid.columns(spacing: 18), alignment: .leading, spacing: 24) {
                                 ForEach(items) { item in tile(item) }
                             }
+                            .padding(.leading, margin + grid.leadingInset)
+                            .padding(.trailing, margin)
                         }
-                        if let error { Text(error).font(.footnote).foregroundStyle(.orange); Button("Retry") { Task { await load(reset: false) } } }
+                        if let error {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(error).font(.footnote).foregroundStyle(.orange)
+                                Button("Retry") { Task { await load(reset: false) } }
+                            }
+                            .frame(maxWidth: leftLimit ?? .infinity, alignment: .leading)
+                            .padding(.leading, leadingPad)
+                            .padding(.trailing, spread != nil ? 0 : margin)
+                        }
                         if items.count < total {
-                            Button { Task { await load(reset: false) } } label: { if loading { ProgressView() } else { Text("Load more") } }.buttonStyle(QuietButton()).disabled(loading).accessibilityIdentifier("hubLoadMore")
+                            Button { Task { await load(reset: false) } } label: { if loading { ProgressView() } else { Text("Load more") } }
+                                .buttonStyle(QuietButton())
+                                .disabled(loading)
+                                .frame(maxWidth: leftLimit ?? .infinity, alignment: .leading)
+                                .padding(.leading, leadingPad)
+                                .padding(.trailing, spread != nil ? 0 : margin)
+                                .accessibilityIdentifier("hubLoadMore")
                         }
-                    }.padding(24)
+                    }
+                    .padding(.vertical, 20)
                 }.accessibilityIdentifier("hubCatalogScroll").refreshable { await load(reset: true) }
             }
         }
-        .background(Color.reelBackground).navigationTitle(parent?.Name ?? section.rawValue)
+        .reelCanvas().navigationTitle(parent?.Name ?? section.rawValue)
         .modifier(HubSearch(query: $query, prompt: "Search \(section.rawValue.lowercased())", enabled: parent?.Type != "Playlist"))
         .task(id: "\(session.revision)|\(query)") { do { try await Task.sleep(for: .milliseconds(250)) } catch { return }; await load(reset: true) }
         .onDisappear { queueTask?.cancel() }
-        .sheet(item: $photo) { selected in HubPhotoViewer(items: photos, initialID: selected.id) }
-        .sheet(isPresented: $showingPlayer) { NavigationStack { HubNowPlayingView() } }
+        .sheet(item: $photo) { selected in HubPhotoViewer(items: photos, initialID: selected.id).clearOfCrease() }
+        .sheet(isPresented: $showingPlayer) { NavigationStack { HubNowPlayingView() }.clearOfCrease() }
         .safeAreaInset(edge: .bottom) { if hub.current != nil { HubMiniPlayer { showingPlayer = true } } }
     }
     private func row(_ item: HubItem, offset: Int) -> some View {
@@ -228,19 +371,57 @@ struct HubSaveStatus: View {
 
 struct HubMiniPlayer: View {
     @Environment(MediaHub.self) private var hub
+    @Environment(\.foldCrease) private var foldCrease
+    @State private var frame = CGRect.zero
     var open: () -> Void
-    var body: some View {
-        HStack(spacing: 14) {
-            Button(action: open) {
-                HStack(spacing: 12) {
-                    if let item = hub.current { Artwork(item: item.artworkItem, width: 150).frame(width: 44, height: 44).clipShape(RoundedRectangle(cornerRadius: 8)) }
-                    VStack(alignment: .leading, spacing: 3) { Text(hub.current?.Name ?? "").font(.subheadline.weight(.semibold)).lineLimit(1); Text(hub.preparing ? "Opening audio…" : hub.current?.subtitle ?? "").font(.caption).foregroundStyle(Color.reelMuted).lineLimit(1) }
-                    Spacer()
-                }.contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityIdentifier("hubNowPlaying")
+
+    private var trackButton: some View {
+        Button(action: open) {
+            HStack(spacing: 12) {
+                if let item = hub.current { Artwork(item: item.artworkItem, width: 150).frame(width: 44, height: 44).clipShape(RoundedRectangle(cornerRadius: 8)) }
+                VStack(alignment: .leading, spacing: 3) { Text(hub.current?.Name ?? "").font(.subheadline.weight(.semibold)).lineLimit(1); Text(hub.preparing ? "Opening audio…" : hub.current?.subtitle ?? "").font(.caption).foregroundStyle(Color.reelMuted).lineLimit(1) }
+                Spacer(minLength: 0)
+            }.contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityIdentifier("hubNowPlaying")
+    }
+
+    private var transportControls: some View {
+        HStack(spacing: 8) {
             Button { hub.toggle() } label: { Image(systemName: hub.playing ? "pause.fill" : "play.fill").frame(width: 44, height: 44) }.disabled(hub.preparing).accessibilityLabel(hub.playing ? "Pause music" : "Play music").accessibilityIdentifier("hubMiniToggle")
             Button { hub.next() } label: { Image(systemName: "forward.end.fill").frame(width: 44, height: 44) }.accessibilityLabel("Next track")
-        }.padding(.horizontal, 16).padding(.vertical, 10).background(.ultraThinMaterial)
+        }
+    }
+
+    var body: some View {
+        let spread = FoldSpread(crease: foldCrease, in: frame)
+        Group {
+            if let spread {
+                let leftWidth = max(0, spread.leadingWidth - FoldSpread.gutter)
+                let hingeWidth = spread.crease.width + 2 * FoldSpread.gutter
+                let rightWidth = max(0, frame.width - spread.trailingStart - FoldSpread.gutter)
+                HStack(spacing: 0) {
+                    trackButton
+                        .padding(.leading, 16)
+                        .frame(width: leftWidth, alignment: .leading)
+                    Color.clear.frame(width: hingeWidth)
+                    HStack {
+                        Spacer(minLength: 0)
+                        transportControls
+                    }
+                    .padding(.trailing, 16)
+                    .frame(width: rightWidth, alignment: .trailing)
+                }
+                .padding(.vertical, 10)
+            } else {
+                HStack(spacing: 14) {
+                    trackButton
+                    transportControls
+                }
+                .padding(.horizontal, 16).padding(.vertical, 10)
+            }
+        }
+        .background(.ultraThinMaterial)
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
     }
 }
 
@@ -289,7 +470,7 @@ struct HubNowPlayingView: View {
         }.background(Color.reelBackground).navigationTitle("Now playing").navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.accessibilityIdentifier("hubClosePlayer") } }
         .toolbarMinimizationBehavior(.never, for: .navigationBar)
-        .sheet(isPresented: $showingLyrics) { HubLyricsView() }
+        .sheet(isPresented: $showingLyrics) { HubLyricsView().clearOfCrease() }
     }
 }
 
@@ -340,41 +521,112 @@ struct HubBookView: View {
     let item: HubItem
     @Environment(Session.self) private var session
     @Environment(MediaHub.self) private var hub
+    @Environment(\.foldCrease) private var foldCrease
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var reading: HubFile?
     @State private var exporter = HubFileExporter()
     @State private var showingPlayer = false
     private var saved: HubFile? { session.account.flatMap { hub.saved(item, accountID: $0.id) } }
     private var key: String { MediaHub.fileKey(accountID: session.account?.id ?? "", itemID: item.id) }
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                Artwork(item: item.artworkItem, width: 700).aspectRatio(0.7, contentMode: .fit).frame(maxWidth: 260).clipShape(RoundedRectangle(cornerRadius: 16)).frame(maxWidth: .infinity)
-                Text(item.Name).font(.largeTitle.bold()).accessibilityIdentifier("hubBookTitle")
-                if !item.subtitle.isEmpty { Text(item.subtitle).foregroundStyle(Color.reelMuted) }
-                if let overview = item.Overview { Text(overview).font(.body).lineSpacing(5).foregroundStyle(Color.reelMuted) }
-                if let saved {
-                    Button {
-                        if saved.canPlay, let account = session.account, let api = session.api { hub.playSaved(saved, account: account, api: api); showingPlayer = true }
-                        else { reading = saved }
-                    } label: { Label(saved.canPlay ? "Play saved audiobook" : "Open saved book", systemImage: saved.canPlay ? "play.fill" : "book") }.buttonStyle(PrimaryButton()).accessibilityIdentifier("hubOpenBook")
-                    if saved.item.isAudio {
-                        ShareLink(item: hub.fileURL(saved)) { Label("Export original file", systemImage: "square.and.arrow.up") }.buttonStyle(QuietButton()).accessibilityIdentifier("hubExportBook")
-                    } else {
-                        Button { exporter.export(saved, hub: hub, session: session) } label: { Label(exporter.preparing ? "Preparing export…" : "Export original file", systemImage: "square.and.arrow.up") }.buttonStyle(QuietButton()).disabled(exporter.preparing).accessibilityIdentifier("hubExportBook")
+        GeometryReader { geometry in
+            let rawSpread = FoldSpread(crease: foldCrease, in: geometry.frame(in: .global))
+            let spread = dynamicTypeSize.isAccessibilitySize ? nil : rawSpread
+            if let spread {
+                let leftWidth = max(0, spread.leadingWidth - FoldSpread.gutter)
+                let hingeWidth = spread.crease.width + 2 * FoldSpread.gutter
+                let rightWidth = max(0, geometry.size.width - spread.trailingStart - FoldSpread.gutter)
+                let outerPadding: CGFloat = min(leftWidth, rightWidth) < 360 ? 16 : 24
+
+                HStack(alignment: .top, spacing: 0) {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 18) {
+                            Artwork(item: item.artworkItem, width: 700)
+                                .aspectRatio(0.7, contentMode: .fit)
+                                .frame(maxWidth: leftWidth < 360 ? 180 : 220)
+                                .clipShape(RoundedRectangle(cornerRadius: 16))
+                                .frame(maxWidth: .infinity)
+                            Text(item.Name).font(.title.bold()).accessibilityIdentifier("hubBookTitle")
+                            if !item.subtitle.isEmpty { Text(item.subtitle).foregroundStyle(Color.reelMuted) }
+                            bookActions
+                        }
+                        .padding(.leading, outerPadding)
+                        .padding(.trailing, 0)
+                        .padding(.vertical, 20)
                     }
-                    Text(ByteCountFormatter.string(fromByteCount: saved.bytes, countStyle: .file) + " · Saved on this device").font(.caption).foregroundStyle(Color.reelBlue)
-                    Text("PDF and text files open here. Other formats can be exported to a compatible reader.").font(.footnote).foregroundStyle(Color.reelMuted)
-                } else if hub.saving.contains(key) {
-                    HStack { ProgressView(); Text("Saving original…"); Button("Cancel") { hub.cancelSave(key) }.accessibilityIdentifier("hubCancelBook") }
-                } else {
-                    Button { if let account = session.account, let api = session.api { hub.save(item, account: account, api: api) } } label: { Label("Save original & read", systemImage: "arrow.down.circle") }.buttonStyle(PrimaryButton()).accessibilityIdentifier("hubSaveBook")
+                    .frame(width: leftWidth)
+
+                    Color.clear.frame(width: hingeWidth)
+
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 14) {
+                            Eyebrow(text: item.Overview?.isEmpty == false ? "About this book" : "Offline reading").padding(.horizontal, 4)
+                            VStack(alignment: .leading, spacing: 14) {
+                                if let overview = item.Overview, !overview.isEmpty {
+                                    Text(overview).font(.body).lineSpacing(5).foregroundStyle(Color.reelText)
+                                } else {
+                                    Text("Save the original file to read or listen on this device without a connection.")
+                                        .font(.body).lineSpacing(4).foregroundStyle(Color.reelMuted)
+                                }
+                                Rectangle().fill(Color.reelHairline).frame(height: 1)
+                                Text("PDF and text files open here. Other formats can be exported to a compatible reader.")
+                                    .font(.footnote).foregroundStyle(Color.reelMuted)
+                            }
+                            .padding(18)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.reelSurface, in: RoundedRectangle(cornerRadius: 16))
+                            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.reelHairline, lineWidth: 1))
+                        }
+                        .padding(.leading, 0)
+                        .padding(.trailing, outerPadding)
+                        .padding(.vertical, 20)
+                    }
+                    .frame(width: rightWidth)
                 }
-                if let error = hub.fileErrors[key] { Text(error).font(.footnote).foregroundStyle(.orange).accessibilityIdentifier("hubBookError") }
-            }.padding(24).frame(maxWidth: 680).frame(maxWidth: .infinity)
-        }.background(Color.reelBackground).navigationTitle("Book").navigationBarTitleDisplayMode(.inline)
+            } else {
+                let pageLimit = rawSpread.map { max(0, $0.leadingWidth - FoldSpread.gutter) }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 22) {
+                        Artwork(item: item.artworkItem, width: 700).aspectRatio(0.7, contentMode: .fit).frame(maxWidth: 260).clipShape(RoundedRectangle(cornerRadius: 16)).frame(maxWidth: .infinity)
+                        Text(item.Name).font(.largeTitle.bold()).accessibilityIdentifier("hubBookTitle")
+                        if !item.subtitle.isEmpty { Text(item.subtitle).foregroundStyle(Color.reelMuted) }
+                        if let overview = item.Overview { Text(overview).font(.body).lineSpacing(5).foregroundStyle(Color.reelMuted) }
+                        bookActions
+                        if saved != nil {
+                            Text("PDF and text files open here. Other formats can be exported to a compatible reader.").font(.footnote).foregroundStyle(Color.reelMuted)
+                        }
+                    }
+                    .padding(24)
+                    .frame(maxWidth: 680)
+                    .frame(width: pageLimit)
+                    .frame(maxWidth: .infinity, alignment: pageLimit == nil ? .center : .leading)
+                }
+            }
+        }
+        .reelCanvas().navigationTitle("Book").navigationBarTitleDisplayMode(.inline)
         .modifier(HubExportPresentation(exporter: exporter))
         .fullScreenCover(item: $reading) { file in HubReaderView(file: file) }
-        .sheet(isPresented: $showingPlayer) { NavigationStack { HubNowPlayingView() } }
+        .sheet(isPresented: $showingPlayer) { NavigationStack { HubNowPlayingView() }.clearOfCrease() }
+    }
+
+    @ViewBuilder private var bookActions: some View {
+        if let saved {
+            Button {
+                if saved.canPlay, let account = session.account, let api = session.api { hub.playSaved(saved, account: account, api: api); showingPlayer = true }
+                else { reading = saved }
+            } label: { Label(saved.canPlay ? "Play saved audiobook" : "Open saved book", systemImage: saved.canPlay ? "play.fill" : "book") }.buttonStyle(PrimaryButton()).accessibilityIdentifier("hubOpenBook")
+            if saved.item.isAudio {
+                ShareLink(item: hub.fileURL(saved)) { Label("Export original file", systemImage: "square.and.arrow.up") }.buttonStyle(QuietButton()).accessibilityIdentifier("hubExportBook")
+            } else {
+                Button { exporter.export(saved, hub: hub, session: session) } label: { Label(exporter.preparing ? "Preparing export…" : "Export original file", systemImage: "square.and.arrow.up") }.buttonStyle(QuietButton()).disabled(exporter.preparing).accessibilityIdentifier("hubExportBook")
+            }
+            Text(ByteCountFormatter.string(fromByteCount: saved.bytes, countStyle: .file) + " · Saved on this device").font(.caption).foregroundStyle(Color.reelBlue)
+        } else if hub.saving.contains(key) {
+            HStack { ProgressView(); Text("Saving original…"); Button("Cancel") { hub.cancelSave(key) }.accessibilityIdentifier("hubCancelBook") }
+        } else {
+            Button { if let account = session.account, let api = session.api { hub.save(item, account: account, api: api) } } label: { Label("Save original & read", systemImage: "arrow.down.circle") }.buttonStyle(PrimaryButton()).accessibilityIdentifier("hubSaveBook")
+        }
+        if let error = hub.fileErrors[key] { Text(error).font(.footnote).foregroundStyle(.orange).accessibilityIdentifier("hubBookError") }
     }
 }
 
@@ -416,10 +668,10 @@ struct HubSavedView: View {
             }
             if let error { Text(error).foregroundStyle(.orange) }
             if let error = hub.fileErrors["storage"] { Text(error).foregroundStyle(.orange); Button("Retry storage recovery") { hub.recoverStorage() }.accessibilityIdentifier("hubRetryStorage") }
-        }.scrollContentBackground(.hidden).background(Color.reelBackground).navigationTitle("Saved music & books")
+        }.modifier(ReadableColumn()).scrollContentBackground(.hidden).reelCanvas().navigationTitle("Saved music & books")
         .modifier(HubExportPresentation(exporter: exporter))
         .fullScreenCover(item: $reading) { file in HubReaderView(file: file) }
-        .sheet(isPresented: $player) { NavigationStack { HubNowPlayingView() } }
+        .sheet(isPresented: $player) { NavigationStack { HubNowPlayingView() }.clearOfCrease() }
         .confirmationDialog("Remove this saved file?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible, presenting: deleting) { file in
             Button("Remove saved file", role: .destructive) { do { try hub.remove(file) } catch { self.error = error.localizedDescription }; deleting = nil }.accessibilityIdentifier("hubConfirmRemoveSaved")
         } message: { _ in Text("The original stays on Jellyfin.") }
