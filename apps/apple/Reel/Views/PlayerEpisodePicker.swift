@@ -59,24 +59,30 @@ struct PlayerEpisodePicker: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(current.SeriesName ?? current.title).font(.title2.bold()).tracking(-0.4)
-                    Text("Now playing: \(current.Name)").font(.subheadline).foregroundStyle(Color.reelMuted)
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(current.SeriesName ?? current.title).font(.title2.bold()).tracking(-0.4)
+                        Text("Now playing: \(current.Name)").font(.subheadline).foregroundStyle(Color.reelMuted)
+                    }
+                    if loadingSeasons {
+                        loading("Loading seasons…", identifier: "playerSeasonsLoading")
+                    } else if let seasonError {
+                        failure("Couldn’t load seasons", message: seasonError, identifier: "playerSeasonsError") { seasonAttempt += 1 }
+                    } else if seasons.isEmpty {
+                        empty("No seasons available", detail: "This series has no seasons to browse yet.", identifier: "playerSeasonsEmpty")
+                    } else {
+                        seasonMenu
+                        episodeList
+                    }
                 }
-                if loadingSeasons {
-                    loading("Loading seasons…", identifier: "playerSeasonsLoading")
-                } else if let seasonError {
-                    failure("Couldn’t load seasons", message: seasonError, identifier: "playerSeasonsError") { seasonAttempt += 1 }
-                } else if seasons.isEmpty {
-                    empty("No seasons available", detail: "This series has no seasons to browse yet.", identifier: "playerSeasonsEmpty")
-                } else {
-                    seasonMenu
-                    episodeList
-                }
+                .padding(24).frame(maxWidth: 760, alignment: .leading).frame(maxWidth: .infinity)
             }
-            .padding(24).frame(maxWidth: 760, alignment: .leading).frame(maxWidth: .infinity)
+            .onChange(of: loadedSeasonID) { _, loaded in
+                guard loaded != nil, episodes.contains(where: { $0.id == current.id }) else { return }
+                proxy.scrollTo(current.id, anchor: .center)
+            }
         }
         .background(Color.reelBackground)
         .foregroundStyle(Color.reelText)
@@ -124,7 +130,10 @@ struct PlayerEpisodePicker: View {
             empty("No episodes available", detail: "Try another season, or check back when episodes have been added.", identifier: "playerEpisodesEmpty")
         } else {
             LazyVStack(spacing: 4) {
-                ForEach(episodes) { episode in episodeRow(episode) }
+                ForEach(episodes) { episode in
+                    episodeRow(episode)
+                        .id(episode.id)
+                }
             }
         }
     }

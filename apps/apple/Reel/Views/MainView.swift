@@ -8,7 +8,11 @@ struct MainView: View {
     @Environment(RemoteSessions.self) private var remoteSessions
     @Environment(SyncPlayClient.self) private var syncPlay
     @State private var playback = PlaybackController()
+    @State private var seerr = SeerrStore()
+    @State private var seerrRestoredAccountID: String?
     @State private var selectedTab = RootTab.home
+    @State private var activePinnedShelfID: String?
+    @State private var finishedOfflineTarget: (accountID: String, itemID: String)?
     @State private var sidebarVisible = false
     @State private var foldable = false
     /// Every fold band the screen reports, in global coordinates.
@@ -16,6 +20,7 @@ struct MainView: View {
     @State private var screenInsets = EdgeInsets()
     @State private var windowWidth: CGFloat = 0
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     #if DEBUG
     @Environment(\.simulatedFoldDivisions) private var simulatedFoldDivisions
@@ -42,16 +47,17 @@ struct MainView: View {
         let sidebarWidth = sidebarWidth(in: windowWidth)
         HStack(spacing: 0) {
             if let sidebarWidth {
-                ReelSidebar(selection: $selectedTab)
+                ReelSidebar(selection: $selectedTab, activePinnedID: $activePinnedShelfID)
                     .frame(width: sidebarWidth)
                     .transition(.move(edge: .leading).combined(with: .opacity))
             }
             tabs(hidesTabBar: sidebarWidth != nil)
         }
-        .animation(.smooth(duration: 0.3), value: sidebarWidth == nil)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: sidebarWidth == nil)
         // The sidebar lists More's destinations itself, and the tab bar reaches them through More.
         .onChange(of: sidebarWidth == nil) { _, tabBar in
             if tabBar, [.media, .liveTV, .requests, .devices, .settings].contains(selectedTab) { selectedTab = .more }
+            if tabBar, selectedTab == .pinned { activePinnedShelfID = nil; selectedTab = .library }
             if !tabBar, selectedTab == .more { selectedTab = .home }
         }
         // Only the width decides the layout. The keyboard changes the height, and drawing the tabs again
@@ -67,8 +73,25 @@ struct MainView: View {
         .environment(\.foldCrease, crease)
         .environment(\.screenInsets, screenInsets)
         .environment(playback)
+        .environment(seerr)
         .fullScreenCover(isPresented: Binding(get: { playback.activeItem != nil }, set: { if !$0 { playback.stop(); playback.activeItem = nil } })) {
-            if let item = playback.activeItem { PlayerView(item: item).tint(Color.reelBlue).environment(playback).environment(session).environment(downloads).environment(mediaHub).environment(remoteSessions).environment(syncPlay).environment(preferences) }
+            if let item = playback.activeItem { PlayerView(item: item).tint(Color.reelBlue).environment(playback).environment(session).environment(downloads).environment(mediaHub).environment(remoteSessions).environment(syncPlay).environment(preferences).environment(seerr) }
+        }
+        .onChange(of: session.account?.id, initial: true) { _, accountID in
+            if let accountID {
+                if seerrRestoredAccountID != accountID {
+                    seerrRestoredAccountID = accountID
+                    SeerrArtworkCache.shared.clear()
+                    seerr.restore(accountID: accountID)
+                }
+            } else {
+                seerrRestoredAccountID = nil
+                SeerrArtworkCache.shared.clear()
+                seerr.clear()
+            }
+        }
+        .task(id: "\(session.account?.id ?? "")|\(seerr.revision)") {
+            await seerr.refreshPendingCount()
         }
         .task {
             session.beforeRemove = { account in
@@ -99,8 +122,31 @@ struct MainView: View {
                 mediaHub.bind(account: account, api: api)
             }
         }
+        .onChange(of: selectedTab) { _, _ in ReelHaptics.selection() }
+        .onChange(of: playback.ended) { _, ended in
+            if ended {
+                if playback.method == "Offline", let accountID = session.account?.id, let itemID = playback.activeItem?.id {
+                    finishedOfflineTarget = (accountID, itemID)
+                }
+            } else {
+                // The viewer replayed or scrubbed back into the video; keep the download.
+                finishedOfflineTarget = nil
+            }
+        }
+        .onChange(of: playback.activeItem?.id) { _, activeID in
+            if let finished = finishedOfflineTarget, activeID != finished.itemID {
+                finishedOfflineTarget = nil
+                downloads.removeIfAutoDeleteEnabled(accountID: finished.accountID, itemID: finished.itemID)
+            }
+        }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active, let api = session.api { Task { await playback.retryReports(api: api); session.libraryRevision += 1 } }
+            if phase == .active, let api = session.api {
+                Task {
+                    await playback.retryReports(api: api)
+                    await seerr.refreshPendingCount()
+                    session.libraryRevision += 1
+                }
+            }
         }
     }
 
@@ -119,6 +165,14 @@ struct MainView: View {
                 Tab(value: RootTab.requests) { NavigationStack { RequestsView() }.modifier(style) } label: { tabLabel("Requests", systemImage: "sparkle.magnifyingglass", tab: .requests) }
                 Tab(value: RootTab.devices) { NavigationStack { RemoteSessionsView() }.modifier(style) } label: { tabLabel("Devices", systemImage: "airplay.video", tab: .devices) }
                 Tab(value: RootTab.settings) { NavigationStack { SettingsView() }.modifier(style) } label: { tabLabel("Settings", systemImage: "slider.horizontal.3", tab: .settings) }
+                Tab(value: RootTab.pinned) {
+                    NavigationStack {
+                        PinnedShelfHostView(shelfID: activePinnedShelfID) {
+                            activePinnedShelfID = nil
+                            selectedTab = .library
+                        }
+                    }.modifier(style)
+                } label: { tabLabel("Pinned", systemImage: "pin", tab: .pinned) }
             } else {
                 Tab(value: RootTab.more) { NavigationStack { MoreView() }.modifier(style) } label: { tabLabel("More", systemImage: "ellipsis.circle", tab: .more) }
             }
@@ -181,7 +235,36 @@ private struct TabContentStyle: ViewModifier {
     }
 }
 
+private struct PinnedShelfHostView: View {
+    let shelfID: String?
+    let fallbackToLibrary: () -> Void
+    @Environment(Session.self) private var session
+    private let homePreferences = HomePreferencesStore.shared
+
+    var body: some View {
+        let shelves = homePreferences.config(for: session.account?.id).sidebarPinnedShelves
+        if let shelfID, let shelf = shelves.first(where: { $0.id == shelfID }) {
+            LibraryView(mode: .library, pinnedShelf: shelf)
+                .id(shelf.id)
+        } else {
+            ContentUnavailableView {
+                Label("Pinned view removed", systemImage: "pin.slash")
+            } description: {
+                Text("This pinned filter or collection is no longer in your sidebar.")
+            } actions: {
+                Button("Open Library", action: fallbackToLibrary)
+                    .buttonStyle(PrimaryButton())
+            }
+            .reelCanvas()
+        }
+    }
+}
+
 private struct MoreView: View {
+    @Environment(SeerrStore.self) private var seerr: SeerrStore?
+
+    private var pendingCount: Int { seerr?.pendingCount ?? 0 }
+
     var body: some View {
         List {
             Section("Explore") {
@@ -192,8 +275,9 @@ private struct MoreView: View {
                     destination("Live TV", subtitle: "Channels, guide and recordings", icon: "tv")
                 }.accessibilityLabel("Live TV").accessibilityIdentifier("Live TV")
                 NavigationLink { RequestsView() } label: {
-                    destination("Requests", subtitle: "Find something new to watch", icon: "sparkle.magnifyingglass")
+                    destination("Requests", subtitle: "Find something new to watch", icon: "sparkle.magnifyingglass", badgeCount: pendingCount)
                 }.accessibilityLabel("Requests").accessibilityIdentifier("Requests")
+                    .accessibilityValue(pendingCount > 0 ? "\(pendingCount) pending" : "")
             }.listRowBackground(Color.clear)
             Section("Your Reel") {
                 NavigationLink { RemoteSessionsView() } label: {
@@ -208,7 +292,7 @@ private struct MoreView: View {
         .reelCanvas().navigationTitle("More").navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .topBarTrailing) { ServerSwitcher() } }
     }
-    private func destination(_ title: String, subtitle: String, icon: String) -> some View {
+    private func destination(_ title: String, subtitle: String, icon: String, badgeCount: Int = 0) -> some View {
         HStack(spacing: 18) {
             Image(systemName: icon).font(.system(size: 22, weight: .regular)).foregroundStyle(Color.reelMuted)
                 .frame(width: 30)
@@ -216,6 +300,16 @@ private struct MoreView: View {
                 Text(title).font(.body.weight(.medium)).foregroundStyle(Color.reelText)
                 Text(subtitle).font(.subheadline).foregroundStyle(Color.reelMuted).fixedSize(horizontal: false, vertical: true)
             }.frame(maxWidth: .infinity, alignment: .leading)
+            if badgeCount > 0 {
+                Text(badgeCount > 99 ? "99+" : "\(badgeCount)")
+                    .font(.caption2.weight(.bold))
+                    .monospacedDigit()
+                    .foregroundStyle(Color.reelBackground)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.reelBlue, in: Capsule())
+                    .accessibilityIdentifier("seerrPendingBadge")
+            }
         }.padding(.vertical, 14).frame(maxWidth: .infinity, minHeight: 76, alignment: .leading).contentShape(Rectangle())
     }
 }

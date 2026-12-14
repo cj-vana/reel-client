@@ -1,8 +1,5 @@
 import SwiftUI
 
-/// Home rows in display order. Each row remembers the card that last had focus.
-enum TVHomeRow: Hashable { case resume, next, movies, series, episodes }
-
 struct TVHomeFocus: Hashable {
     let row: TVHomeRow
     let id: String
@@ -10,8 +7,11 @@ struct TVHomeFocus: Hashable {
 
 struct TVHomeView: View {
     @Environment(TVCoordinator.self) private var coordinator
+    @Environment(SeerrStore.self) private var seerr
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var store = TVHomeStore()
+    @State private var seerrTrending: [SeerrTitle] = []
+    @State private var selectedSeerrTitle: SeerrTitle?
     @State private var refresh = 0
     /// The focused card's item once focus has settled on it.
     @State private var spotlight: MediaItem?
@@ -22,6 +22,8 @@ struct TVHomeView: View {
     @State private var browsing = false
     /// The featured actions' height, which the rows rise over while a card has focus.
     @State private var actionsHeight: CGFloat = 0
+    @State private var editingLayout = false
+    @State private var scrollTask: Task<Void, Never>?
     @FocusState private var focus: TVHomeFocus?
     /// Home first draws while its rows load, so tvOS starts focus on the tab bar. When the featured title
     /// arrives, focus moves once to its primary action, so Select resumes or plays straight away.
@@ -52,28 +54,31 @@ struct TVHomeView: View {
                     VStack(alignment: .leading, spacing: 34) {
                         if store.featured != nil {
                             if store.partial { partialNotice }
-                            row(.resume, "Continue watching", store.resume, wide: true)
-                            row(.next, "Up next", store.next, wide: true)
-                            row(.movies, "Recently added movies", store.movies)
-                            row(.series, "Recently added series", store.series)
+                            ForEach(coordinator.homeLayout.visibleRows) { section in
+                                shelf(for: section)
+                            }
+                            customizeFooter
                         } else if store.loading {
                             loadingRows
+                            if !coordinator.homeLayout.isHidden(.episodes) { episodeRow }
                         } else if let error = store.error {
                             TVFailure(title: "Home couldn’t load.", message: error) { refresh += 1 }
                                 .padding(.horizontal, TVLayout.margin).padding(.top, 160)
+                            if !coordinator.homeLayout.isHidden(.episodes) { episodeRow }
                         } else {
                             emptyLibrary
+                            if !coordinator.homeLayout.isHidden(.episodes) { episodeRow }
                         }
-                        episodeRow
                     }
                     .padding(.top, 30).padding(.bottom, 80)
                 }
                 .onChange(of: focus?.row) { _, row in
                     // After the focus engine's own scroll, pin the focused row to the top of the row area
                     // so earlier rows leave the screen instead of showing captions under the spotlight.
+                    scrollTask?.cancel()
                     guard let row else { return }
-                    Task {
-                        try? await Task.sleep(for: .milliseconds(60))
+                    scrollTask = Task {
+                        do { try await Task.sleep(for: .milliseconds(60)) } catch { return }
                         if reduceMotion { rows.scrollTo(row, anchor: .top) } else { withAnimation(.tvState) { rows.scrollTo(row, anchor: .top) } }
                     }
                 }
@@ -89,13 +94,17 @@ struct TVHomeView: View {
             let card = value != nil
             if card != browsing { if reduceMotion { browsing = card } else { withAnimation(.tvState) { browsing = card } } }
         }
-        .onDisappear { browsing = false }
+        .onDisappear {
+            browsing = false
+            scrollTask?.cancel()
+            scrollTask = nil
+            store.cancel()
+        }
         .task(id: focus) {
             guard let focus else { show(nil); return }
             do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
             show(item(for: focus))
         }
-        .onDisappear { store.cancel() }
         .task(id: store.featured?.id) {
             guard let featured = store.featured, !offeredLaunchFocus else { return }
             offeredLaunchFocus = true
@@ -105,8 +114,28 @@ struct TVHomeView: View {
             guard coordinator.tab == .home, coordinator.path.isEmpty, focus == nil else { return }
             featuredAction = featured.isSeries ? .details : .play
         }
-        .task(id: "\(coordinator.session.revision)|\(coordinator.session.libraryRevision)|\(refresh)") {
-            if let api = coordinator.session.api { await store.load(api: api) }
+        .task(id: "\(coordinator.session.revision)|\(coordinator.session.libraryRevision)|\(coordinator.localServers.endpointRevision)|\(refresh)") {
+            if let api = coordinator.activeAPI {
+                await store.load(api: api)
+                reconcileFocusState()
+            }
+        }
+        .task(id: "\(seerr.revision)|\(coordinator.homeLayout.isHidden(.seerrTrending))|\(refresh)") {
+            guard !coordinator.homeLayout.isHidden(.seerrTrending), let api = seerr.api else {
+                seerrTrending = []
+                return
+            }
+            if let results = try? await api.browse(query: "", page: 1), !Task.isCancelled {
+                seerrTrending = TVSeerrHelpers.filterTitles(results.results, hideAvailable: false)
+            }
+        }
+        .fullScreenCover(isPresented: $editingLayout) {
+            TVHomeLayoutEditorView()
+        }
+        .fullScreenCover(item: $selectedSeerrTitle) { title in
+            if let connection = seerr.connection, let api = seerr.api {
+                TVSeerrDetailModal(initialTitle: title, api: api, user: connection.user)
+            }
         }
     }
 
@@ -155,6 +184,7 @@ struct TVHomeView: View {
         case .movies: items = store.movies
         case .series: items = store.series
         case .episodes: items = store.episodes
+        case .seerrTrending: return nil
         }
         return items.first { $0.id == focus.id }
     }
@@ -166,15 +196,77 @@ struct TVHomeView: View {
 
     // MARK: Rows
 
+    @ViewBuilder private func shelf(for section: TVHomeRow) -> some View {
+        switch section {
+        case .resume: row(.resume, "Continue watching", store.resume, wide: true)
+        case .next: row(.next, "Up next", store.next, wide: true)
+        case .movies: row(.movies, "Recently added movies", store.movies)
+        case .series: row(.series, "Recently added series", store.series)
+        case .episodes: episodeRow
+        case .seerrTrending: seerrTrendingRow
+        }
+    }
+
+    private func validRememberedID(for row: TVHomeRow, in items: [MediaItem]) -> String? {
+        if let saved = remembered[row], items.contains(where: { $0.id == saved }) { return saved }
+        return items.first?.id
+    }
+
+    private func reconcileFocusState() {
+        for row in TVHomeRow.allCases {
+            if row == .seerrTrending {
+                if let saved = remembered[row], !seerrTrending.contains(where: { $0.listingID == saved }) {
+                    remembered.removeValue(forKey: row)
+                }
+                continue
+            }
+            let currentItems = items(for: row)
+            if let saved = remembered[row], !currentItems.contains(where: { $0.id == saved }) {
+                remembered.removeValue(forKey: row)
+            }
+        }
+        if let currentFocus = focus {
+            show(item(for: currentFocus))
+        } else if let shown = spotlight {
+            let refreshed = TVHomeRow.allCases.lazy.flatMap { items(for: $0) }.first { $0.id == shown.id }
+            show(refreshed)
+        }
+    }
+
+    private func items(for row: TVHomeRow) -> [MediaItem] {
+        switch row {
+        case .resume: store.resume
+        case .next: store.next
+        case .movies: store.movies
+        case .series: store.series
+        case .episodes: store.episodes
+        case .seerrTrending: []
+        }
+    }
+
     @ViewBuilder private func row(_ row: TVHomeRow, _ title: String, _ items: [MediaItem], wide: Bool = false) -> some View {
         if !items.isEmpty {
             TVShelf(title: title) {
                 cards(row, items, wide: wide, stale: store.partial || store.loading)
             }
-            // Entering a row returns focus to the card it last had.
-            .defaultFocus($focus, TVHomeFocus(row: row, id: remembered[row] ?? items[0].id), priority: .userInitiated)
+            // Entering a row returns focus to the card it last had, if that card still exists.
+            .defaultFocus($focus, TVHomeFocus(row: row, id: validRememberedID(for: row, in: items) ?? items[0].id), priority: .userInitiated)
             .id(row)
         }
+    }
+
+    private var customizeFooter: some View {
+        HStack {
+            Button { editingLayout = true } label: {
+                Label("Customize Home", systemImage: "slider.horizontal.3")
+            }
+            .font(.system(size: 24, weight: .semibold))
+            .accessibilityIdentifier("customizeHome")
+            Spacer()
+        }
+        .padding(.horizontal, TVLayout.margin)
+        .padding(.top, 12)
+        .focusSection()
     }
 
     private func cards(_ row: TVHomeRow, _ items: [MediaItem], wide: Bool, stale: Bool = false) -> some View {
@@ -200,7 +292,7 @@ struct TVHomeView: View {
             Button("See all") { coordinator.openLibrary(category: "Episodes", sort: .recentlyAdded) }
                 .accessibilityIdentifier("seeAllEpisodes")
             Button(store.episodeError == nil ? "Refresh" : "Retry") {
-                Task { if let api = coordinator.session.api { await store.retryEpisodes(api: api) } }
+                Task { if let api = coordinator.activeAPI { await store.retryEpisodes(api: api) } }
             }.disabled(store.episodesLoading).accessibilityIdentifier("refreshEpisodes")
         } content: {
             if store.episodesLoading {
@@ -218,8 +310,33 @@ struct TVHomeView: View {
                 cards(.episodes, store.episodes, wide: true)
             }
         }
-        .defaultFocus($focus, TVHomeFocus(row: .episodes, id: remembered[.episodes] ?? store.episodes.first?.id ?? ""), priority: .userInitiated)
+        .defaultFocus($focus, TVHomeFocus(row: .episodes, id: validRememberedID(for: .episodes, in: store.episodes) ?? ""), priority: .userInitiated)
         .id(TVHomeRow.episodes)
+    }
+
+    @ViewBuilder private var seerrTrendingRow: some View {
+        if seerr.isConnected && !seerrTrending.isEmpty {
+            let visible = Array(seerrTrending.prefix(16))
+            let rememberedID = remembered[.seerrTrending].flatMap { saved in
+                visible.contains(where: { $0.listingID == saved }) ? saved : nil
+            } ?? visible[0].listingID
+            TVShelf(title: "Trending on Seerr", identifier: "seerrTrendingShelf") {
+                Button("See all") { coordinator.tab = .requests }
+                    .accessibilityIdentifier("seeAllSeerrTrending")
+            } content: {
+                ForEach(visible, id: \.listingID) { title in
+                    TVSeerrPosterCard(
+                        title: title,
+                        width: TVLayout.posterWidth,
+                        identifierPrefix: "homeSeerr-",
+                        action: { selectedSeerrTitle = title },
+                        focus: TVFocusTag(binding: $focus, value: TVHomeFocus(row: .seerrTrending, id: title.listingID))
+                    )
+                }
+            }
+            .defaultFocus($focus, TVHomeFocus(row: .seerrTrending, id: rememberedID), priority: .userInitiated)
+            .id(TVHomeRow.seerrTrending)
+        }
     }
 
     // MARK: States

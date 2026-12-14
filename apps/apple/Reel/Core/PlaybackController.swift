@@ -171,6 +171,13 @@ import Synchronization
         tail = Task { _ = try? await action.value }
         try await action.value
     }
+    static func updateMode(_ mode: AVAudioSession.Mode) {
+        let previous = tail
+        tail = Task {
+            await previous?.value
+            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: mode)
+        }
+    }
     static func deactivate() {
         let previous = tail
         tail = Task {
@@ -417,8 +424,45 @@ enum PlaybackStreamChange: Equatable {
     private(set) var endedSessionID: UUID?
     private(set) var restartingEnded = false
     private(set) var isPlaying = false
+    private(set) var isBuffering = false
     let player = AVPlayer()
-    var speed: Float = 1 { didSet { player.defaultRate = speed; if player.rate > 0 { player.rate = speed } } }
+    var speed: Float = 1 {
+        didSet {
+            let clamped = speed.isFinite ? min(4.0, max(0.25, speed)) : 1
+            if clamped != speed { speed = clamped; return }
+            player.defaultRate = clamped
+            if player.rate > 0 { player.rate = clamped }
+        }
+    }
+    var dialogueBoost = false {
+        didSet {
+            guard dialogueBoost != oldValue else { return }
+            applyDialogueBoost(to: player.currentItem)
+            if hasStarted || localURL != nil {
+                PlaybackAudio.updateMode(dialogueBoost ? .spokenAudio : .moviePlayback)
+            }
+        }
+    }
+    var backgroundAudioEnabled = false {
+        didSet {
+            #if os(iOS)
+            player.audiovisualBackgroundPlaybackPolicy = backgroundAudioEnabled ? .continuesIfPossible : .automatic
+            #endif
+        }
+    }
+    private(set) var nativeSubtitlesSuppressed = false
+    private(set) var abLoopStart: Double?
+    private(set) var abLoopEnd: Double?
+    @ObservationIgnored private var activeTextStyleRules: [AVTextStyleRule]?
+    @ObservationIgnored private var suppressedLegibleGroup: AVMediaSelectionGroup?
+    @ObservationIgnored private var suppressedLegibleOption: AVMediaSelectionOption?
+    @ObservationIgnored private var abLoopObserver: Any?
+    var resolvedDuration: Double {
+        if let ticks = activeItem?.RunTimeTicks, ticks > 0 { return Double(ticks) / ticksPerSecond }
+        if let ticks = source?.RunTimeTicks, ticks > 0 { return Double(ticks) / ticksPerSecond }
+        if let seconds = player.currentItem?.duration.seconds, seconds.isFinite, seconds > 0 { return seconds }
+        return 0
+    }
     private(set) var sleepDeadline: Date?
     private var sleepTask: Task<Void, Never>?
     private var localURL: URL?
@@ -454,6 +498,7 @@ enum PlaybackStreamChange: Equatable {
     private var preparationDeadline: Task<Void, Never>?
     private var statusObservation: NSKeyValueObservation?
     private var rateObservation: NSKeyValueObservation?
+    private var bufferingObservation: NSKeyValueObservation?
     private var heartbeat: Task<Void, Never>?
     private var periodicObserver: Any?
     private var endObserver: NSObjectProtocol?
@@ -497,6 +542,9 @@ enum PlaybackStreamChange: Equatable {
     private var returnAudioChoice: RetainedAudioChoice?
     private var activeAudioRestore: AudioRestoreIntent?
     private var cancelledAudioWork: Task<Void, Never>?
+    #if os(iOS)
+    private var lastTraktScrobble: (itemID: String, action: TraktScrobbleAction)?
+    #endif
 
     init(beforeInitialPlayback: (@MainActor () async -> Void)? = nil,
          beforeAudioCapture: (@MainActor () async -> Void)? = nil) {
@@ -782,8 +830,10 @@ enum PlaybackStreamChange: Equatable {
         activeAudioRestore = audioRestore; localAudioIdentity = audioRestore?.identity
         localSubtitleIdentity = audioRestore?.subtitleIdentity; localSubtitlesOff = audioRestore?.subtitlesOff ?? false
         activeItem = item; contentRequestID = UUID()
-        preparing = true; error = nil; syncError = nil; ended = false; didFallback = false
+        preparing = true; isBuffering = false; error = nil; syncError = nil; ended = false; didFallback = false
         endedSessionID = nil; restartingEnded = false; endedRestartPriority = -1
+        abLoopStart = nil; abLoopEnd = nil; updateABLoopObserver()
+        nativeSubtitlesSuppressed = false; suppressedLegibleGroup = nil; suppressedLegibleOption = nil
         recoveryTicks = nil
         explicitRestartTicks = startPositionTicks.map { max(0, $0) }
         startupPaused = false
@@ -957,7 +1007,8 @@ enum PlaybackStreamChange: Equatable {
         let current = generation
         self.api = api
         player.allowsExternalPlayback = !syncPlayManaged && !api.isSimulatorPreview && api.gatewayHeaders.isEmpty
-        preparing = true; error = nil; ended = false
+        preparing = true; isBuffering = false; error = nil; ended = false
+        nativeSubtitlesSuppressed = false; suppressedLegibleGroup = nil; suppressedLegibleOption = nil
         preparationDeadline = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(30)) } catch { return }
             guard let self, self.generation == current, self.preparing else { return }
@@ -992,7 +1043,7 @@ enum PlaybackStreamChange: Equatable {
                     }
                 }
                 let resumeItem = refreshed
-                try await PlaybackAudio.activate()
+                try await PlaybackAudio.activate(mode: dialogueBoost ? .spokenAudio : .moviePlayback)
                 try Task.checkCancellation()
                 var info = try await api.playback(resumeItem, quality: quality, audio: requestedAudio, subtitle: requestedSubtitle,
                                                   mediaSourceID: requestedSourceID ?? resumeItem.MediaSources?.first?.Id, forceHLS: forceHLS || didFallback, compatibilityMode: forceHLS || didFallback, bitrate: bitrate)
@@ -1077,6 +1128,8 @@ enum PlaybackStreamChange: Equatable {
                       requestedSubtitle == subtitleChoice, requestedAudio == audioChoice, startupPaused == pausedChoice else { throw CancellationError() }
                 let avItem = AVPlayerItem(asset: asset)
                 avItem.preferredForwardBufferDuration = 12
+                avItem.textStyleRules = activeTextStyleRules
+                applyDialogueBoost(to: avItem)
                 statusObservation = avItem.observe(\.status, options: [.initial, .new]) { [weak self] observed, _ in
                     let status = observed.status
                     Task { @MainActor [weak observed] in
@@ -1144,6 +1197,13 @@ enum PlaybackStreamChange: Equatable {
                         self.reportPauseState()
                     }
                 }
+                bufferingObservation = player.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] observed, _ in
+                    let waiting = observed.timeControlStatus == .waitingToPlayAtSpecifiedRate
+                    Task { @MainActor in
+                        guard let self, self.generation == current else { return }
+                        self.isBuffering = self.hasStarted && !self.ended && waiting
+                    }
+                }
                 heartbeat = Task { [weak self] in
                     while !Task.isCancelled {
                         do { try await Task.sleep(for: .seconds(10)) } catch { return }
@@ -1163,7 +1223,7 @@ enum PlaybackStreamChange: Equatable {
                 endObserver = NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: avItem, queue: .main) { [weak self] _ in
                     Task { @MainActor in
                         guard let self, self.generation == current, self.hasStarted, !self.ended else { return }
-                        self.endedSessionID = UUID(); self.ended = true; self.isPlaying = false
+                        self.endedSessionID = UUID(); self.ended = true; self.isPlaying = false; self.isBuffering = false
                         self.report("Sessions/Playing/Stopped", cleanup: self.method == "Transcode" || self.source?.RequiresClosing == true)
                         self.hasStarted = false
                     }
@@ -1281,18 +1341,106 @@ enum PlaybackStreamChange: Equatable {
     }
 
     private func seekLocally(to seconds: Double) {
+        guard seconds.isFinite else { return }
+        let clamped = max(0, seconds)
         if ended, let token = endedSessionID, let context = startContext {
-            restartEndedSession(token: token, at: seconds, initiallyPaused: true, context: context, priority: 2)
+            restartEndedSession(token: token, at: clamped, initiallyPaused: true, context: context, priority: 2)
             return
         }
         let current = generation
-        player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
+        player.seek(to: CMTime(seconds: clamped, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
             guard finished else { return }
             Task { @MainActor in
                 guard let self, self.generation == current else { return }
                 self.reportPauseState()
             }
         }
+    }
+
+    func stepFrame(forward: Bool) {
+        guard !syncPlayManaged, !preparing, error == nil, !ended,
+              let item = player.currentItem, item.status == .readyToPlay else { return }
+        if player.rate > 0 {
+            player.pause()
+            isPlaying = false
+        }
+        if forward && item.canStepForward {
+            item.step(byCount: 1)
+            reportPauseState()
+        } else if !forward && item.canStepBackward {
+            item.step(byCount: -1)
+            reportPauseState()
+        } else {
+            let now = player.currentTime().seconds
+            guard now.isFinite else { return }
+            let duration = item.duration.seconds
+            let frameStep = 1.0 / 24.0
+            let target = min(duration.isFinite ? duration : .infinity, max(0, now + (forward ? frameStep : -frameStep)))
+            seekLocally(to: target)
+        }
+    }
+
+    func applyTextStyleRules(_ rules: [AVTextStyleRule]?) {
+        activeTextStyleRules = rules
+        player.currentItem?.textStyleRules = rules
+    }
+
+    func setNativeSubtitlesSuppressed(_ suppressed: Bool) {
+        guard suppressed != nativeSubtitlesSuppressed else { return }
+        nativeSubtitlesSuppressed = suppressed
+        guard let item = player.currentItem else {
+            suppressedLegibleGroup = nil
+            suppressedLegibleOption = nil
+            return
+        }
+        if suppressed {
+            let current = generation
+            Task { @MainActor [weak self, weak item] in
+                guard let self, let item, self.generation == current,
+                      self.player.currentItem === item, self.nativeSubtitlesSuppressed else { return }
+                guard let group = try? await item.asset.loadMediaSelectionGroup(for: .legible),
+                      group.allowsEmptySelection else { return }
+                guard self.generation == current, self.player.currentItem === item, self.nativeSubtitlesSuppressed else { return }
+                if let selected = item.currentMediaSelection.selectedMediaOption(in: group) {
+                    self.suppressedLegibleGroup = group
+                    self.suppressedLegibleOption = selected
+                    item.select(nil, in: group)
+                }
+            }
+        } else {
+            if let group = suppressedLegibleGroup, let option = suppressedLegibleOption {
+                item.select(option, in: group)
+            }
+            suppressedLegibleGroup = nil
+            suppressedLegibleOption = nil
+        }
+    }
+
+    func setABLoop(start: Double?, end: Double?) {
+        abLoopStart = start
+        abLoopEnd = end
+        updateABLoopObserver()
+    }
+
+    private func updateABLoopObserver() {
+        if let abLoopObserver {
+            player.removeTimeObserver(abLoopObserver)
+            self.abLoopObserver = nil
+        }
+        guard let start = abLoopStart, let end = abLoopEnd, start.isFinite, end.isFinite, end > start + 0.25 else { return }
+        abLoopObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.2, preferredTimescale: 600), queue: .main) { [weak self] time in
+            let now = time.seconds
+            Task { @MainActor [weak self] in
+                guard let self, let a = self.abLoopStart, let b = self.abLoopEnd,
+                      !self.syncPlayManaged, !self.preparing, !self.ended,
+                      now.isFinite, now >= b - 0.08 else { return }
+                self.player.seek(to: CMTime(seconds: a, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+            }
+        }
+    }
+
+    private func applyDialogueBoost(to item: AVPlayerItem?) {
+        item?.audioTimePitchAlgorithm = dialogueBoost ? .spectral : .timeDomain
     }
 
     func setSleepTimer(minutes: Int?) { scheduleSleep(after: minutes.map { Double($0) * 60 }) }
@@ -1321,11 +1469,12 @@ enum PlaybackStreamChange: Equatable {
         let current = generation
         let audioIdentity = localAudioIdentity
         let subtitleIdentity = localSubtitleIdentity, subtitlesOff = localSubtitlesOff
-        preparing = true; error = nil; ended = false
+        preparing = true; isBuffering = false; error = nil; ended = false
+        nativeSubtitlesSuppressed = false; suppressedLegibleGroup = nil; suppressedLegibleOption = nil
         preparation = Task { [weak self] in
             guard let self else { return }
             do {
-                try await PlaybackAudio.activate()
+                try await PlaybackAudio.activate(mode: dialogueBoost ? .spokenAudio : .moviePlayback)
                 try Task.checkCancellation()
                 guard generation == current else { return }
                 let initialPosition = recoveryTicks.map { Double($0) / ticksPerSecond } ?? UserDefaults.standard.double(forKey: "offline-" + url.lastPathComponent)
@@ -1343,6 +1492,8 @@ enum PlaybackStreamChange: Equatable {
                 } onCancel: { asset.cancelLoading() }
                 guard generation == current, !Task.isCancelled, localURL == url else { throw CancellationError() }
                 let avItem = AVPlayerItem(asset: asset)
+                avItem.textStyleRules = activeTextStyleRules
+                applyDialogueBoost(to: avItem)
                 statusObservation = avItem.observe(\.status, options: [.initial, .new]) { [weak self] observed, _ in
                     let status = observed.status
                     Task { @MainActor [weak observed] in
@@ -1423,6 +1574,7 @@ enum PlaybackStreamChange: Equatable {
         generation = UUID()
         player.pause()
         isPlaying = false
+        isBuffering = false
         if hasStarted { report("Sessions/Playing/Stopped", cleanup: method == "Transcode" || source?.RequiresClosing == true) }
         else { cleanupPreparingStream() }
         hasStarted = false
@@ -1433,6 +1585,11 @@ enum PlaybackStreamChange: Equatable {
         contentRequestID = UUID(); startContext = nil; explicitRestartTicks = nil
         endedSessionID = nil; restartingEnded = false; endedRestartPriority = -1
         localSubtitleIdentity = nil; localSubtitlesOff = false; audioSelectionError = nil
+        abLoopStart = nil; abLoopEnd = nil; updateABLoopObserver()
+        nativeSubtitlesSuppressed = false; suppressedLegibleGroup = nil; suppressedLegibleOption = nil
+        #if os(iOS)
+        lastTraktScrobble = nil
+        #endif
         PlaybackAudio.deactivate()
     }
 
@@ -1440,17 +1597,58 @@ enum PlaybackStreamChange: Equatable {
         guard let api, let item = activeItem, let source else { return }
         let time = player.currentTime().seconds
         let position = max(0, (time.isFinite ? time : 0) + offset)
+        let isPaused = paused ?? (endpoint == "Sessions/Playing" ? false : player.timeControlStatus == .paused)
         var body: [String: any Sendable] = ["ItemId": item.id, "MediaSourceId": source.Id, "PlaySessionId": playSessionID,
-            "PositionTicks": Int64(position * ticksPerSecond), "IsPaused": paused ?? (endpoint == "Sessions/Playing" ? false : player.timeControlStatus == .paused), "CanSeek": true,
+            "PositionTicks": Int64(position * ticksPerSecond), "IsPaused": isPaused, "CanSeek": true,
             "PlayMethod": method, "Failed": error != nil]
         body["CleanupEncoder"] = method == "Transcode"
         if source.RequiresClosing == true { body["LiveStreamId"] = source.LiveStreamId }
         body["AudioStreamIndex"] = currentAudioIndex
         body["SubtitleStreamIndex"] = requestedSubtitle ?? source.DefaultSubtitleStreamIndex
         reporter.enqueue(api: api, endpoint: endpoint, body: body, cleanup: cleanup)
+        #if os(iOS)
+        scrobbleTraktIfEnabled(endpoint: endpoint, isPaused: isPaused, position: position, item: item, api: api)
+        #endif
         if endpoint == "Sessions/Playing/Stopped", cleanup { self.source = nil }
         lastReported = Date()
     }
+
+    #if os(iOS)
+    private func scrobbleTraktIfEnabled(endpoint: String, isPaused: Bool, position: Double, item: MediaItem, api: JellyfinAPI) {
+        let privateViewing = !api.historyEnabled
+        let previewProtected = api.isSimulatorPreview
+        guard !privateViewing, !previewProtected,
+              item.Type != "TvChannel",
+              UserDefaults.standard.bool(forKey: "traktScrobblingEnabled") else { return }
+        let action: TraktScrobbleAction
+        if endpoint == "Sessions/Playing" {
+            action = .start
+        } else if endpoint == "Sessions/Playing/Stopped" {
+            action = .stop
+        } else {
+            action = isPaused ? .pause : .start
+        }
+        if action != .stop,
+           let last = lastTraktScrobble,
+           last.itemID == item.id,
+           last.action == action {
+            return
+        }
+        lastTraktScrobble = action == .stop ? nil : (item.id, action)
+        let itemDuration = player.currentItem?.duration.seconds ?? 0
+        let runtime = (itemDuration.isFinite && itemDuration > 0) ? itemDuration : Double(item.RunTimeTicks ?? 0) / ticksPerSecond
+        let progress = runtime > 0 ? min(100, max(0, (position / runtime) * 100)) : 0
+        Task {
+            try? await TraktStore.shared.scrobble(
+                action: action,
+                item: item,
+                progress: progress,
+                privateViewing: privateViewing,
+                previewProtected: previewProtected
+            )
+        }
+    }
+    #endif
 
     private func cleanupPreparingStream() {
         guard method == "Transcode" || source?.RequiresClosing == true, source != nil, let api else { return }
@@ -1484,6 +1682,7 @@ enum PlaybackStreamChange: Equatable {
         preparationDeadline?.cancel(); preparationDeadline = nil
         statusObservation?.invalidate(); statusObservation = nil
         rateObservation?.invalidate(); rateObservation = nil
+        bufferingObservation?.invalidate(); bufferingObservation = nil
         heartbeat?.cancel(); heartbeat = nil
         if let periodicObserver { player.removeTimeObserver(periodicObserver); self.periodicObserver = nil }
         if let endObserver { NotificationCenter.default.removeObserver(endObserver); self.endObserver = nil }

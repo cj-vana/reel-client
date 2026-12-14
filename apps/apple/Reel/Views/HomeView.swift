@@ -12,6 +12,7 @@ struct HomeData: Sendable {
 struct HomeView: View {
     @Environment(Session.self) private var session
     @Environment(PlaybackController.self) private var playback
+    @Environment(SeerrStore.self) private var seerr: SeerrStore?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -28,6 +29,16 @@ struct HomeView: View {
     @State private var isVisible = false
     /// The featured band has scrolled up under the navigation bar.
     @State private var condensed = false
+    /// Pull-down stretch distance at the top of Home.
+    @State private var pull: CGFloat = 0
+    @State private var showingLayoutEditor = false
+    @State private var pinnedItems: [String: [MediaItem]] = [:]
+    @State private var pinnedRequestID = UUID()
+    @State private var seerrTrending: [SeerrTitle] = []
+    @State private var seerrRequests: [SeerrRequest] = []
+    @State private var seerrRequestTitles: [Int: SeerrTitle] = [:]
+    private let homePreferences = HomePreferencesStore.shared
+    private var homeConfig: HomeLayoutConfig { homePreferences.config(for: session.account?.id) }
     private var featured: [MediaItem] {
         let items = category == "Movies" ? data.movies : category == "Series" ? data.shows : Array(data.movies.prefix(4)) + Array(data.shows.prefix(2))
         return Array(items.prefix(8))
@@ -35,6 +46,7 @@ struct HomeView: View {
     private var featuredItem: MediaItem? {
         featured.first(where: { $0.id == featuredID }) ?? featured.first ?? data.resume.first ?? data.episodes.first
     }
+    private var activeFeaturedID: String? { featuredItem?.id }
 
     var body: some View {
         GeometryReader { geometry in
@@ -101,6 +113,7 @@ struct HomeView: View {
                         if condensed { Color.reelBackground.frame(height: geometry.safeAreaInsets.top).ignoresSafeArea(edges: [.top, .horizontal]).allowsHitTesting(false) }
                     }
                     .scrollEdgeEffectHidden(!condensed, for: .top)
+                    .onScrollGeometryChange(for: CGFloat.self) { max(0, -($0.contentOffset.y + $0.contentInsets.top)) } action: { _, value in pull = value }
                     .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > band - 96 } action: { _, value in condensed = value }
                     .refreshable { await reload() }
                     .accessibilityIdentifier("homeScroll")
@@ -109,6 +122,21 @@ struct HomeView: View {
         }
         .reelCanvas()
         .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button {
+                    ReelHaptics.light()
+                    showingLayoutEditor = true
+                } label: {
+                    Image(systemName: "slider.horizontal.below.rectangle")
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(session.account == nil)
+                .accessibilityIdentifier("homeCustomize")
+                .accessibilityLabel("Customize Home")
+                .accessibilityHint("Reorder or hide Home shelves and manage pinned filters.")
+            }
             // A foldable's outer screen can turn this bar vertical, too narrow for the name.
             ToolbarItem(placement: .principal) {
                 if horizontalSizeClass != .regular { ViewThatFits(in: .horizontal) { ReelMark(); ReelMark(markOnly: true) } }
@@ -135,11 +163,33 @@ struct HomeView: View {
         // A plain push: a zoom transition's swipe-down dismissal would take over
         // the pull-to-refresh and stretching artwork on Details.
         .navigationDestination(for: MediaItem.self) { DetailView(item: $0) }
+        .sheet(isPresented: $showingLayoutEditor) { HomeLayoutEditorView() }
         .onAppear { isVisible = true; refresh() }
         .onDisappear { isVisible = false; cancelRefresh() }
+        .task(id: "\(session.revision)|\(seerr?.revision ?? 0)|\(isVisible)") {
+            await refreshSeerrShelves()
+        }
         .onChange(of: session.libraryRevision) { _, _ in if isVisible { refresh() } }
+        .onChange(of: homePreferences.revision) { _, _ in
+            if isVisible {
+                Task {
+                    await refreshPinnedShelves()
+                    await refreshSeerrShelves()
+                }
+            }
+        }
         .onChange(of: session.revision) { _, _ in
-            cancelRefresh(); data = HomeData(); error = nil
+            cancelRefresh()
+            data = HomeData()
+            pinnedItems = [:]
+            seerrTrending = []
+            seerrRequests = []
+            seerrRequestTitles = [:]
+            error = nil
+            featuredID = nil
+            category = "For you"
+            pull = 0
+            condensed = false
             if isVisible { refresh() }
         }
         .onChange(of: playback.activeItem == nil) { _, stopped in if stopped && isVisible { refresh() } }
@@ -161,11 +211,35 @@ struct HomeView: View {
         let top = geometry.safeAreaInsets.top
         let page = spread?.leadingWidth ?? geometry.size.width
         let item = featuredItem
+        let stretch = reduceMotion ? 0 : min(240, max(0, pull))
         return VStack(alignment: .leading, spacing: 0) {
             if let item {
-                HeroDetails(item: item, wide: wide, roomy: spread == nil && geometry.size.width >= AdaptiveLayout.roomyWidth)
-                    .frame(maxWidth: wide ? min(560, page - margin * 2) : .infinity, alignment: .leading)
-                    .padding(.leading, margin + lead).padding(.trailing, margin + trail)
+                // Keep the hero swipe gesture scoped to the hero body so scrolling
+                // the horizontal category pills or feature selector never flips the hero.
+                VStack(alignment: .leading, spacing: 0) {
+                    HeroDetails(item: item, wide: wide, roomy: spread == nil && geometry.size.width >= AdaptiveLayout.roomyWidth)
+                        .frame(maxWidth: wide ? min(560, page - margin * 2) : .infinity, alignment: .leading)
+                        .padding(.leading, margin + lead).padding(.trailing, margin + trail)
+                }
+                .padding(.top, top + 8 + categoryHeight + (wide ? 40 : 24))
+                .frame(width: full, alignment: .leading)
+                .frame(minHeight: max(0, height - (featured.count > 1 ? (wide ? 58 : 52) : 0)), alignment: .bottom)
+                .contentShape(Rectangle())
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 28)
+                        .onEnded { value in
+                            guard featured.count > 1,
+                                  abs(value.translation.width) >= 36,
+                                  abs(value.translation.width) > abs(value.translation.height) * 1.5 else { return }
+                            let currentIndex = featured.firstIndex(where: { $0.id == activeFeaturedID }) ?? 0
+                            let delta = value.translation.width < 0 ? 1 : -1
+                            let nextIndex = (currentIndex + delta + featured.count) % featured.count
+                            ReelHaptics.selection()
+                            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.24)) {
+                                featuredID = featured[nextIndex].id
+                            }
+                        }
+                )
                 if featured.count > 1 {
                     // Each segment's 44 point target is wider than its mark; this lines the first
                     // mark up with the text above it.
@@ -173,7 +247,6 @@ struct HomeView: View {
                 }
             }
         }
-        .padding(.top, top + 8 + categoryHeight + (wide ? 40 : 24))
         // The selector's 44 point targets already leave room under its marks.
         .padding(.bottom, featured.count > 1 ? 0 : 12)
         .frame(width: full, alignment: .leading)
@@ -183,7 +256,15 @@ struct HomeView: View {
         }
         .background {
             if let item {
-                FeaturedArtwork(item: item, wide: wide, tallText: dynamicTypeSize.isAccessibilitySize).id(item.id).transition(.opacity)
+                GeometryReader { background in
+                    FeaturedArtwork(item: item, wide: wide, tallText: dynamicTypeSize.isAccessibilitySize)
+                        .frame(width: background.size.width, height: background.size.height + stretch)
+                        .clipped()
+                        .offset(y: -stretch)
+                        .id(item.id)
+                        .transition(.opacity)
+                }
+                .allowsHitTesting(false)
             }
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.24), value: item?.id)
@@ -194,7 +275,7 @@ struct HomeView: View {
             HStack(spacing: 8) {
                 ForEach(["For you", "Movies", "Series"], id: \.self) { name in
                     let selected = category == name
-                    Button { category = name; featuredID = nil } label: {
+                    Button { ReelHaptics.selection(); category = name; featuredID = nil } label: {
                         Text(name).font(.subheadline.weight(.semibold))
                             .lineLimit(1).fixedSize(horizontal: true, vertical: false)
                             .padding(.horizontal, 16)
@@ -208,7 +289,7 @@ struct HomeView: View {
                                     .overlay { Capsule().strokeBorder(selected ? Color.reelHairlineStrong : Color.reelHairline, lineWidth: 1) }
                             }
                             .contentShape(Capsule())
-                    }.buttonStyle(.plain).accessibilityIdentifier("home-\(name)")
+                    }.buttonStyle(ReelCardButtonStyle(scale: 0.96)).accessibilityIdentifier("home-\(name)")
                         .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
@@ -222,8 +303,8 @@ struct HomeView: View {
         ScrollView(.horizontal) {
             HStack(spacing: 0) {
                 ForEach(featured) { item in
-                    let selected = (featuredID ?? featured.first?.id) == item.id
-                    Button { withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { featuredID = item.id } } label: {
+                    let selected = activeFeaturedID == item.id
+                    Button { ReelHaptics.selection(); withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { featuredID = item.id } } label: {
                         Capsule().fill(selected ? Color.reelText : Color.reelText.opacity(0.32))
                             .frame(width: 32, height: 3)
                             .shadow(color: selected ? Color.reelText.opacity(0.35) : .clear, radius: 4)
@@ -242,27 +323,271 @@ struct HomeView: View {
 
     /// `lead` and `trail` are the side insets from the screen's edges; the rows themselves span them.
     @ViewBuilder private func rows(width: CGFloat, margin: CGFloat, wide: Bool, lead: CGFloat, trail: CGFloat) -> some View {
+        let config = homeConfig
+        let seerrConnected = seerr?.isConnected == true
+        let visibleShelves = config.visibleShelfIDs(seerrConnected: seerrConnected)
+        let visiblePinned = config.homePinnedShelves.filter { pinMatchesCategory($0) }
         VStack(alignment: .leading, spacing: wide ? 32 : 24) {
+            ForEach(visibleShelves) { shelfID in
+                builtInShelf(shelfID, width: width, margin: margin, wide: wide, lead: lead, trail: trail)
+            }
+            ForEach(visiblePinned) { pin in
+                pinnedShelfRow(pin, items: pinnedItems[pin.id] ?? [], width: width, margin: margin, wide: wide, lead: lead, trail: trail)
+            }
+            if visibleShelves.isEmpty && visiblePinned.isEmpty {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("All Home shelves are hidden.")
+                        .font(.headline)
+                        .foregroundStyle(Color.reelText)
+                    Button("Customize Home") {
+                        ReelHaptics.light()
+                        showingLayoutEditor = true
+                    }
+                    .buttonStyle(QuietButton())
+                    .accessibilityIdentifier("homeEmptyCustomize")
+                }
+                .padding(.leading, margin + lead)
+                .padding(.trailing, margin + trail)
+            }
+        }
+    }
+
+    private func pinMatchesCategory(_ pin: PinnedSmartShelf) -> Bool {
+        switch category {
+        case "Movies": pin.category == "Movies" || pin.category == "All" || pin.parentID != nil
+        case "Series": pin.category == "Series" || pin.category == "Episodes" || pin.category == "All" || pin.parentID != nil
+        default: true
+        }
+    }
+
+    @ViewBuilder private func builtInShelf(_ kind: HomeShelfID, width: CGFloat, margin: CGFloat, wide: Bool, lead: CGFloat, trail: CGFloat) -> some View {
+        switch kind {
+        case .continueWatching:
             if !data.resume.isEmpty {
-                shelf(title: "Continue watching", margin: margin, lead: lead, trail: trail) {
+                shelf(title: kind.title, margin: margin, lead: lead, trail: trail) {
                     ForEach(data.resume) { item in
-                        Button { playback.present(item) } label: { ResumeCard(item: item, width: landscapeWidth(width, margin: margin, wide: wide)) }
-                            .buttonStyle(.plain).accessibilityIdentifier("resume-\(item.id)")
+                        Button { ReelHaptics.light(); playback.present(item) } label: { ResumeCard(item: item, width: landscapeWidth(width, margin: margin, wide: wide)) }
+                            .buttonStyle(ReelCardButtonStyle())
+                            .mediaCardQuickActions(for: item)
+                            .accessibilityIdentifier("resume-\(item.id)")
                     }
                 }
             }
-            if category != "Movies" { row("Up next", items: data.next, key: "next", width: width, margin: margin, wide: wide, lead: lead, trail: trail) }
-            if category != "Series" { row("Recently added movies", items: data.movies, key: "movies", filter: "Movies", width: width, margin: margin, wide: wide, lead: lead, trail: trail) }
-            if category != "Movies" { row("Recently added series", items: data.shows, key: "shows", filter: "Series", width: width, margin: margin, wide: wide, lead: lead, trail: trail) }
+        case .upNext:
+            if category != "Movies" {
+                row(kind.title, items: data.next, key: "next", width: width, margin: margin, wide: wide, lead: lead, trail: trail)
+            }
+        case .recentMovies:
+            if category != "Series" {
+                row(kind.title, items: data.movies, key: "movies", filter: "Movies", width: width, margin: margin, wide: wide, lead: lead, trail: trail)
+            }
+        case .recentSeries:
+            if category != "Movies" {
+                row(kind.title, items: data.shows, key: "shows", filter: "Series", width: width, margin: margin, wide: wide, lead: lead, trail: trail)
+            }
+        case .newEpisodes:
             if category != "Movies", loading && data.episodes.isEmpty {
                 VStack(alignment: .leading, spacing: 14) {
-                    Text("New episodes").font(.title3.weight(.bold)).tracking(-0.3)
+                    Text(kind.title).font(.title3.weight(.bold)).tracking(-0.3)
                         .padding(.leading, margin + lead).padding(.trailing, margin + trail)
                     SkeletonRow(count: 3, width: landscapeWidth(width, margin: margin, wide: wide), aspect: 9 / 16)
                         .padding(.leading, margin + lead).padding(.trailing, margin + trail)
                 }.accessibilityElement().accessibilityLabel("Loading new episodes")
             }
-            if category != "Movies" { row("New episodes", items: data.episodes, key: "episodes", filter: "Episodes", width: width, margin: margin, wide: wide, lead: lead, trail: trail) }
+            if category != "Movies" {
+                row(kind.title, items: data.episodes, key: "episodes", filter: "Episodes", width: width, margin: margin, wide: wide, lead: lead, trail: trail)
+            }
+        case .seerrTrending:
+            seerrTrendingShelf(width: width, margin: margin, wide: wide, lead: lead, trail: trail)
+        case .seerrRequests:
+            seerrActiveRequestsShelf(width: width, margin: margin, wide: wide, lead: lead, trail: trail)
+        }
+    }
+
+    @ViewBuilder private func seerrTrendingShelf(width: CGFloat, margin: CGFloat, wide: Bool, lead: CGFloat, trail: CGFloat) -> some View {
+        if let api = seerr?.api, let user = seerr?.connection?.user {
+            let filtered = seerrTrending.filter { title in
+                switch category {
+                case "Movies": return title.kind == .movie
+                case "Series": return title.kind == .tv
+                default: return true
+                }
+            }
+            if !filtered.isEmpty {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "sparkle.magnifyingglass")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.reelBlue)
+                            .accessibilityHidden(true)
+                        Text(HomeShelfID.seerrTrending.title)
+                            .font(.title3.weight(.bold))
+                            .tracking(-0.3)
+                        Spacer()
+                    }
+                    .padding(.leading, margin + lead)
+                    .padding(.trailing, margin + trail)
+
+                    ScrollView(.horizontal) {
+                        LazyHStack(alignment: .top, spacing: 14) {
+                            ForEach(filtered, id: \.listingID) { title in
+                                NavigationLink {
+                                    SeerrDetailView(
+                                        initial: title,
+                                        api: api,
+                                        user: user,
+                                        accountID: session.account?.id ?? ""
+                                    )
+                                } label: {
+                                    SeerrPosterCard(
+                                        title: title,
+                                        accountID: session.account?.id ?? "",
+                                        width: posterWidth(width, margin: margin, wide: wide)
+                                    )
+                                }
+                                .buttonStyle(ReelCardButtonStyle())
+                                .accessibilityIdentifier("homeSeerrTrending-\(title.listingID)")
+                            }
+                        }
+                        .scrollTargetLayout()
+                    }
+                    .contentMargins(.leading, margin + lead, for: .scrollContent)
+                    .contentMargins(.trailing, margin + trail, for: .scrollContent)
+                    .scrollTargetBehavior(.viewAligned)
+                    .scrollIndicators(.hidden)
+                }
+                .accessibilityIdentifier("homeSeerrTrendingShelf")
+            }
+        }
+    }
+
+    @ViewBuilder private func seerrActiveRequestsShelf(width: CGFloat, margin: CGFloat, wide: Bool, lead: CGFloat, trail: CGFloat) -> some View {
+        if let api = seerr?.api, let user = seerr?.connection?.user, !seerrRequests.isEmpty {
+            let cardWidth = landscapeWidth(width, margin: margin, wide: wide)
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.down.circle")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.reelBlue)
+                        .accessibilityHidden(true)
+                    Text(HomeShelfID.seerrRequests.title)
+                        .font(.title3.weight(.bold))
+                        .tracking(-0.3)
+                    Spacer()
+                }
+                .padding(.leading, margin + lead)
+                .padding(.trailing, margin + trail)
+
+                ScrollView(.horizontal) {
+                    LazyHStack(alignment: .top, spacing: 14) {
+                        ForEach(seerrRequests) { request in
+                            if let tmdbID = request.media?.tmdbId, let kind = request.kind {
+                                let resolvedTitle = seerrRequestTitles[request.id] ?? SeerrTitle(id: tmdbID, mediaType: kind.rawValue)
+                                NavigationLink {
+                                    SeerrDetailView(
+                                        initial: resolvedTitle,
+                                        api: api,
+                                        user: user,
+                                        accountID: session.account?.id ?? ""
+                                    )
+                                } label: {
+                                    seerrRequestHomeCard(request: request, title: seerrRequestTitles[request.id], width: cardWidth)
+                                }
+                                .buttonStyle(ReelCardButtonStyle())
+                                .accessibilityIdentifier("homeSeerrRequest-\(request.id)")
+                            }
+                        }
+                    }
+                    .scrollTargetLayout()
+                }
+                .contentMargins(.leading, margin + lead, for: .scrollContent)
+                .contentMargins(.trailing, margin + trail, for: .scrollContent)
+                .scrollTargetBehavior(.viewAligned)
+                .scrollIndicators(.hidden)
+            }
+            .accessibilityIdentifier("homeSeerrRequestsShelf")
+        }
+    }
+
+    private func seerrRequestHomeCard(request: SeerrRequest, title: SeerrTitle?, width: CGFloat) -> some View {
+        let badge = SeerrStatusPalette.requestBadge(for: request)
+        let downloads = request.media?.activeDownloads ?? []
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                SeerrArtwork(path: title?.posterPath, accountID: session.account?.id ?? "")
+                    .frame(width: 52, height: 78)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(title?.displayTitle ?? "\(request.kind?.label ?? "Media") request #\(request.id)")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.reelText)
+                        .lineLimit(2)
+                    HStack(spacing: 5) {
+                        SeerrGlassPill(text: request.statusLabel, symbol: badge.symbol, tint: badge.color)
+                        if request.is4k == true {
+                            SeerrGlassPill(text: "4K", tint: Color.reelBlue)
+                        }
+                    }
+                    if let seasons = request.seasons, !seasons.isEmpty {
+                        Text("Seasons " + seasons.map { String($0.seasonNumber) }.joined(separator: ", "))
+                            .font(.caption2)
+                            .foregroundStyle(Color.reelMuted)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            if !downloads.isEmpty {
+                SeerrDownloadProgressCard(downloads: downloads, compact: true)
+            }
+        }
+        .padding(12)
+        .frame(width: width, alignment: .leading)
+        .background(Color.reelSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.reelHairline, lineWidth: 1))
+    }
+
+    @ViewBuilder private func pinnedShelfRow(_ pin: PinnedSmartShelf, items: [MediaItem], width: CGFloat, margin: CGFloat, wide: Bool, lead: CGFloat, trail: CGFloat) -> some View {
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 8) {
+                    HStack(spacing: 6) {
+                        Image(systemName: pin.symbol)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.reelBlue)
+                            .accessibilityHidden(true)
+                        Text(pin.title).font(.title3.weight(.bold)).tracking(-0.3).lineLimit(1)
+                    }
+                    Spacer()
+                    NavigationLink { LibraryView(mode: .library, pinnedShelf: pin) } label: {
+                        HStack(spacing: 4) { Text("See all"); Image(systemName: "chevron.right").font(.caption.weight(.bold)) }
+                            .font(.subheadline.weight(.semibold)).foregroundStyle(Color.reelMuted).frame(minHeight: 44)
+                    }
+                    .accessibilityIdentifier("pinned-\(pin.id)-seeAll")
+                    .accessibilityLabel("See all \(pin.title)")
+                }
+                .padding(.leading, margin + lead)
+                .padding(.trailing, margin + trail)
+                ScrollView(.horizontal) {
+                    LazyHStack(alignment: .top, spacing: 14) {
+                        ForEach(items, id: \.listingID) { item in
+                            NavigationLink {
+                                if item.isContainer { LibraryView(mode: .library, parent: item) }
+                                else { DetailView(item: item) }
+                            } label: {
+                                if item.Type == "Episode" { EpisodeCard(item: item, width: landscapeWidth(width, margin: margin, wide: wide)) }
+                                else { PosterCard(item: item, width: posterWidth(width, margin: margin, wide: wide)) }
+                            }
+                            .buttonStyle(ReelCardButtonStyle())
+                            .mediaCardQuickActions(for: item)
+                            .accessibilityIdentifier("pinnedItem-\(pin.id)-\(item.id)")
+                        }
+                    }.scrollTargetLayout()
+                }
+                .contentMargins(.leading, margin + lead, for: .scrollContent)
+                .contentMargins(.trailing, margin + trail, for: .scrollContent)
+                .scrollTargetBehavior(.viewAligned).scrollIndicators(.hidden)
+            }
         }
     }
 
@@ -343,6 +668,95 @@ struct HomeView: View {
         case .success(let items): data.episodes = items
         case .failure(let failure): error = [mainError, "New episodes couldn’t load. " + failure.localizedDescription].compactMap { $0 }.joined(separator: "\n")
         }
+        await refreshPinnedShelves()
+        await refreshSeerrShelves()
+    }
+
+    private func refreshSeerrShelves() async {
+        guard isVisible, let seerr, seerr.isConnected, let api = seerr.api, let user = seerr.connection?.user else {
+            seerrTrending = []
+            seerrRequests = []
+            seerrRequestTitles = [:]
+            return
+        }
+        let accountRevision = session.revision
+        let seerrRevision = seerr.revision
+        let config = homeConfig
+        let wantsTrending = !config.isHidden(.seerrTrending)
+        let wantsRequests = !config.isHidden(.seerrRequests)
+
+        async let trendingTask: [SeerrTitle] = {
+            guard wantsTrending else { return [] }
+            let result = try? await api.browse(query: "", page: 1)
+            return Array((result?.results ?? []).filter { $0.kind != nil }.prefix(14))
+        }()
+
+        async let requestsTask: [SeerrRequest] = {
+            guard wantsRequests else { return [] }
+            let result = try? await api.myRequests(userID: user.id, skip: 0)
+            let active = (result?.results ?? []).filter { request in
+                let hasDownloads = !(request.media?.activeDownloads.isEmpty ?? true)
+                let mediaStatus = request.media?.status(is4k: request.is4k == true) ?? 1
+                let isPendingOrProcessing = request.status == 1 || request.status == 4 || (request.status == 2 && mediaStatus != 5)
+                return hasDownloads || isPendingOrProcessing
+            }
+            return Array(active.prefix(8))
+        }()
+
+        let (fetchedTrending, fetchedRequests) = await (trendingTask, requestsTask)
+        guard !Task.isCancelled, isVisible, session.revision == accountRevision, seerr.revision == seerrRevision else { return }
+        seerrTrending = fetchedTrending
+        seerrRequests = fetchedRequests
+
+        guard !fetchedRequests.isEmpty else {
+            seerrRequestTitles = [:]
+            return
+        }
+
+        var loadedTitles: [Int: SeerrTitle] = [:]
+        await withTaskGroup(of: (Int, SeerrTitle?).self) { group in
+            for request in fetchedRequests {
+                guard let tmdbID = request.media?.tmdbId, let kind = request.kind else { continue }
+                group.addTask {
+                    let title = try? await api.detail(id: tmdbID, kind: kind)
+                    return (request.id, title)
+                }
+            }
+            for await (reqID, title) in group {
+                if let title { loadedTitles[reqID] = title }
+            }
+        }
+        guard !Task.isCancelled, isVisible, session.revision == accountRevision, seerr.revision == seerrRevision else { return }
+        seerrRequestTitles = loadedTitles
+    }
+
+    private func refreshPinnedShelves() async {
+        guard isVisible, let api = session.api else { return }
+        let pins = homeConfig.homePinnedShelves
+        let accountRevision = session.revision
+        let generation = UUID()
+        pinnedRequestID = generation
+        guard !pins.isEmpty else {
+            pinnedItems = [:]
+            return
+        }
+        var loaded: [String: [MediaItem]] = [:]
+        await withTaskGroup(of: (String, [MediaItem]?).self) { group in
+            for pin in pins {
+                let query = pin.query
+                let path = query.path
+                let params = query.parameters(start: 0, limit: 18)
+                group.addTask {
+                    let items = try? await api.page(path, query: params).Items
+                    return (pin.id, items)
+                }
+            }
+            for await (id, items) in group {
+                if let items { loaded[id] = items }
+            }
+        }
+        guard !Task.isCancelled, isVisible, pinnedRequestID == generation, session.revision == accountRevision else { return }
+        pinnedItems = loaded
     }
 
     private func recentEpisodes(_ api: JellyfinAPI) async -> Result<[MediaItem], Error> {
@@ -381,7 +795,9 @@ struct HomeView: View {
                                 if item.Type == "Episode" { EpisodeCard(item: item, width: landscapeWidth(width, margin: margin, wide: wide)) }
                                 else { PosterCard(item: item, width: posterWidth(width, margin: margin, wide: wide)) }
                             }
-                            .buttonStyle(.plain).accessibilityIdentifier("item-\(item.id)")
+                            .buttonStyle(ReelCardButtonStyle())
+                            .mediaCardQuickActions(for: item)
+                            .accessibilityIdentifier("item-\(item.id)")
                         }
                     }.scrollTargetLayout()
                 }
@@ -426,7 +842,7 @@ private struct HeroDetails: View {
             }
             (dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))) {
                 if !item.isSeries {
-                    Button { playback.present(item) } label: {
+                    Button { ReelHaptics.light(); playback.present(item) } label: {
                         Label(item.resumeTicks > 0 ? "Resume" : "Play", systemImage: "play.fill").frame(maxWidth: wide ? nil : .infinity)
                     }.buttonStyle(PrimaryButton()).accessibilityIdentifier("heroPlay")
                 }

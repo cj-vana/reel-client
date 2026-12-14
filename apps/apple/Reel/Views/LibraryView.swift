@@ -3,22 +3,36 @@ import SwiftUI
 struct LibraryView: View {
     enum Mode { case library, search }
     let mode: Mode
-    init(mode: Mode, initialFilter: String = "All", initialSort: LibrarySort = .title, parent: MediaItem? = nil, initialQueryIntent: Bool = false) {
-        self.mode = mode; self.parent = parent; self.initialQueryIntent = initialQueryIntent
-        self.openingSort = initialSort
-        _usesInitialQueryIntent = State(initialValue: initialQueryIntent)
-        _direction = State(initialValue: initialSort.defaultDirection)
-        _filter = State(initialValue: initialFilter)
-        _sort = State(initialValue: initialSort == .latestEpisodeAdded && initialFilter != "Series" ? .recentlyAdded : initialSort)
+    init(mode: Mode, initialFilter: String = "All", initialSort: LibrarySort = .title, parent: MediaItem? = nil, initialQueryIntent: Bool = false, pinnedShelf: PinnedSmartShelf? = nil) {
+        self.mode = mode
+        self.pinnedShelf = pinnedShelf
+        self.parent = parent ?? pinnedShelf?.parentStub
+        let hasIntent = initialQueryIntent || pinnedShelf != nil
+        self.initialQueryIntent = hasIntent
+        let resolvedFilter = pinnedShelf?.category ?? initialFilter
+        let resolvedSort = pinnedShelf?.sort ?? initialSort
+        self.openingSort = resolvedSort
+        _usesInitialQueryIntent = State(initialValue: hasIntent)
+        _direction = State(initialValue: pinnedShelf?.direction ?? resolvedSort.defaultDirection)
+        _filter = State(initialValue: resolvedFilter)
+        _sort = State(initialValue: resolvedSort == .latestEpisodeAdded && resolvedFilter != "Series" ? .recentlyAdded : resolvedSort)
+        _selectedLibrary = State(initialValue: pinnedShelf?.libraryID ?? "")
+        _genre = State(initialValue: pinnedShelf?.genreID ?? "")
+        _watchFilter = State(initialValue: pinnedShelf?.watchStatus ?? "Any")
+        _favoritesOnly = State(initialValue: pinnedShelf?.favoritesOnly ?? false)
     }
     let parent: MediaItem?
     let initialQueryIntent: Bool
+    let pinnedShelf: PinnedSmartShelf?
     private let openingSort: LibrarySort
     @Environment(Session.self) private var session
+    @Environment(PlaybackController.self) private var playback
+    @Environment(SeerrStore.self) private var seerr: SeerrStore?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.foldCrease) private var foldCrease
+    @SceneStorage("librarySplitPreview") private var splitPreviewEnabled = false
     @State private var page = LibraryPagination()
     @State private var libraries: [MediaItem] = []
     @State private var selectedLibrary = ""
@@ -54,6 +68,17 @@ struct LibraryView: View {
     @State private var optionsError: String?
     @State private var optionsRequestID = UUID()
     @State private var optionsLoading = false
+    @State private var scrolledDown = false
+    @State private var activeIndexLetter: String?
+    @State private var indexHideTask: Task<Void, Never>?
+    @State private var surpriseItem: MediaItem?
+    @State private var pickingSurprise = false
+    @State private var lastSurpriseID: String?
+    @State private var inspectedItem: MediaItem?
+    @State private var splitAvailable = false
+    @State private var seerrResults: [SeerrTitle] = []
+    @State private var seerrSearching = false
+    private let homePreferences = HomePreferencesStore.shared
     private var items: [MediaItem] { page.items }
     private var request: LibraryQuery {
         LibraryQuery(search: query, category: filter, sort: sort, direction: direction, libraryID: selectedLibrary, genreID: genre,
@@ -76,57 +101,128 @@ struct LibraryView: View {
     private var availableSorts: [LibrarySort] { LibrarySort.allCases.filter { $0 != .latestEpisodeAdded || filter == "Series" } }
     private func sortLabel(_ value: LibrarySort) -> String { filter == "Series" && value == .recentlyAdded ? "Series added" : value.label }
 
+    private var canPinCurrentView: Bool {
+        mode == .library && session.account != nil && (parent != nil || activeFilters > 0 || filter != "All")
+    }
+
+    private var currentPinCandidate: PinnedSmartShelf {
+        let libraryName = libraries.first { $0.id == selectedLibrary }?.Name ?? pinnedShelf?.libraryName
+        let genreName = genres.first { $0.id == genre }?.Name ?? pinnedShelf?.genreName
+        let title = PinnedSmartShelf.suggestedTitle(
+            category: filter,
+            libraryName: libraryName,
+            genreName: genreName,
+            watchStatus: watchFilter,
+            favoritesOnly: favoritesOnly,
+            parentName: (parentDetail ?? parent)?.Name
+        )
+        return PinnedSmartShelf(
+            title: title,
+            category: filter,
+            libraryID: selectedLibrary,
+            libraryName: libraryName,
+            genreID: genre,
+            genreName: genreName,
+            watchStatus: watchFilter,
+            favoritesOnly: favoritesOnly,
+            sort: sort,
+            direction: direction,
+            parentID: parent?.id,
+            parentType: parent?.Type
+        )
+    }
+
+    private var isCurrentViewPinned: Bool {
+        homePreferences.isPinned(signature: currentPinCandidate.signature, for: session.account?.id)
+    }
+
+    private func canUseSplitPreview(width: CGFloat, spread: FoldSpread?) -> Bool {
+        mode == .library && !dynamicTypeSize.isAccessibilitySize && parent?.Type != "Playlist"
+            && (spread != nil || (horizontalSizeClass == .regular && width >= 760))
+    }
+
+    private var alphabetAnchors: [String: String] {
+        guard request.effectiveSort == .title, !dynamicTypeSize.isAccessibilitySize, items.count >= 8 else { return [:] }
+        return AlphabetIndex.anchors(for: items)
+    }
+
+    private var showsAlphabetIndex: Bool {
+        request.effectiveSort == .title && !dynamicTypeSize.isAccessibilitySize && alphabetAnchors.count >= 3
+    }
+
     var body: some View {
         GeometryReader { geometry in
-            // One margin for the rail, the controls and the grid, so every row starts on the same edge.
-            let margin = AdaptiveLayout.margin(regular: horizontalSizeClass == .regular, width: geometry.size.width)
             // The two pages of an open foldable; the grid fills each and leaves the crease as its gutter.
             let spread = FoldSpread(crease: foldCrease, in: geometry.frame(in: .global))
-            ScrollViewReader { scroll in
-                if dynamicTypeSize.isAccessibilitySize || geometry.size.height < 400 {
-                    VStack(alignment: .leading, spacing: 16) {
-                        categoryRail(margin: margin)
-                        ScrollView {
-                            VStack(alignment: .leading, spacing: 16) {
-                                libraryControls(margin: margin).id(ScrollAnchor.top)
-                                refreshFailureView(margin: margin)
-                                if items.isEmpty {
-                                    emptyState(width: geometry.size.width, margin: margin, spread: spread).fixedSize(horizontal: false, vertical: true)
-                                        .frame(minHeight: max(240, geometry.size.height * 0.4))
-                                } else {
-                                    listingContent(availableWidth: geometry.size.width, margin: margin, spread: spread, scroll: scroll)
-                                }
-                            }.padding(.bottom, 24)
-                        }.accessibilityIdentifier("libraryScroll")
-                    }
+            let canSplit = canUseSplitPreview(width: geometry.size.width, spread: spread)
+            let splitActive = canSplit && splitPreviewEnabled
+            Group {
+                if splitActive {
+                    splitContent(geometry: geometry, spread: spread)
                 } else {
-                    VStack(alignment: .leading, spacing: 16) {
-                        categoryRail(margin: margin)
-                        libraryControls(margin: margin)
-                        ScrollView {
-                            Color.clear.frame(height: 1).id(ScrollAnchor.top)
-                            refreshFailureView(margin: margin)
-                            if items.isEmpty {
-                                emptyState(width: geometry.size.width, margin: margin, page: spread?.leadingWidth, spread: spread)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .frame(minHeight: max(240, geometry.size.height * 0.4))
-                            } else {
-                                listingContent(availableWidth: geometry.size.width, margin: margin, spread: spread, scroll: scroll)
-                            }
-                        }.accessibilityIdentifier("libraryScroll")
-                    }
+                    let margin = AdaptiveLayout.margin(regular: horizontalSizeClass == .regular, width: geometry.size.width)
+                    browsePane(width: geometry.size.width, height: geometry.size.height, margin: margin, spread: spread, splitActive: false)
                 }
             }
+            .onChange(of: canSplit, initial: true) { _, value in splitAvailable = value }
         }
         .reelCanvas()
-        .navigationTitle(parent?.Name ?? (mode == .library ? "Library" : "Search"))
+        .navigationTitle(pinnedShelf?.title ?? parent?.Name ?? (mode == .library ? "Library" : "Search"))
         .navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(item: $surpriseItem) { DetailView(item: $0) }
         // At accessibility sizes the collapsible field draws neither its icon nor its prompt, so it stays open.
         .modifier(LibrarySearch(query: $query, enabled: parent?.Type != "Playlist", alwaysVisible: mode == .search || dynamicTypeSize.isAccessibilitySize))
         .toolbar {
             // A blank search has nothing to refresh, so the button waits for a term.
             if !dynamicTypeSize.isAccessibilitySize && request.canLoad {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if mode == .library {
+                        if canPinCurrentView {
+                            Button { togglePinCurrentView() } label: {
+                                Image(systemName: isCurrentViewPinned ? "pin.fill" : "pin")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(isCurrentViewPinned ? Color.reelBlue : Color.reelText)
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("libraryPinFilter")
+                            .accessibilityLabel(isCurrentViewPinned ? "Unpin from Home and Sidebar" : "Pin to Home and Sidebar")
+                        }
+                        if splitAvailable {
+                            Button {
+                                ReelHaptics.selection()
+                                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
+                                    splitPreviewEnabled.toggle()
+                                }
+                                if splitPreviewEnabled, inspectedItem == nil {
+                                    inspectedItem = items.first { !$0.isContainer }
+                                }
+                            } label: {
+                                Image(systemName: splitPreviewEnabled ? "rectangle.split.2x1.fill" : "rectangle.split.2x1")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(splitPreviewEnabled ? Color.reelBlue : Color.reelText)
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("librarySplitToggle")
+                            .accessibilityLabel(splitPreviewEnabled ? "Hide detail preview" : "Show detail preview")
+                        }
+                        Button { Task { await pickSurprise() } } label: {
+                            Group {
+                                if pickingSurprise { ProgressView().controlSize(.small) }
+                                else { Image(systemName: "die.face.5").font(.system(size: 17, weight: .semibold)) }
+                            }
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(loading || pickingSurprise || items.isEmpty || preparedContext != scopeIdentity)
+                        .accessibilityIdentifier("librarySurpriseMe")
+                        .accessibilityLabel("Surprise me")
+                        .accessibilityHint("Open a random title from the current view.")
+                    }
                     Button { Task { await refresh() } } label: {
                         ZStack {
                             if loading { ProgressView().controlSize(.small).accessibilityHidden(true) }
@@ -151,7 +247,8 @@ struct LibraryView: View {
             await load(reset: true)
         }
         .task(id: session.libraryRevision) { await loadParent() }
-        .onDisappear { cancelRefresh(); optionsRequestID = UUID() }
+        .task(id: seerrSearchIdentity) { await loadSeerrSearch() }
+        .onDisappear { cancelRefresh(); indexHideTask?.cancel(); optionsRequestID = UUID() }
         .confirmationDialog("Reset saved browse choices?", isPresented: Binding(get: { resetIntent != nil }, set: { if !$0 { resetIntent = nil } }), titleVisibility: .visible) {
             if let intent = resetIntent {
                 Button("Reset this account’s browse choices", role: .destructive) { resetIntent = nil; resetPreferences(intent) }
@@ -161,19 +258,201 @@ struct LibraryView: View {
         } message: { Text("This resets only browse choices for this Jellyfin account on this device. Your saved sign-in and server library stay in place.") }
     }
 
+    private func splitContent(geometry: GeometryProxy, spread: FoldSpread?) -> some View {
+        let leftWidth = spread?.leadingWidth ?? max(360, (geometry.size.width * 0.54).rounded())
+        let leftMargin = AdaptiveLayout.margin(regular: horizontalSizeClass == .regular, width: leftWidth)
+        return HStack(spacing: 0) {
+            browsePane(width: leftWidth, height: geometry.size.height, margin: leftMargin, spread: nil, splitActive: true)
+                .frame(width: leftWidth)
+            if let spread {
+                Color.clear.frame(width: spread.crease.width)
+            } else {
+                Rectangle().fill(Color.reelHairline).frame(width: 1)
+            }
+            Group {
+                if let inspected = inspectedItem {
+                    DetailView(item: inspected, embeddedInSplitView: true)
+                        .id(inspected.id)
+                } else {
+                    ContentUnavailableView(
+                        "Inspect a title",
+                        systemImage: "rectangle.split.2x1",
+                        description: Text("Select a movie or series on the left to preview its details here without losing your place.")
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .reelCanvas()
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .accessibilityIdentifier("librarySplitInspector")
+        }
+    }
+
+    private func browsePane(width: CGFloat, height: CGFloat, margin: CGFloat, spread: FoldSpread?, splitActive: Bool) -> some View {
+        ScrollViewReader { scroll in
+            if dynamicTypeSize.isAccessibilitySize || height < 400 {
+                VStack(alignment: .leading, spacing: 16) {
+                    categoryRail(margin: margin)
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 16) {
+                            libraryControls(margin: margin).id(ScrollAnchor.top)
+                            refreshFailureView(margin: margin)
+                            if items.isEmpty {
+                                VStack(alignment: .leading, spacing: 20) {
+                                    emptyState(width: width, margin: margin, spread: spread).fixedSize(horizontal: false, vertical: true)
+                                        .frame(minHeight: max(240, height * 0.4))
+                                    seerrSearchCarousel(margin: margin)
+                                }
+                            } else {
+                                listingContent(availableWidth: width, margin: margin, spread: spread, scroll: scroll, splitActive: splitActive)
+                            }
+                        }.padding(.bottom, 24)
+                    }
+                    .scrollDismissesKeyboard(.interactively)
+                    .refreshable { await refresh() }
+                    .accessibilityIdentifier("libraryScroll")
+                }
+            } else {
+                let anchors = alphabetAnchors
+                let showIndex = showsAlphabetIndex
+                VStack(alignment: .leading, spacing: 12) {
+                    categoryRail(margin: margin)
+                    librarySwitcherRail(margin: margin)
+                    libraryControls(margin: margin)
+                    ZStack(alignment: .bottomTrailing) {
+                        ScrollView {
+                            Color.clear.frame(height: 1).id(ScrollAnchor.top)
+                            refreshFailureView(margin: margin)
+                            if items.isEmpty {
+                                VStack(alignment: .leading, spacing: 20) {
+                                    emptyState(width: width, margin: margin, page: spread?.leadingWidth, spread: spread)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .frame(minHeight: max(240, height * 0.4))
+                                    seerrSearchCarousel(margin: margin)
+                                }
+                            } else {
+                                listingContent(availableWidth: width, margin: margin, spread: spread, scroll: scroll, splitActive: splitActive)
+                            }
+                        }
+                        .scrollDismissesKeyboard(.interactively)
+                        .refreshable { await refresh() }
+                        .onScrollGeometryChange(for: Bool.self) {
+                            $0.contentOffset.y > 700 && $0.contentSize.height > $0.containerSize.height + 200
+                        } action: { _, value in
+                            if value != scrolledDown {
+                                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { scrolledDown = value }
+                            }
+                        }
+                        .accessibilityIdentifier("libraryScroll")
+
+                        if showIndex {
+                            AlphabetIndexRail(
+                                direction: direction,
+                                anchors: anchors,
+                                activeLetter: $activeIndexLetter,
+                                onSelect: { letter, listingID in
+                                    indexHideTask?.cancel()
+                                    if reduceMotion { scroll.scrollTo(listingID, anchor: .top) }
+                                    else { withAnimation(.easeOut(duration: 0.14)) { scroll.scrollTo(listingID, anchor: .top) } }
+                                },
+                                onRelease: {
+                                    indexHideTask?.cancel()
+                                    indexHideTask = Task { @MainActor in
+                                        do { try await Task.sleep(for: .milliseconds(240)) } catch { return }
+                                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                                            activeIndexLetter = nil
+                                        }
+                                    }
+                                }
+                            )
+                            .frame(maxHeight: .infinity, alignment: .center)
+                            .padding(.trailing, 4)
+                        }
+
+                        if scrolledDown && !items.isEmpty {
+                            Button {
+                                ReelHaptics.light()
+                                if reduceMotion { scroll.scrollTo(ScrollAnchor.top, anchor: .top) }
+                                else { withAnimation(.snappy) { scroll.scrollTo(ScrollAnchor.top, anchor: .top) } }
+                            } label: {
+                                Image(systemName: "arrow.up")
+                                    .font(.system(size: 16, weight: .bold))
+                                    .foregroundStyle(Color.reelText)
+                                    .frame(width: 44, height: 44)
+                                    .background(.ultraThinMaterial, in: Circle())
+                                    .overlay(Circle().strokeBorder(Color.reelHairlineStrong, lineWidth: 1))
+                                    .shadow(color: .black.opacity(0.45), radius: 12, y: 6)
+                            }
+                            .buttonStyle(ReelCardButtonStyle(scale: 0.92))
+                            .padding(.trailing, showIndex ? max(margin, 32) : margin)
+                            .padding(.bottom, 16)
+                            .accessibilityLabel("Scroll to top")
+                            .transition(.scale(scale: 0.85).combined(with: .opacity))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func librarySwitcherRail(margin: CGFloat) -> some View {
+        if mode == .library && parent == nil && pinnedShelf == nil && librariesReady && libraries.count > 1 {
+            ScrollView(.horizontal) {
+                HStack(spacing: 8) {
+                    libraryPill(title: "All libraries", id: "", accessibilityID: "filter-library-all")
+                    ForEach(libraries) { library in
+                        libraryPill(title: library.Name, id: library.id, accessibilityID: "filter-library-\(library.id)")
+                    }
+                }
+            }
+            .contentMargins(.horizontal, margin, for: .scrollContent)
+            .scrollIndicators(.hidden)
+            .clipped()
+            .accessibilityIdentifier("librarySwitcherRail")
+        }
+    }
+
+    private func libraryPill(title: String, id: String, accessibilityID: String) -> some View {
+        let selected = selectedLibrary == id
+        return Button {
+            ReelHaptics.selection()
+            chooseLibrary(id)
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: id.isEmpty ? "square.stack" : "folder")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(selected ? Color.reelBlue : Color.reelMuted)
+                    .accessibilityHidden(true)
+                Text(title)
+                    .font(.footnote.weight(.semibold))
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .padding(.horizontal, 13)
+            .frame(minHeight: 36)
+            .foregroundStyle(selected ? Color.reelText : Color.reelMuted)
+            .background(selected ? Color.reelBlue.opacity(0.18) : Color.reelSurface, in: Capsule())
+            .overlay(Capsule().strokeBorder(selected ? Color.reelBlue.opacity(0.48) : Color.reelHairline, lineWidth: 1))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(ReelCardButtonStyle(scale: 0.96))
+        .accessibilityIdentifier(accessibilityID)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
     @ViewBuilder private func categoryRail(margin: CGFloat) -> some View {
-        if mode == .library && parent == nil {
+        if mode == .library && parent == nil && pinnedShelf == nil {
             ScrollView(.horizontal) {
                 HStack(spacing: 8) {
                     ForEach(filters, id: \.self) { name in
                         let selected = filter == name
-                        Button { chooseCategory(name) } label: {
+                        Button { ReelHaptics.selection(); chooseCategory(name) } label: {
                             Text(name).font(.subheadline.weight(.semibold))
                                 .fixedSize(horizontal: true, vertical: false).padding(.horizontal, 16).frame(minWidth: 44, minHeight: 44)
                                 .foregroundStyle(selected ? Color.reelText : Color.reelMuted)
-                                .background(selected ? Color.reelText.opacity(0.2) : Color.reelFill, in: Capsule())
+                                .background(selected ? Color.reelText.opacity(0.22) : Color.reelFill, in: Capsule())
+                                .overlay(Capsule().strokeBorder(selected ? Color.reelHairlineStrong : Color.reelHairline, lineWidth: 1))
                                 .contentShape(Capsule())
-                        }.buttonStyle(.plain).accessibilityIdentifier("filter-\(name)")
+                        }.buttonStyle(ReelCardButtonStyle(scale: 0.96)).accessibilityIdentifier("filter-\(name)")
                             .accessibilityAddTraits(selected ? .isSelected : [])
                     }
                 }
@@ -251,9 +530,31 @@ struct LibraryView: View {
                 }
             }.padding(.horizontal, margin)
             if !filterDescription.isEmpty {
-                Text(filterDescription).font(.footnote).foregroundStyle(Color.reelMuted)
-                    .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, margin).accessibilityIdentifier("libraryFilterSummary")
+                (dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 10))) {
+                    Text(filterDescription).font(.footnote).foregroundStyle(Color.reelMuted)
+                        .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("libraryFilterSummary")
+                    if activeFilters > 0 && !dynamicTypeSize.isAccessibilitySize {
+                        Button {
+                            ReelHaptics.light()
+                            clearFilters()
+                        } label: {
+                            Label("Clear", systemImage: "xmark")
+                                .labelStyle(.titleAndIcon)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color.reelText)
+                                .padding(.horizontal, 10).padding(.vertical, 5)
+                                .background(Color.reelFill, in: Capsule())
+                                .overlay(Capsule().strokeBorder(Color.reelHairline, lineWidth: 1))
+                        }
+                        .buttonStyle(ReelCardButtonStyle(scale: 0.95))
+                        .accessibilityLabel("Clear active filters")
+                    }
+                    if !dynamicTypeSize.isAccessibilitySize {
+                        Spacer(minLength: 0)
+                    }
+                }
+                .padding(.horizontal, margin)
             }
             if optionsLoading {
                 ProgressView(preparedContext == scopeIdentity ? "Loading filter choices…" : "Checking saved filters…")
@@ -284,18 +585,22 @@ struct LibraryView: View {
                 Text(sortLabel(sort)).lineLimit(oneLine ? 1 : nil).fixedSize(horizontal: oneLine, vertical: true).multilineTextAlignment(.leading)
                 Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.bold)).foregroundStyle(Color.reelTertiary)
             }.font(.subheadline.weight(.semibold)).foregroundStyle(Color.reelText).padding(.horizontal, 14)
-                .frame(minHeight: 44, alignment: .leading).background(Color.reelFill, in: Capsule()).contentShape(Capsule())
+                .frame(minHeight: 44, alignment: .leading).background(Color.reelFill, in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.reelHairline, lineWidth: 1))
+                .contentShape(Capsule())
         }.accessibilityIdentifier("librarySort").accessibilityValue(sortLabel(sort))
     }
 
     private var directionControl: some View {
-        Button { chooseDirection() } label: {
+        Button { ReelHaptics.selection(); chooseDirection() } label: {
             Label(direction == .ascending ? "Ascending" : "Descending", systemImage: direction == .ascending ? "arrow.up" : "arrow.down")
                 // The circle grows with the arrow at accessibility sizes instead of clipping it.
                 .labelStyle(.iconOnly).font(.subheadline.weight(.semibold))
                 .padding(dynamicTypeSize.isAccessibilitySize ? 10 : 0).frame(minWidth: 44, minHeight: 44)
-                .background(Color.reelFill, in: Circle()).contentShape(Circle())
-        }.buttonStyle(.plain).accessibilityIdentifier("libraryDirection").accessibilityValue(direction.rawValue)
+                .background(Color.reelFill, in: Circle())
+                .overlay(Circle().strokeBorder(Color.reelHairline, lineWidth: 1))
+                .contentShape(Circle())
+        }.buttonStyle(ReelCardButtonStyle(scale: 0.94)).accessibilityIdentifier("libraryDirection").accessibilityValue(direction.rawValue)
     }
 
     private var filterControl: some View {
@@ -315,15 +620,33 @@ struct LibraryView: View {
             Picker("Watch status", selection: Binding(get: { watchFilter }, set: chooseWatch)) { Text("Any").tag("Any"); Text("Unwatched").tag("Unwatched"); Text("Watched").tag("Watched") }
             Toggle("Favorites only", isOn: Binding(get: { favoritesOnly || filter == "Favorites" }, set: chooseFavorites))
                 .disabled(filter == "Favorites").accessibilityIdentifier("libraryFavorites")
+            if canPinCurrentView {
+                Button(isCurrentViewPinned ? "Unpin from Home and Sidebar" : "Pin to Home and Sidebar",
+                       systemImage: isCurrentViewPinned ? "pin.slash" : "pin") {
+                    togglePinCurrentView()
+                }
+                .accessibilityIdentifier("libraryPinMenuAction")
+            }
+            if mode == .library && dynamicTypeSize.isAccessibilitySize && !items.isEmpty {
+                Button("Surprise me", systemImage: "die.face.5") {
+                    Task { await pickSurprise() }
+                }
+                .disabled(loading || pickingSurprise)
+            }
             if activeFilters > 0 { Button("Clear filters", systemImage: "xmark.circle") { clearFilters() } }
             if optionsError != nil { Button("Retry library filters", systemImage: "arrow.clockwise") { optionsAttempt += 1 }.disabled(optionsLoading) }
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: "line.3.horizontal.decrease")
-                if dynamicTypeSize.isAccessibilitySize { Text("Filters") }
-                if activeFilters > 0 { Text("\(activeFilters)").font(.caption.weight(.bold)).foregroundStyle(Color.reelBlue) }
+                if dynamicTypeSize.isAccessibilitySize {
+                    Text(activeFilters > 0 ? "Filters · \(activeFilters)" : "Filters")
+                } else if activeFilters > 0 {
+                    Text("\(activeFilters)").font(.caption.weight(.bold)).foregroundStyle(Color.reelBlue)
+                }
             }.font(.subheadline.weight(.semibold)).padding(.horizontal, activeFilters > 0 || dynamicTypeSize.isAccessibilitySize ? 14 : 0)
-                .frame(minWidth: 44, minHeight: 44).background(Color.reelFill, in: Capsule()).contentShape(Capsule())
+                .frame(minWidth: 44, minHeight: 44).background(Color.reelFill, in: Capsule())
+                .overlay(Capsule().strokeBorder(activeFilters > 0 ? Color.reelBlue.opacity(0.4) : Color.reelHairline, lineWidth: 1))
+                .contentShape(Capsule())
                 .foregroundStyle(Color.reelText)
         }.accessibilityLabel(activeFilters == 0 ? "Filters" : "Filters, \(activeFilters) active").accessibilityIdentifier("libraryFilters")
     }
@@ -402,21 +725,36 @@ struct LibraryView: View {
             }
         }
         .padding(.horizontal, margin).frame(maxWidth: .infinity, alignment: .topLeading)
+        .modifier(ReelShimmer())
         .accessibilityElement().accessibilityLabel(label)
     }
 
-    private func listingContent(availableWidth: CGFloat, margin: CGFloat, spread: FoldSpread?, scroll: ScrollViewProxy) -> some View {
+    private func listingContent(availableWidth: CGFloat, margin: CGFloat, spread: FoldSpread?, scroll: ScrollViewProxy, splitActive: Bool = false) -> some View {
         let grid = gridMetrics(availableWidth: availableWidth, margin: margin, spread: spread)
         return VStack(spacing: 0) {
             LazyVGrid(columns: grid.columns(spacing: Self.gridSpacing), alignment: .leading, spacing: showsRows ? 16 : 24) {
                 ForEach(items, id: \.listingID) { item in
-                    NavigationLink {
-                        if item.isContainer { LibraryView(mode: .library, parent: item) }
-                        // A plain push: a zoom transition's swipe-down dismissal would
-                        // take over pull-to-refresh on Details.
-                        else { DetailView(item: item) }
-                    } label: { libraryCard(item, width: grid.width) }
-                        .buttonStyle(.plain).accessibilityIdentifier("item-\(item.id)")
+                    Group {
+                        if splitActive && !item.isContainer {
+                            Button {
+                                ReelHaptics.selection()
+                                inspectedItem = item
+                            } label: {
+                                libraryCard(item, width: grid.width, selected: inspectedItem?.id == item.id)
+                            }
+                        } else {
+                            NavigationLink {
+                                if item.isContainer { LibraryView(mode: .library, parent: item) }
+                                // A plain push: a zoom transition's swipe-down dismissal would
+                                // take over pull-to-refresh on Details.
+                                else { DetailView(item: item) }
+                            } label: { libraryCard(item, width: grid.width) }
+                        }
+                    }
+                    .id(item.listingID)
+                    .buttonStyle(ReelCardButtonStyle())
+                    .mediaCardQuickActions(for: item)
+                    .accessibilityIdentifier("item-\(item.id)")
                 }
             }.padding(.horizontal, margin)
             if let error, !refreshFailed {
@@ -425,9 +763,13 @@ struct LibraryView: View {
                     .disabled(loading).accessibilityIdentifier("libraryRetry")
             }
             if page.hasMore && error == nil {
-                Button { Task { await load(reset: false) } } label: {
-                    if loading { ProgressView() } else { Text("Load more titles") }
-                }.buttonStyle(QuietButton()).disabled(loading || preparedContext != scopeIdentity).padding(24).accessibilityIdentifier("loadMore")
+                Button { ReelHaptics.light(); Task { await load(reset: false) } } label: {
+                    if loading { ProgressView() }
+                    else if let total = page.total, total > items.count {
+                        Text("Load more · \(total - items.count) left")
+                    } else { Text("Load more titles") }
+                }.buttonStyle(QuietButton()).disabled(loading || preparedContext != scopeIdentity).padding(24)
+                    .accessibilityLabel("Load more titles").accessibilityIdentifier("loadMore")
             }
             if page.nextIndex > 60 {
                 Button {
@@ -436,34 +778,140 @@ struct LibraryView: View {
                 } label: { Label("Back to top", systemImage: "arrow.up.to.line") }
                     .buttonStyle(QuietButton()).padding(.bottom, 12).accessibilityIdentifier("libraryBackToTop")
             }
+            seerrSearchCarousel(margin: margin).padding(.top, 16)
             Color.clear.frame(height: 24)
         }
     }
 
-    @ViewBuilder private func libraryCard(_ item: MediaItem, width: CGFloat) -> some View {
+    private var seerrSearchIdentity: String {
+        "\(mode == .search ? "s" : "l")|\(query.trimmingCharacters(in: .whitespacesAndNewlines))|\(seerr?.revision ?? 0)|\(session.revision)"
+    }
+
+    private func loadSeerrSearch() async {
+        guard mode == .search,
+              let seerr,
+              seerr.isConnected,
+              let api = seerr.api else {
+            seerrResults = []
+            seerrSearching = false
+            return
+        }
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            seerrResults = []
+            seerrSearching = false
+            return
+        }
+        do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+        seerrSearching = true
+        defer { seerrSearching = false }
+        if let result = try? await api.browse(query: trimmed, page: 1) {
+            guard !Task.isCancelled else { return }
+            seerrResults = Array(result.results.filter { $0.kind != nil }.prefix(14))
+        } else if !Task.isCancelled {
+            seerrResults = []
+        }
+    }
+
+    @ViewBuilder private func seerrSearchCarousel(margin: CGFloat) -> some View {
+        if mode == .search,
+           let seerr,
+           let api = seerr.api,
+           let user = seerr.connection?.user,
+           !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           (!seerrResults.isEmpty || seerrSearching) {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 8) {
+                    Image(systemName: "sparkle.magnifyingglass")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.reelBlue)
+                    Text("Discover & Request on Seerr")
+                        .font(.title3.weight(.bold))
+                        .tracking(-0.3)
+                        .foregroundStyle(Color.reelText)
+                    Spacer()
+                    if seerrSearching {
+                        ProgressView().controlSize(.small)
+                    }
+                }
+                .padding(.horizontal, margin)
+
+                if !seerrResults.isEmpty {
+                    ScrollView(.horizontal) {
+                        LazyHStack(alignment: .top, spacing: 14) {
+                            ForEach(seerrResults, id: \.listingID) { title in
+                                NavigationLink {
+                                    SeerrDetailView(
+                                        initial: title,
+                                        api: api,
+                                        user: user,
+                                        accountID: session.account?.id ?? ""
+                                    )
+                                } label: {
+                                    SeerrPosterCard(
+                                        title: title,
+                                        accountID: session.account?.id ?? "",
+                                        width: 132
+                                    )
+                                }
+                                .buttonStyle(ReelCardButtonStyle())
+                                .accessibilityIdentifier("searchSeerr-\(title.listingID)")
+                            }
+                        }
+                        .scrollTargetLayout()
+                    }
+                    .contentMargins(.horizontal, margin, for: .scrollContent)
+                    .scrollTargetBehavior(.viewAligned)
+                    .scrollIndicators(.hidden)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("librarySeerrCarousel")
+        }
+    }
+
+    @ViewBuilder private func libraryCard(_ item: MediaItem, width: CGFloat, selected: Bool = false) -> some View {
         if dynamicTypeSize.isAccessibilitySize || viewStyle == .list {
             // At accessibility sizes the poster sits above the text, so a title has the full width
             // and does not break mid-word.
             (dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12)) : AnyLayout(HStackLayout(alignment: .top, spacing: 16))) {
                 Artwork(item: item, width: 300).frame(width: 88, height: 132)
+                    .overlay(alignment: .topLeading) {
+                        if item.UserData?.Played == true {
+                            Image(systemName: "checkmark.circle.fill").font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(Color.reelBlue, Color.reelBackground.opacity(0.82)).padding(5)
+                        }
+                    }
                     .overlay(alignment: .topTrailing) {
                         if item.isFavorite {
                             Image(systemName: "heart.fill").font(.system(size: 11)).padding(6)
                                 .background(.black.opacity(0.65), in: Circle()).padding(5).foregroundStyle(Color.reelBlue)
                         }
-                    }.clipShape(RoundedRectangle(cornerRadius: ReelRadius.artwork))
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(item.title).font(.body.weight(.medium)).foregroundStyle(Color.reelText)
+                    }
+                    .overlay(alignment: .bottom) {
+                        if item.progress > 0, item.UserData?.Played != true { WatchProgressBar(value: item.progress).padding(6) }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: ReelRadius.artwork))
+                    .overlay(RoundedRectangle(cornerRadius: ReelRadius.artwork).strokeBorder(selected ? Color.reelBlue : Color.reelHairline, lineWidth: selected ? 2 : 1))
+                    .shadow(color: .black.opacity(0.28), radius: 8, y: 4)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(item.title).font(.body.weight(.semibold)).foregroundStyle(Color.reelText)
                         .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("libraryRowTitle-\(item.id)")
                     Text(item.subtitle).font(.subheadline).foregroundStyle(Color.reelMuted)
                         .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("libraryRowSubtitle-\(item.id)")
+                    if let score = item.CommunityRating, score > 0 {
+                        HStack(spacing: 4) {
+                            Image(systemName: "star.fill").font(.caption2).foregroundStyle(Color.reelStar).accessibilityHidden(true)
+                            Text(String(format: "%.1f", score)).font(.caption.weight(.medium)).foregroundStyle(Color.reelText)
+                        }
+                    }
                     UnwatchedCountBadge(item: item)
                     if let date = catalogueLabel(item) { Text(date).font(.caption).foregroundStyle(Color.reelMuted).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("libraryAddedDate-\(item.id)") }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }.frame(width: width, alignment: .leading).contentShape(Rectangle()).accessibilityElement(children: .combine)
         } else {
             VStack(alignment: .leading, spacing: 7) {
-                PosterCard(item: item, width: width)
+                PosterCard(item: item, width: width, selected: selected)
                 UnwatchedCountBadge(item: item)
                 if let date = catalogueLabel(item) { Text(date).font(.caption2).foregroundStyle(Color.reelMuted).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("libraryAddedDate-\(item.id)") }
             }.frame(width: width, alignment: .leading)
@@ -569,6 +1017,12 @@ struct LibraryView: View {
         if !retainingPage { completedLoad = nil; page = LibraryPagination(); error = nil }
         lastOptionsAttempt = optionsAttempt
         if rootRestoredRevision != revision || restoreRootAfterRetry {
+            if rootRestoredRevision != revision {
+                // Prevent previous account library pills and split inspection from leaking across accounts.
+                libraries = []
+                inspectedItem = nil
+                scrolledDown = false
+            }
             rootRestoredRevision = revision; restoreRootAfterRetry = false
             if mode == .library, parent == nil, !initialQueryIntent {
                 let changed = selectedLibrary != document.root.libraryID || filter != document.root.category
@@ -579,7 +1033,18 @@ struct LibraryView: View {
         let target = scopeIdentity, scope = preferenceScope
         var saved = document.choices(for: scope)
         if usesInitialQueryIntent {
-            saved = BrowseChoices(sort: openingSort, direction: openingSort.defaultDirection, viewStyle: saved.viewStyle)
+            if let pinnedShelf {
+                saved = BrowseChoices(
+                    sort: pinnedShelf.sort,
+                    direction: pinnedShelf.direction,
+                    genreID: pinnedShelf.genreID,
+                    watchStatus: pinnedShelf.watchStatus,
+                    favoritesOnly: pinnedShelf.favoritesOnly,
+                    viewStyle: saved.viewStyle
+                )
+            } else {
+                saved = BrowseChoices(sort: openingSort, direction: openingSort.defaultDirection, viewStyle: saved.viewStyle)
+            }
         } else {
             // Category/sort validation needs no network; a nonempty genre is kept
             // until its COMPLETE option set has positively established membership.
@@ -668,8 +1133,8 @@ struct LibraryView: View {
         let requested = request, identity = loadIdentity
         let account = session.revision
         let generation = UUID(); requestID = generation
-        if reset && !preservingPage { page = LibraryPagination() }
-        guard requested.canLoad else { loading = false; error = nil; return }
+        if reset && !preservingPage { page = LibraryPagination(); scrolledDown = false }
+        guard requested.canLoad else { loading = false; error = nil; refreshFailed = false; completedLoad = nil; return }
         loading = true; error = nil; refreshFailed = false
         defer { if requestID == generation { loading = false } }
         do {
@@ -680,6 +1145,13 @@ struct LibraryView: View {
                 var replacement = LibraryPagination()
                 replacement.append(result, playlist: requested.isPlaylist)
                 page = replacement
+                if splitPreviewEnabled && splitAvailable {
+                    if let current = inspectedItem, !replacement.items.contains(where: { $0.id == current.id }) {
+                        inspectedItem = replacement.items.first { !$0.isContainer }
+                    } else if inspectedItem == nil {
+                        inspectedItem = replacement.items.first { !$0.isContainer }
+                    }
+                }
             } else {
                 page.append(result, playlist: requested.isPlaylist)
             }
@@ -690,6 +1162,130 @@ struct LibraryView: View {
                 self.error = error.localizedDescription
                 refreshFailed = preservingPage && !items.isEmpty
             }
+        }
+    }
+
+    private func togglePinCurrentView() {
+        guard let accountID = session.account?.id else { return }
+        let candidate = currentPinCandidate
+        if homePreferences.isPinned(signature: candidate.signature, for: accountID) {
+            ReelHaptics.light()
+            homePreferences.unpin(signature: candidate.signature, for: accountID)
+        } else {
+            ReelHaptics.success()
+            homePreferences.pin(candidate, for: accountID)
+        }
+    }
+
+    private func pickSurprise() async {
+        guard !pickingSurprise else { return }
+        let playableLocal = items.filter { !$0.isContainer }
+        func open(_ chosen: MediaItem) {
+            lastSurpriseID = chosen.id
+            ReelHaptics.success()
+            if splitAvailable && splitPreviewEnabled {
+                inspectedItem = chosen
+            } else {
+                surpriseItem = chosen
+            }
+        }
+        if !page.hasMore || request.isPlaylist {
+            let candidates = playableLocal.count > 1 ? playableLocal.filter { $0.id != lastSurpriseID } : playableLocal
+            if let chosen = candidates.randomElement() ?? playableLocal.randomElement() {
+                open(chosen)
+            }
+            return
+        }
+        guard let api = session.api else { return }
+        pickingSurprise = true
+        defer { pickingSurprise = false }
+        var params = request.parameters(start: 0, limit: 5)
+        params["sortBy"] = "Random"
+        params.removeValue(forKey: "sortOrder")
+        do {
+            let result = try await api.page(request.path, query: params)
+            let remotePlayable = result.Items.filter { !$0.isContainer }
+            let pool = remotePlayable.isEmpty ? playableLocal : remotePlayable
+            let fresh = pool.count > 1 ? pool.filter { $0.id != lastSurpriseID } : pool
+            if let chosen = fresh.randomElement() ?? pool.randomElement() {
+                open(chosen)
+            }
+        } catch {
+            let fresh = playableLocal.count > 1 ? playableLocal.filter { $0.id != lastSurpriseID } : playableLocal
+            if let chosen = fresh.randomElement() ?? playableLocal.randomElement() {
+                open(chosen)
+            }
+        }
+    }
+}
+
+/// Tactile A to Z quick-jump index rail along the trailing edge of Library when sorted by Title.
+private struct AlphabetIndexRail: View {
+    let direction: LibrarySortDirection
+    let anchors: [String: String]
+    @Binding var activeLetter: String?
+    let onSelect: (String, String) -> Void
+    let onRelease: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var letters: [String] { AlphabetIndex.orderedLetters(direction: direction) }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if let activeLetter {
+                Text(activeLetter)
+                    .font(.system(size: 26, weight: .bold, design: .rounded))
+                    .foregroundStyle(Color.reelBlue)
+                    .frame(width: 54, height: 54)
+                    .background(.ultraThinMaterial, in: Circle())
+                    .overlay(Circle().strokeBorder(Color.reelBlue.opacity(0.45), lineWidth: 1))
+                    .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
+                    .transition(.scale(scale: 0.8).combined(with: .opacity))
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            GeometryReader { geometry in
+                VStack(spacing: 0) {
+                    ForEach(letters, id: \.self) { letter in
+                        let available = anchors[letter] != nil
+                        let active = activeLetter == letter
+                        Text(letter)
+                            .font(.system(size: 10, weight: active ? .heavy : (available ? .semibold : .regular), design: .rounded))
+                            .foregroundStyle(active ? Color.reelBlue : (available ? Color.reelText.opacity(0.84) : Color.reelTertiary.opacity(0.42)))
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                }
+                .padding(.vertical, 6)
+                .padding(.horizontal, 3)
+                .background(.ultraThinMaterial.opacity(0.88), in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.reelHairline, lineWidth: 1))
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            let count = letters.count
+                            guard count > 0, geometry.size.height > 0 else { return }
+                            let fraction = min(1, max(0, value.location.y / geometry.size.height))
+                            let index = min(count - 1, Int(fraction * CGFloat(count)))
+                            let letter = letters[index]
+                            guard let match = AlphabetIndex.nearestAnchor(for: letter, in: anchors, direction: direction) else { return }
+                            if activeLetter != match.letter {
+                                ReelHaptics.selection()
+                                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) {
+                                    activeLetter = match.letter
+                                }
+                                onSelect(match.letter, match.listingID)
+                            }
+                        }
+                        .onEnded { _ in
+                            onRelease()
+                        }
+                )
+            }
+            .frame(width: 22, height: min(360, CGFloat(letters.count) * 13 + 12))
+            .accessibilityIdentifier("libraryAlphabetIndex")
+            .accessibilityLabel("Alphabetical index")
+            .accessibilityHint("Drag up or down to jump to titles by letter.")
         }
     }
 }

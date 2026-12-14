@@ -18,13 +18,16 @@ private struct OriginalDownloadIntent: Codable {
 }
 
 @MainActor @Observable final class Downloads {
+    static let autoDeleteWatchedKey = "autoDeleteWatchedDownloads"
     private(set) var items: [DownloadedItem] = []
     private(set) var active: Set<String> = []
     private(set) var requested: [String: MediaItem] = [:]
     private(set) var errors: [String: String] = [:]
     private(set) var progress: [String: Double] = [:]
     private(set) var optimized: Set<String> = []
+    private(set) var sizes: [String: DownloadSize] = [:]
     private(set) var storageReady = false
+    @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var tasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var hls: HLSDownloads?
     @ObservationIgnored private var hlsOwners: [String: UUID] = [:]
@@ -34,8 +37,15 @@ private struct OriginalDownloadIntent: Codable {
     private var removals: URL { directory.appendingPathComponent("hls-removals.json") }
     private var originalManifest: URL { directory.appendingPathComponent("original-tasks.json") }
 
-    init(directory: URL = URL.applicationSupportDirectory.appendingPathComponent("Downloads", isDirectory: true)) {
+    var autoDeleteWatched: Bool {
+        get { defaults.bool(forKey: Self.autoDeleteWatchedKey) }
+        set { defaults.set(newValue, forKey: Self.autoDeleteWatchedKey) }
+    }
+
+    init(directory: URL = URL.applicationSupportDirectory.appendingPathComponent("Downloads", isDirectory: true),
+         defaults: UserDefaults = .standard) {
         self.directory = directory
+        self.defaults = defaults
         recoverStorage()
         if directory.standardizedFileURL == HLSDownloads.defaultDirectory.standardizedFileURL
             || FileManager.default.fileExists(atPath: directory.appendingPathComponent("hls-tasks.json").path) {
@@ -123,6 +133,7 @@ private struct OriginalDownloadIntent: Codable {
         }
         if optimized {
             guard Self.canOptimize(item) else { return }
+            sizes[key] = size
             do {
                 let engine = hlsEngine()
                 if engine.retryCompleted(key) { return }
@@ -134,7 +145,7 @@ private struct OriginalDownloadIntent: Codable {
         }
         guard Self.compatible(item) else { return }
         hls?.cancel(key)
-        hlsOwners[key] = nil; self.optimized.remove(key); progress[key] = nil
+        hlsOwners[key] = nil; self.optimized.remove(key); progress[key] = nil; sizes[key] = nil
         var requestSnapshot = item
         requestSnapshot.MediaSources = item.MediaSources?.map {
             MediaSource(Id: $0.Id, Container: $0.Container, MediaStreams: $0.MediaStreams)
@@ -179,16 +190,66 @@ private struct OriginalDownloadIntent: Codable {
                 destination = nil
                 requested[key] = nil
                 finishOriginal(key)
-            } catch is CancellationError { requested[key] = nil; finishOriginal(key) }
-            catch let error as URLError where error.code == .cancelled { requested[key] = nil; finishOriginal(key) }
+            } catch is CancellationError { requested[key] = nil; errors[key] = nil; progress[key] = nil; finishOriginal(key) }
+            catch let error as URLError where error.code == .cancelled { requested[key] = nil; errors[key] = nil; progress[key] = nil; finishOriginal(key) }
             catch { errors[key] = "Download failed. Check storage, network and your server’s download permission, then try again." }
             if let destination { try? FileManager.default.removeItem(at: destination) }
+        }
+    }
+    /// Selects up to `limit` unwatched episodes that aren’t already saved or downloading.
+    func nextUnwatchedEpisodes(from episodes: [MediaItem], limit: Int = 3, account: Account,
+                               compatibleOnly: Bool = false) -> [MediaItem] {
+        guard limit > 0 else { return [] }
+        var picked: [MediaItem] = []
+        var seen = Set<String>()
+        for episode in episodes {
+            guard episode.UserData?.Played != true,
+                  seen.insert(episode.id).inserted,
+                  saved(account: account, item: episode) == nil else { continue }
+            if compatibleOnly, !Self.compatible(episode) { continue }
+            let key = Self.key(account: account, item: episode)
+            guard !active.contains(key) else { continue }
+            picked.append(episode)
+            if picked.count == limit { break }
+        }
+        return picked
+    }
+    /// Queues up to `count` unwatched episodes for offline viewing, respecting preview and compatibility guards.
+    @discardableResult func downloadNextUnwatched(_ episodes: [MediaItem], count: Int = 3, account: Account, api: JellyfinAPI, optimized: Bool, size: DownloadSize = .standard) -> Int {
+        guard storageReady, !api.isSimulatorPreview else { return 0 }
+        let candidates = nextUnwatchedEpisodes(from: episodes, limit: count, account: account, compatibleOnly: !optimized)
+        var queued = 0
+        for episode in candidates {
+            let key = Self.key(account: account, item: episode)
+            if optimized {
+                guard Self.canOptimize(episode) else { continue }
+                download(episode, account: account, api: api, optimized: true, size: size)
+            } else {
+                guard Self.compatible(episode) else { continue }
+                download(episode, account: account, api: api, optimized: false)
+            }
+            if active.contains(key) || (requested[key] != nil && errors[key] == nil) {
+                queued += 1
+            }
+        }
+        return queued
+    }
+    /// Removes a finished download when Auto-delete watched downloads is turned on.
+    @discardableResult func removeIfAutoDeleteEnabled(accountID: String, itemID: String) -> Bool {
+        guard autoDeleteWatched, storageReady,
+              let saved = items.first(where: { $0.accountID == accountID && $0.item.id == itemID }) else { return false }
+        do {
+            try remove(saved)
+            return true
+        } catch {
+            errors["storage"] = error.localizedDescription
+            return false
         }
     }
     func cancel(_ key: String) {
         tasks[key]?.cancel(); hls?.cancel(key)
         if tasks[key] == nil, !active.contains(key) {
-            requested[key] = nil; errors[key] = nil; progress[key] = nil; optimized.remove(key)
+            requested[key] = nil; errors[key] = nil; progress[key] = nil; optimized.remove(key); sizes[key] = nil
             if originals[key] != nil { finishOriginal(key) }
         }
     }
@@ -223,7 +284,7 @@ private struct OriginalDownloadIntent: Codable {
     }
     func removeAccount(_ id: String) {
         hls?.cancelAccount(id)
-        for key in requested.keys where key.hasPrefix(id + "|") { requested[key] = nil; errors[key] = nil }
+        for key in requested.keys where key.hasPrefix(id + "|") { requested[key] = nil; errors[key] = nil; sizes[key] = nil }
         for key in active where key.hasPrefix(id + "|") { tasks[key]?.cancel() }
         for item in items where item.accountID == id { do { try remove(item) } catch { errors["storage"] = error.localizedDescription } }
         let retained = originals.filter { $0.value.accountID != id }
@@ -256,6 +317,7 @@ private struct OriginalDownloadIntent: Codable {
             hlsOwners[key] = record.id
             optimized.insert(key); requested[key] = record.item; errors[key] = record.error
             progress[key] = record.progress
+            if let size = record.size { sizes[key] = size }
             if record.stage == .preparing || record.stage == .downloading { active.insert(key) }
             else { active.remove(key) }
         case .completed(let record):
@@ -269,7 +331,7 @@ private struct OriginalDownloadIntent: Codable {
             if let existing = items.first(where: { $0.accountID == record.accountID && $0.item.id == record.item.id }) {
                 if existing.id == record.id {
                     requested[record.key] = nil; errors[record.key] = nil; progress[record.key] = nil
-                    optimized.remove(record.key); hlsOwners[record.key] = nil
+                    optimized.remove(record.key); sizes[record.key] = nil; hlsOwners[record.key] = nil
                     hls?.acknowledge(record.id)
                 }
                 else { hls?.cancel(record.key) }
@@ -282,7 +344,7 @@ private struct OriginalDownloadIntent: Codable {
                 try persist(items + [entry])
                 items.append(entry)
                 active.remove(record.key); requested[record.key] = nil; errors[record.key] = nil
-                progress[record.key] = nil; optimized.remove(record.key); hlsOwners[record.key] = nil
+                progress[record.key] = nil; optimized.remove(record.key); sizes[record.key] = nil; hlsOwners[record.key] = nil
                 hls?.acknowledge(record.id)
             } catch {
                 active.remove(record.key); requested[record.key] = record.item
@@ -291,7 +353,7 @@ private struct OriginalDownloadIntent: Codable {
         case .removed(let id, let key):
             guard hlsOwners[key] == id else { return }
             active.remove(key); requested[key] = nil; errors[key] = nil
-            optimized.remove(key); progress[key] = nil; hlsOwners[key] = nil
+            optimized.remove(key); progress[key] = nil; sizes[key] = nil; hlsOwners[key] = nil
         case .storageError(let message): errors["storage"] = message
         }
     }

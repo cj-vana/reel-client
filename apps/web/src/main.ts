@@ -7,13 +7,14 @@ import { removeConnectionAndRevoke, revokeUnusedSession } from './connection-act
 import { refreshWatchedDetail } from './detail-status.ts';
 import { DesktopBrowsePreferences } from './desktop-browse.ts';
 import { updatesBridge, updateSummary, type UpdateState } from './desktop-updates.ts';
-import { downloadable, downloadRequest, downloadStatus, DOWNLOAD_SIZES, offlineBridge, offlineURL, perHour, type DownloadSize, type OfflineEntry } from './desktop-offline.ts';
+import { downloadable, downloadRequest, downloadStatus, DOWNLOAD_SIZES, offlineBridge, offlineURL, perHour, pickNextUnwatchedEpisodes, type DownloadSize, type OfflineEntry } from './desktop-offline.ts';
+import { externalPlayerBridge, EXTERNAL_PLAYER_LABELS, type ExternalPlayerId } from './desktop-external-player.ts';
 import type { BrowseCleanupNotice } from './browse-bridge.ts';
 import { captureBrowseFocus, restoreBrowseFocus, type BrowseFocus } from './library-focus.ts';
 import { LibraryBrowser, WatchedActions, durableBrowseStorage, hasBrowseAlias } from './library-browser.ts';
 import { renderLibrary as libraryHTML, renderWatchedDialog, escapeBrowse, watchedActionLabel } from './library-view.ts';
-import { itemWatched, isKnownLeafItem, supportsWatchedMutation, watchedUnavailableReason, isAggregateItem, libraryCategories, type LibraryCategory, type LibraryScope, type LibrarySort } from './library-query.ts';
-import { ApiError, type ArtworkShape, JellyfinAPI, readBlob } from './api.ts';
+import { itemWatched, isKnownLeafItem, supportsWatchedMutation, watchedUnavailableReason, isAggregateItem, libraryCategories, libraryRequest, type LibraryCategory, type LibraryScope, type LibrarySort } from './library-query.ts';
+import { ApiError, type ArtworkShape, JellyfinAPI, normalizeServer, readBlob } from './api.ts';
 import { ArtworkCache } from './artwork.ts';
 import { icon } from './icons.ts';
 import { communityRating, mediaBadges } from './media-facts.ts';
@@ -21,13 +22,71 @@ import { currentTab, installNavigation, navigationVisible, restoreFocus, revealT
 import { installTVConnectionForm } from './tv-connections.ts';
 import { ReelPlayer } from './player.ts';
 import { DoubleTapSeek, ScreenWake, SystemMediaControls } from './player-system.ts';
+import { TrickplayPreviewController, timelineMarkerGeometry } from './player-trickplay.ts';
+import { applySubtitleStyle, formatSubtitleOffset, loadSubtitleStyle, saveSubtitleStyle, SUBTITLE_LANGUAGES, SubtitleTimingController, type SubtitlePosition, type SubtitleSize } from './player-subtitles.ts';
+import { ABLoopController, DIALOGUE_MODE_LABELS, DialogueEnhancer, formatStatsRows, frameStepSeconds, ShowIntroMemory, type DialogueMode, type ShowIntroPreference } from './player-pro.ts';
+import { resolveBestEndpoint, ServerEndpointStore } from './server-endpoints.ts';
+import {
+  SEERR_ISSUE_TYPE_LABELS,
+  SEERR_NETWORKS,
+  SEERR_STUDIOS,
+  seerrActiveDownloads,
+  seerrCanApproveOrDecline,
+  seerrCanCancel,
+  seerrCanCreateIssues,
+  seerrCanManageIssues,
+  seerrCanManageRequests,
+  seerrCanRequest4k,
+  seerrCanRequestAdvanced,
+  seerrCanRetry,
+  seerrCanViewIssues,
+  seerrCertification,
+  SeerrClient,
+  seerrDisplayTitle,
+  seerrDownloadProgress,
+  seerrIssueScopeLabel,
+  seerrIssueTypeLabel,
+  seerrMediaBadgeLabel,
+  seerrMediaStatusLabel,
+  seerrOfficialTrailers,
+  seerrPosterUrl,
+  seerrPreferredJellyfinId,
+  seerrReleaseCountdown,
+  seerrRequestStatusLabel,
+  seerrRuntimeText,
+  SeerrStore,
+  seerrSuggestedUrl,
+  seerrUnavailableSeasons,
+  seerrUserName,
+  seerrYear,
+  seerrYouTubeThumbUrl,
+  seerrYouTubeWatchUrl,
+  type SeerrCollectionDetail,
+  type SeerrCombinedRatings,
+  type SeerrConfig,
+  type SeerrDiscoverFilter,
+  type SeerrDiscoverSort,
+  type SeerrGenreSliderItem,
+  type SeerrIssue,
+  type SeerrIssueType,
+  type SeerrMediaInfo,
+  type SeerrMediaKind,
+  type SeerrRequest,
+  type SeerrServiceDetail,
+  type SeerrServiceServer,
+  type SeerrTitle
+} from './seerr.ts';
+import { currentEpgForChannel, IptvStore, parseM3U, parseXMLTV, validateStreamUrl, type EpgProgram, type IptvChannel, type IptvPlaylistConfig } from './iptv.ts';
+import { ExternalSourceStore, fetchPlexEntries, fetchWebDAVEntries, type ExternalMediaEntry, type ExternalSourceConfig } from './sources.ts';
+import { TraktClient, TraktStore, type TraktWatchlistItem } from './trakt.ts';
+import { ALL_HOME_ROWS, HomeCustomizationStore, SEERR_HOME_ROW, type PinnedSmartFilter } from './home-customize.ts';
 import { addressRoute, routeAddress, ScreenHistory } from './web-history.ts';
 import { playbackQualities, playbackSources, playbackTracks, validPlaybackSelection, selectPlaybackSource, type PlaybackSelection } from './playback-settings.ts';
 import { installPlayerPresentation, togglePlayerFullscreen, exitPlayerFullscreen, installPageCacheRecovery, restoreAfterNavigation, scrollFormatPanel, statusContainer, playerActivationAllowed, playbackTime, watchPlayerPosture, remoteMediaAction, HeldSeek } from './player-presentation.ts';
 import { runtimeConfig, runtimeLayout, requestPlatformBack } from './runtime.ts';
 import { browserStorage, Connections, deviceId } from './storage.ts';
 import { DesktopLifecycle, DesktopSession, desktopAccount, desktopBridge, desktopError, uncertainDesktopError } from './desktop.ts';
-import { type ItemPage, type MediaItem, episodeCode, resumeSeconds, subtitle, TICKS, duration } from './types.ts';
+import { type ItemPage, type MediaItem, type RemoteSubtitleInfo, episodeCode, resumeSeconds, subtitle, TICKS, duration, tmdbId } from './types.ts';
 
 async function boot(): Promise<void> {
 const config = runtimeConfig(window.REEL_CONFIG);
@@ -58,7 +117,107 @@ let checkUpdates = storage.getItem('reel.updates') !== 'false';
 // Desktop only: converted downloads saved on this computer.
 const offline = desktop ? offlineBridge(window.ReelOffline) : undefined;
 let downloads: OfflineEntry[] = [];
+let autoDeleteWatched = storage.getItem('reel.autodelete') === 'true';
 offline?.onChange(() => { void refreshDownloads(); });
+// Desktop only: safe external player handoff (MPV / VLC / IINA).
+const externalPlayer = desktop ? externalPlayerBridge(window.ReelExternalPlayer) : undefined;
+let availableExternalPlayers: ExternalPlayerId[] = [];
+if (externalPlayer) {
+  void externalPlayer.available().then(reply => {
+    if (reply?.ok && Array.isArray(reply.players)) availableExternalPlayers = reply.players;
+  }).catch(() => undefined);
+}
+// Ecosystem & customization stores.
+const endpointStore = new ServerEndpointStore(storage);
+let activeEndpoint: { accountId: string; server: string; mode: 'local' | 'remote' } | undefined;
+const seerrStore = new SeerrStore(storage);
+const iptvStore = new IptvStore(storage);
+const sourceStore = new ExternalSourceStore(storage);
+const traktStore = new TraktStore(storage);
+const homeCustom = new HomeCustomizationStore(storage);
+const showIntroMemory = new ShowIntroMemory(storage);
+const trickplay = new TrickplayPreviewController();
+const subtitleTiming = new SubtitleTimingController();
+let subtitleStyle = loadSubtitleStyle(storage);
+const dialogue = new DialogueEnhancer();
+const abLoop = new ABLoopController();
+let statsHudVisible = false;
+let statsHudTimer: ReturnType<typeof setInterval> | undefined;
+let subtitleSearchResults: RemoteSubtitleInfo[] = [];
+let subtitleSearchLang = 'eng';
+let subtitleSearchBusy = false;
+let subtitleSearchMessage = '';
+let toastTimer: ReturnType<typeof setTimeout> | undefined;
+let photoReturnFocus: HTMLElement | null = null;
+type SeerrHubTab = 'trending' | 'movies' | 'tv' | 'upcoming' | 'watchlist' | 'genres' | 'hubs' | 'my-requests' | 'manage' | 'issues';
+let seerrTab: SeerrHubTab = 'trending';
+let seerrAuthTab: 'apiKey' | 'jellyfin' | 'local' = 'apiKey';
+let seerrQuery = '';
+let seerrResults: SeerrTitle[] = [];
+let seerrPage = 1;
+let seerrTotalPages = 1;
+let seerrFilter: SeerrDiscoverFilter = { sortBy: 'popularity.desc', hideAvailable: false };
+let seerrMovieGenres: SeerrGenreSliderItem[] = [];
+let seerrTvGenres: SeerrGenreSliderItem[] = [];
+let seerrSelectedGenre: { kind: SeerrMediaKind; id: number; name: string } | undefined;
+let seerrSelectedHub: { kind: SeerrMediaKind; id: number; name: string } | undefined;
+let seerrRequests: SeerrRequest[] = [];
+let seerrManageRequests: SeerrRequest[] = [];
+let seerrManageFilter = 'pending';
+let seerrPendingCount = 0;
+let seerrIssues: SeerrIssue[] = [];
+let seerrIssueFilter = 'open';
+let seerrError = '';
+let seerrLoading = false;
+let seerrLoadingMore = false;
+let seerrDetailItem: SeerrTitle | undefined;
+let seerrDetailKind: SeerrMediaKind = 'movie';
+let seerrDetailRatings: SeerrCombinedRatings | undefined;
+let seerrDetailRecs: SeerrTitle[] = [];
+let seerrDetailSimilar: SeerrTitle[] = [];
+let seerrDetailJellyfin: MediaItem | undefined;
+let seerrDetailIs4k = false;
+let seerrDetailSeasons = new Set<number>();
+let seerrDetailServers: SeerrServiceServer[] = [];
+let seerrDetailServerId: number | undefined;
+let seerrDetailService: SeerrServiceDetail | undefined;
+let seerrDetailProfileId: number | undefined;
+let seerrDetailRootFolder = '';
+let seerrDetailTags = new Set<number>();
+let seerrDetailShowIssue = false;
+let seerrPersonCredits: SeerrTitle[] = [];
+let seerrCollectionDetail: SeerrCollectionDetail | undefined;
+let detailSeerrItem: SeerrTitle | undefined;
+let detailSeerrRatings: SeerrCombinedRatings | undefined;
+let detailSeerrCollection: SeerrCollectionDetail | undefined;
+const seerrTitleCache = new Map<string, SeerrTitle>();
+let seerrIssueModalReturn: HTMLElement | null = null;
+function resetSeerrState(): void {
+  seerrTab = 'trending'; seerrQuery = ''; seerrResults = []; seerrPage = 1; seerrTotalPages = 1;
+  seerrFilter = { sortBy: 'popularity.desc', hideAvailable: false };
+  seerrMovieGenres = []; seerrTvGenres = []; seerrSelectedGenre = undefined; seerrSelectedHub = undefined;
+  seerrRequests = []; seerrManageRequests = []; seerrPendingCount = 0; seerrIssues = [];
+  seerrError = ''; seerrLoading = false; seerrLoadingMore = false;
+  seerrDetailItem = undefined; seerrDetailRatings = undefined; seerrDetailRecs = []; seerrDetailSimilar = [];
+  seerrDetailJellyfin = undefined; seerrDetailIs4k = false; seerrDetailSeasons = new Set();
+  seerrDetailServers = []; seerrDetailServerId = undefined; seerrDetailService = undefined;
+  seerrDetailProfileId = undefined; seerrDetailRootFolder = ''; seerrDetailTags = new Set();
+  seerrDetailShowIssue = false; seerrPersonCredits = [];
+  seerrCollectionDetail = undefined; detailSeerrItem = undefined; detailSeerrRatings = undefined;
+  detailSeerrCollection = undefined; seerrTitleCache.clear();
+}
+let traktWatchlist: TraktWatchlistItem[] = [];
+let traktWatchlistLoaded = false;
+let iptvChannels: IptvChannel[] = [];
+let iptvEpg: EpgProgram[] = [];
+let iptvGroup = '';
+let iptvError = '';
+let sourceEntries: ExternalMediaEntry[] = [];
+let sourceCurrent: ExternalSourceConfig | undefined;
+let sourceSubPath = '';
+let sourcePathStack: string[] = [];
+let pendingPinnedFilter: PinnedSmartFilter | undefined;
+let lastTraktScrobbleState = '';
 if (updates) {
   updates.onChange(state => {
     const wasReady = updateState?.status === 'ready';
@@ -136,7 +295,7 @@ const pendingMutations = new Set<string>();
 const mutationKey = (kind: string, id: string) => `${connections.revision}|${connections.activeId}|${id}|${kind}`;
 
 type HomeFocus = { id: string; action: string; shelf: string; offset: number };
-type Route = { homeFocus?: HomeFocus; name: string; item?: string; parent?: string; query?: string; filter?: string; sort?: string; library?: string; parentType?: string; intent?: 'newest-episodes'; scrollY?: number; focusId?: string; focusItem?: string; playerFocus?: 'episode-play'; focus?: BrowseFocus; clearFilters?: boolean; season?: string };
+type Route = { homeFocus?: HomeFocus; name: string; item?: string; seerrKind?: SeerrMediaKind; parent?: string; query?: string; filter?: string; sort?: string; library?: string; parentType?: string; intent?: 'newest-episodes'; scrollY?: number; focusId?: string; focusItem?: string; playerFocus?: 'episode-play'; focus?: BrowseFocus; clearFilters?: boolean; season?: string; personName?: string; sourceId?: string; sourcePath?: string; pinnedId?: string };
 let route: Route = { name: connections.active ? 'Home' : 'Connections' };
 const backStack: Route[] = [];
 // In a plain browser each screen has an address, so the browser's Back and Forward, a reload and a copied link
@@ -158,13 +317,32 @@ function api(): JellyfinAPI {
 function updateAPI(): void {
   if (isClosing()) return;
   const account = connections.active;
-  currentAPI = account ? new JellyfinAPI(account, account.server, device, config.previewMode, history, () => history && connections.active?.id === account.id && connections.active?.token === account.token) : null;
+  const chosenServer = account && activeEndpoint?.accountId === account.id ? activeEndpoint.server : account?.server;
+  currentAPI = account && chosenServer ? new JellyfinAPI(account, chosenServer, device, config.previewMode, history, () => history && connections.active?.id === account.id && connections.active?.token === account.token) : null;
+}
+function probeActiveEndpoint(): void {
+  const account = connections.active;
+  if (!account) { activeEndpoint = undefined; return; }
+  const localUrl = endpointStore.getLocal(account.id);
+  if (!localUrl) { activeEndpoint = undefined; return; }
+  const accountId = account.id;
+  void resolveBestEndpoint(account, localUrl).then(resolved => {
+    if (isClosing() || connections.active?.id !== accountId) return;
+    const changed = !activeEndpoint || activeEndpoint.accountId !== accountId || activeEndpoint.server !== resolved.server;
+    activeEndpoint = { accountId, server: resolved.server, mode: resolved.mode };
+    if (changed) {
+      updateAPI();
+      if (route.name === 'Connections') renderConnections();
+    }
+  }).catch(() => undefined);
 }
 updateAPI();
+probeActiveEndpoint();
+window.addEventListener('online', () => { probeActiveEndpoint(); });
 
 const navigation = [
   ['Home', 'home'], ['Library', 'library'], ['Search', 'search'], ['Favorites', 'heart'],
-  ['Music', 'music'], ['Photos', 'photo'], ['Books', 'book'], ['Live TV', 'live'], ['Devices', 'device']
+  ['Music', 'music'], ['Photos', 'photo'], ['Books', 'book'], ['Live TV', 'live'], ['Devices', 'device'], ['Requests', 'request']
 ];
 if (offline) navigation.push(['Downloads', 'download']);
 
@@ -174,6 +352,7 @@ app.innerHTML = `<div class="app-shell"><aside id="rail" aria-label="Main naviga
     <div class="player-heading"><strong id="player-title"></strong><span id="player-subtitle"></span></div>
     <div class="player-header-actions">
       <button class="icon-button" id="format-toggle" data-action="format" aria-label="Playback options" aria-expanded="false" aria-controls="player-format">${icon('settings')}<span>Playback options</span></button>
+      <button class="icon-button" id="pro-tools-toggle" data-action="pro-tools" aria-label="Player tools" aria-expanded="false" aria-controls="player-pro-panel">${icon('sliders')}<span>Player tools</span></button>
       <button class="icon-button" data-action="fullscreen" aria-label="Full screen" ${layout === 'tv' ? 'hidden' : ''}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" aria-hidden="true"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/></svg><span>Full screen</span></button>
     </div>
   </header>
@@ -192,14 +371,41 @@ app.innerHTML = `<div class="app-shell"><aside id="rail" aria-label="Main naviga
       <details class="playback-details" data-setting="general"><summary tabindex="0">Stream details</summary><span id="player-method" class="eyebrow"></span><div id="player-format-data" tabindex="0"></div></details></div>
       <div id="player-episodes-content" role="tabpanel" aria-labelledby="player-episodes-tab" hidden><div id="player-episode-list"></div></div>
     </section>
-    <div class="screen"><video id="video" ${layout === 'tv' ? '' : 'controls'} playsinline></video><div id="player-tap-seek" class="player-tap-seek" aria-hidden="true" hidden></div><div id="player-state" class="player-state" role="status" aria-live="polite"></div></div>
+    <section id="player-pro-panel" class="player-format player-pro-panel" role="dialog" aria-modal="true" aria-label="Player tools" hidden>
+      <header><div><h2>Player tools</h2><p class="pro-panel-sub">Audio, subtitles, loop and diagnostics</p></div>${button('close-pro-tools', 'Close player tools', 'close', 'icon-button')}</header>
+      <div id="player-pro-body" class="player-pro-body"></div>
+    </section>
+    <section id="player-shortcuts-modal" class="player-shortcuts-modal" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts" hidden>
+      <div class="shortcuts-card">
+        <header><h2>Keyboard shortcuts</h2>${button('close-shortcuts', 'Close shortcuts', 'close', 'icon-button')}</header>
+        <div class="shortcuts-grid">
+          <div><kbd>Space</kbd><span>Play or pause</span></div>
+          <div><kbd>Left</kbd> / <kbd>Right</kbd><span>Seek 10 seconds</span></div>
+          <div><kbd>,</kbd> / <kbd>.</kbd><span>Step backward / forward 1 frame</span></div>
+          <div><kbd>[</kbd> / <kbd>]</kbd><span>Set A-B loop start / end</span></div>
+          <div><kbd>F</kbd><span>Toggle full screen</span></div>
+          <div><kbd>M</kbd><span>Mute or unmute</span></div>
+          <div><kbd>I</kbd><span>Playback options</span></div>
+          <div><kbd>T</kbd><span>Player tools</span></div>
+          <div><kbd>S</kbd><span>Toggle Stats for Nerds</span></div>
+          <div><kbd>D</kbd><span>Cycle Dialogue boost / Night mode</span></div>
+          <div><kbd>G</kbd> / <kbd>H</kbd><span>Subtitle timing -0.1s / +0.1s</span></div>
+          <div><kbd>/</kbd> or <kbd>Ctrl+K</kbd><span>Search library</span></div>
+          <div><kbd>?</kbd><span>Show or hide shortcuts</span></div>
+          <div><kbd>Esc</kbd><span>Close overlay or leave player</span></div>
+        </div>
+      </div>
+    </section>
+    <div class="screen"><video id="video" ${layout === 'tv' ? '' : 'controls'} playsinline></video><div id="player-caption-overlay" class="player-caption-overlay" aria-live="polite" hidden></div><aside id="player-stats-hud" class="player-stats-hud" aria-label="Stats for Nerds" hidden></aside><div id="player-tap-seek" class="player-tap-seek" aria-hidden="true" hidden></div><div id="player-state" class="player-state" role="status" aria-live="polite"></div></div>
+    <div id="player-scrub-preview" class="player-scrub-preview" aria-hidden="true" hidden><div class="scrub-preview-thumb"></div><div class="scrub-preview-meta"><span class="scrub-preview-chapter" hidden></span><div class="scrub-preview-clock"><strong class="scrub-preview-time">0:00</strong><span class="scrub-preview-delta">+0:00</span></div></div></div>
     <div id="player-sync" class="player-sync" role="status"></div>
     <button id="player-skip-intro" class="button quiet" data-action="skip-intro" data-player-contextual hidden>Skip intro</button>
     <button id="player-next-up" class="button quiet" data-action="play-next" data-player-contextual hidden>Next episode</button>
     <div id="player-intro-notice" class="player-intro-notice" role="status" data-player-contextual hidden><span>Intro skipped</span><button class="button quiet" data-action="watch-intro">Watch it</button></div>
     <footer class="player-companion" data-player-overlay>
+      <div id="player-marker-bar" class="player-marker-bar" role="presentation" aria-hidden="true" hidden><div class="marker-bar-track"><div id="web-marker-progress" class="marker-bar-progress"></div><div id="web-timeline-markers" class="timeline-markers"></div></div></div>
       <div class="transport" id="tv-transport" ${layout === 'tv' ? '' : 'hidden'}>
-        <div class="player-timeline"><span id="player-elapsed">0:00</span><input id="player-seek" type="range" min="0" max="0" step="1" value="0" aria-label="Playback position" disabled /><span id="player-duration">0:00</span></div>
+        <div class="player-timeline"><span id="player-elapsed">0:00</span><div class="player-seek-wrap"><div id="tv-timeline-markers" class="timeline-markers" aria-hidden="true"></div><input id="player-seek" type="range" min="0" max="0" step="1" value="0" aria-label="Playback position" disabled /></div><span id="player-duration">0:00</span></div>
         <div class="player-transport-actions">
           <button class="icon-button" data-action="skip-back" aria-label="Back 10 seconds"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6v6h6M8 12a11 11 0 1 1-2 8"/><text x="16" y="23" text-anchor="middle" fill="currentColor" stroke="none" font-size="12">10</text></svg><span>Back 10 seconds</span></button>
           ${button('toggle-play', 'Play / pause', 'pause', 'icon-button player-play')}
@@ -224,7 +430,16 @@ let playerReturnRoute: Route | undefined;
 const playerState = document.querySelector<HTMLElement>('#player-state')!;
 const formatPanel = document.querySelector<HTMLElement>('#player-format')!;
 const formatToggle = document.querySelector<HTMLButtonElement>('#format-toggle')!;
+const proPanel = document.querySelector<HTMLElement>('#player-pro-panel')!;
+const proToggle = document.querySelector<HTMLButtonElement>('#pro-tools-toggle')!;
+const shortcutsModal = document.querySelector<HTMLElement>('#player-shortcuts-modal')!;
+const statsHud = document.querySelector<HTMLElement>('#player-stats-hud')!;
+const scrubPreview = document.querySelector<HTMLElement>('#player-scrub-preview')!;
+const markerBar = document.querySelector<HTMLElement>('#player-marker-bar')!;
 const seekControl = document.querySelector<HTMLInputElement>('#player-seek')!;
+applySubtitleStyle(playerElement, subtitleStyle);
+subtitleTiming.attach(video, document.querySelector<HTMLElement>('#player-caption-overlay')!);
+subtitleTiming.setPosition(subtitleStyle.position);
 let scrubbing = false;
 // A half-folded phone or tablet: the browser's controls would run across the fold, so the player shows its own
 // transport on one screen. Laid flat like a laptop, the controls sit under the picture and stay in view.
@@ -331,8 +546,190 @@ function closePlayerExtras(): void {
   systemMedia.close(); screenWake.set(false); tapSeek.reset(); hideTapSeek();
   cancelAutoNext(); autoNextCancelled = false; playerTransitionPending = false; playbackChange = undefined; extraController?.abort(); seasonController?.abort(); stopPlayerArt?.(); stopPlayerArt = undefined;
   serverMarkers = {}; foundMarkers = {}; introAutoSkipped = false; hideIntroNotice();
+  trickplay.clear(); hideScrubPreview(); abLoop.clear(); subtitleTiming.reset();
+  subtitleSearchResults = []; subtitleSearchMessage = ''; subtitleSearchBusy = false;
+  setStatsHud(false);
   episodeContext = undefined; previousEpisode = undefined; nextEpisode = undefined;
-  episodeLoading = false; episodeError = '';
+  episodeLoading = false; episodeError = ''; lastTraktScrobbleState = '';
+}
+function hideScrubPreview(): void {
+  scrubPreview.hidden = true;
+}
+function updateStatsHud(): void {
+  if (!statsHudVisible || !playing) return;
+  const rows = formatStatsRows({
+    ...player.getPlaybackStats(),
+    subtitleOffset: formatSubtitleOffset(subtitleTiming.currentOffset),
+    dialogueMode: dialogue.currentMode,
+    abLoop: abLoop.label()
+  });
+  statsHud.innerHTML = `<div class="stats-hud-head"><strong>Stats for Nerds</strong></div><dl>${rows.map(row => `<div class="stats-hud-row"><dt>${escape(row.label)}</dt><dd>${escape(row.value)}</dd></div>`).join('')}</dl>`;
+}
+function setStatsHud(visible: boolean): void {
+  statsHudVisible = visible && playing;
+  statsHud.hidden = !statsHudVisible;
+  if (statsHudTimer !== undefined) { clearInterval(statsHudTimer); statsHudTimer = undefined; }
+  if (statsHudVisible) {
+    updateStatsHud();
+    statsHudTimer = setInterval(updateStatsHud, 1000);
+  }
+}
+function renderTimelineMarkers(durationSeconds: number): void {
+  const geometry = timelineMarkerGeometry(durationSeconds, markers(), currentPlayingItem?.Chapters, { a: abLoop.a, b: abLoop.b });
+  const html = geometry.segments.map(seg => `<span class="timeline-seg timeline-seg-${seg.kind}" style="left:${seg.leftPercent.toFixed(2)}%;width:${seg.widthPercent.toFixed(2)}%"></span>`).join('')
+    + geometry.ticks.map(tick => `<span class="timeline-tick" style="left:${tick.leftPercent.toFixed(2)}%" title="${escape(tick.name)}"></span>`).join('');
+  for (const id of ['#web-timeline-markers', '#tv-timeline-markers']) {
+    const node = document.querySelector<HTMLElement>(id);
+    if (node && node.dataset.rendered !== html) { node.dataset.rendered = html; node.innerHTML = html; }
+  }
+}
+function showProTools(show: boolean): void {
+  if (show) {
+    if (!formatPanel.hidden) showFormat(false);
+    if (!shortcutsModal.hidden) showShortcuts(false);
+    cancelAutoNext(true);
+    panelReturnFocus = document.activeElement as HTMLElement;
+    renderProTools();
+  }
+  proPanel.hidden = !show;
+  proToggle.setAttribute('aria-expanded', String(show));
+  presentation.setPanel(show || !formatPanel.hidden || !shortcutsModal.hidden);
+  if (show) restoreFocus(proPanel);
+  else if (proPanel.contains(document.activeElement)) (panelReturnFocus?.isConnected && !panelReturnFocus.closest('[hidden]') ? panelReturnFocus : proToggle).focus();
+}
+function showShortcuts(show: boolean): void {
+  if (show) {
+    if (!formatPanel.hidden) showFormat(false);
+    if (!proPanel.hidden) showProTools(false);
+    cancelAutoNext(true);
+    panelReturnFocus = document.activeElement as HTMLElement;
+  }
+  shortcutsModal.hidden = !show;
+  presentation.setPanel(show || !formatPanel.hidden || !proPanel.hidden);
+  if (show) restoreFocus(shortcutsModal);
+  else if (shortcutsModal.contains(document.activeElement)) (panelReturnFocus?.isConnected && !panelReturnFocus.closest('[hidden]') ? panelReturnFocus : video).focus();
+}
+function renderProTools(): void {
+  const body = document.querySelector<HTMLElement>('#player-pro-body');
+  if (!body) return;
+  const item = currentPlayingItem;
+  const account = connections.active;
+  const isEpisode = item?.Type === 'Episode' && !!item.SeriesId;
+  const showSkipPref: ShowIntroPreference = isEpisode ? showIntroMemory.get(account?.id, item.SeriesId) : 'default';
+  const protectedPreview = currentAPI?.protected ?? false;
+  const canSearchSubtitles = Boolean(currentAPI && item && (item.Type === 'Movie' || item.Type === 'Episode') && playbackSelection);
+  const externalHtml = availableExternalPlayers.length && player.activeStreamUrl && currentAPI
+    ? `<section class="pro-section"><h3>External player</h3><div class="pro-btn-row">${availableExternalPlayers.map(id => `<button type="button" class="button quiet" data-action="launch-external-player" data-player="${escape(id)}">${icon('external')}<span>${escape(EXTERNAL_PLAYER_LABELS[id])}</span></button>`).join('')}</div></section>`
+    : '';
+  const subResultsHtml = subtitleSearchBusy
+    ? '<p class="field-note" role="status">Searching subtitle providers…</p>'
+    : subtitleSearchMessage
+      ? `<p class="field-note" role="status">${escape(subtitleSearchMessage)}</p>`
+      : subtitleSearchResults.length
+        ? `<div class="pro-subtitle-results">${subtitleSearchResults.slice(0, 12).map(sub => `<div class="pro-subtitle-row"><div><strong>${escape(sub.Name || 'Subtitle track')}</strong><small>${escape([sub.ProviderName, sub.Format?.toUpperCase(), sub.IsHashMatch ? 'Exact match' : '', sub.DownloadCount ? `${sub.DownloadCount} downloads` : ''].filter(Boolean).join(' · '))}</small></div><button type="button" class="button quiet" data-action="download-remote-subtitle" data-id="${escape(sub.Id)}"${protectedPreview ? ' disabled title="Subtitle downloads are off in view-only mode"' : ''}>Download</button></div>`).join('')}</div>`
+        : '';
+  body.innerHTML = `<section class="pro-section"><h3>Audio &amp; view</h3>
+      <label>Audio mode<select id="player-dialogue-mode" aria-label="Audio mode">
+        <option value="off"${selected(dialogue.currentMode, 'off')}>Off</option>
+        <option value="dialogue"${selected(dialogue.currentMode, 'dialogue')}>Dialogue boost</option>
+        <option value="night"${selected(dialogue.currentMode, 'night')}>Night mode</option>
+      </select></label>
+      <label class="checkbox switch"><span>Stats for Nerds</span><input type="checkbox" role="switch" id="player-stats-toggle"${statsHudVisible ? ' checked' : ''} /></label>
+      ${isEpisode ? `<label>Intro skip for this show<select id="player-show-intro-pref" aria-label="Intro skip for this show"><option value="default"${selected(showSkipPref, 'default')}>Follow global setting</option><option value="always"${selected(showSkipPref, 'always')}>Always skip intro</option><option value="never"${selected(showSkipPref, 'never')}>Never auto-skip</option></select></label>` : ''}
+    </section>
+    <section class="pro-section"><h3>Frame step &amp; A-B loop</h3>
+      <div class="pro-btn-row">
+        <button type="button" class="button quiet" data-action="frame-step" data-dir="-1">-1 frame (,)</button>
+        <button type="button" class="button quiet" data-action="frame-step" data-dir="1">+1 frame (.)</button>
+      </div>
+      <div class="pro-btn-row">
+        <button type="button" class="button quiet" data-action="ab-set-a">Set A ([)</button>
+        <button type="button" class="button quiet" data-action="ab-set-b">Set B (])</button>
+        <button type="button" class="button quiet" data-action="ab-clear"${abLoop.a === undefined ? ' disabled' : ''}>Clear</button>
+      </div>
+      <p class="field-note" id="pro-ab-status">Loop: ${escape(abLoop.label())}</p>
+    </section>
+    <section class="pro-section"><h3>Subtitle timing &amp; style</h3>
+      <div class="pro-offset-row">
+        <button type="button" class="button quiet" data-action="sub-offset" data-delta="-0.1">-0.1s</button>
+        <strong id="pro-sub-offset-value">${escape(formatSubtitleOffset(subtitleTiming.currentOffset))}</strong>
+        <button type="button" class="button quiet" data-action="sub-offset" data-delta="0.1">+0.1s</button>
+        <button type="button" class="button quiet" data-action="sub-offset-reset"${subtitleTiming.currentOffset === 0 ? ' disabled' : ''}>Reset</button>
+      </div>
+      <label>Text size<select id="sub-style-size" aria-label="Subtitle text size">
+        <option value="small"${selected(subtitleStyle.size, 'small')}>Small</option>
+        <option value="medium"${selected(subtitleStyle.size, 'medium')}>Medium</option>
+        <option value="large"${selected(subtitleStyle.size, 'large')}>Large</option>
+        <option value="xlarge"${selected(subtitleStyle.size, 'xlarge')}>Extra large</option>
+      </select></label>
+      <label>Background<select id="sub-style-bg" aria-label="Subtitle background opacity">
+        <option value="0"${selected(String(subtitleStyle.bgOpacity), '0')}>Transparent</option>
+        <option value="0.35"${selected(String(subtitleStyle.bgOpacity), '0.35')}>Light</option>
+        <option value="0.72"${selected(String(subtitleStyle.bgOpacity), '0.72')}>Medium</option>
+        <option value="0.9"${selected(String(subtitleStyle.bgOpacity), '0.9')}>Dark</option>
+        <option value="1"${selected(String(subtitleStyle.bgOpacity), '1')}>Solid</option>
+      </select></label>
+      <label>Color<select id="sub-style-color" aria-label="Subtitle text color">
+        <option value="#ffffff"${selected(subtitleStyle.color, '#ffffff')}>White</option>
+        <option value="#ffe97d"${selected(subtitleStyle.color, '#ffe97d')}>Warm yellow</option>
+        <option value="#96e8cf"${selected(subtitleStyle.color, '#96e8cf')}>Mint</option>
+      </select></label>
+      <label>Position<select id="sub-style-pos" aria-label="Subtitle position">
+        <option value="bottom"${selected(subtitleStyle.position, 'bottom')}>Bottom</option>
+        <option value="raised"${selected(subtitleStyle.position, 'raised')}>Raised</option>
+        <option value="top"${selected(subtitleStyle.position, 'top')}>Top</option>
+      </select></label>
+    </section>
+    ${canSearchSubtitles ? `<section class="pro-section"><h3>Find subtitles</h3>
+      <div class="pro-sub-search-row">
+        <select id="sub-search-lang" aria-label="Subtitle language">${SUBTITLE_LANGUAGES.map(l => `<option value="${l.code}"${selected(subtitleSearchLang, l.code)}>${escape(l.label)}</option>`).join('')}</select>
+        <button type="button" class="button quiet" data-action="search-remote-subtitles"${subtitleSearchBusy ? ' disabled' : ''}>Search</button>
+      </div>
+      ${protectedPreview ? '<p class="field-note">Subtitle downloads are off in view-only mode.</p>' : ''}
+      ${subResultsHtml}
+    </section>` : ''}
+    ${externalHtml}
+    ${account && seerrStore.get(account.id) && item && (item.Type === 'Movie' || item.Type === 'Episode') ? (() => {
+      const sCfg = seerrStore.get(account.id)!;
+      const sClient = new SeerrClient(sCfg.server, sCfg.apiKey, config.previewMode);
+      const blocked = protectedPreview || sClient.protected;
+      const scopeLabel = item.Type === 'Episode' ? `${item.SeriesName || 'Series'}${episodeCode(item) ? ' · ' + episodeCode(item) : ''}` : item.Name;
+      return `<section class="pro-section"><h3>Report issue to Seerr</h3>
+        <p class="field-note">${escape(scopeLabel)}</p>
+        <div class="pro-seerr-issue-form">
+          <label>Issue type<select id="pro-seerr-issue-type" aria-label="Issue type"${blocked ? ' disabled' : ''}>
+            <option value="1">Video</option>
+            <option value="2">Audio</option>
+            <option value="3">Subtitles</option>
+            <option value="4">Other</option>
+          </select></label>
+          <input id="pro-seerr-issue-msg" type="text" placeholder="Describe the playback issue…" maxlength="400"${blocked ? ' disabled' : ''} />
+          <button type="button" class="button quiet" data-action="pro-seerr-report-issue"${blocked ? ' disabled title="Issue reporting is off in view-only mode"' : ''}>${icon('flag')}<span>Report issue</span></button>
+        </div>
+        ${blocked ? '<p class="field-note">Reporting issues is off in view-only mode.</p>' : ''}
+      </section>`;
+    })() : ''}
+    ${layout !== 'tv' ? `<section class="pro-section"><button type="button" class="button quiet" data-action="open-shortcuts">${icon('keyboard')}<span>Keyboard shortcuts (?)</span></button></section>` : ''}`;
+}
+function stepFrame(direction: -1 | 1): void {
+  if (!playing || !['playing', 'paused'].includes(playerElement.dataset.state ?? '')) return;
+  if (!video.paused) video.pause();
+  const step = frameStepSeconds(currentPlayingItem, player.activeMediaSource);
+  player.skip(direction * step);
+  updateTransport();
+  toast(direction < 0 ? '-1 frame' : '+1 frame');
+}
+function sendTraktScrobble(action: 'start' | 'pause' | 'stop'): void {
+  const cfg = traktStore.load();
+  const item = currentPlayingItem;
+  if (!cfg?.enabled || !item || !history || (currentAPI?.protected ?? true)) return;
+  const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : (item.RunTimeTicks ?? 0) / TICKS;
+  const pos = Number.isFinite(video.currentTime) ? video.currentTime : 0;
+  const percent = dur > 0 ? Math.min(100, Math.max(0, (pos / dur) * 100)) : 0;
+  const key = `${item.Id}|${action}`;
+  if (action !== 'stop' && lastTraktScrobbleState === key) return;
+  lastTraktScrobbleState = key;
+  void new TraktClient(cfg).scrobble(action, item, percent, { historyEnabled: history, previewProtected: currentAPI?.protected ?? true });
 }
 function updateEpisodeControls(): void {
   const episodic = currentPlayingItem?.Type === 'Episode' && !!currentPlayingItem.SeriesId;
@@ -429,20 +826,34 @@ function updateTransport(): void {
   if (!scrubbing) seekControl.value = String(Math.min(position, duration));
   const shownPosition = scrubbing ? Number(seekControl.value) : position;
   seekControl.setAttribute('aria-valuetext', playbackTime(shownPosition) + ' of ' + playbackTime(duration));
-  seekControl.style.setProperty('--progress', (duration ? shownPosition / duration * 100 : 0) + '%');
+  const progressPercent = duration ? Math.min(100, Math.max(0, shownPosition / duration * 100)) : 0;
+  seekControl.style.setProperty('--progress', progressPercent + '%');
   document.querySelector('#player-elapsed')!.textContent = playbackTime(shownPosition);
   document.querySelector('#player-duration')!.textContent = video.duration === Infinity ? 'Live' : playbackTime(duration);
+  // Web/Desktop timeline marker & Trickplay scrub rail (hidden on TV/folded where #tv-transport owns the timeline).
+  const showWebMarkerBar = layout !== 'tv' && !foldedTransport && !disabled && duration > 0 && Number.isFinite(video.duration);
+  markerBar.hidden = !showWebMarkerBar;
+  const webProgress = document.querySelector<HTMLElement>('#web-marker-progress');
+  if (webProgress) webProgress.style.width = progressPercent.toFixed(2) + '%';
+  renderTimelineMarkers(duration);
+  if (!disabled && !video.paused) trickplay.captureFrame(video);
+  // A-B loop enforcement.
+  if (!disabled && !scrubbing && abLoop.active) {
+    const rewindTo = abLoop.check(position);
+    if (rewindTo !== undefined) player.seek(rewindTo);
+  }
   const { intro, credits } = markers();
   const skip = document.querySelector<HTMLElement>('#player-skip-intro')!, skipWasHidden = skip.hidden;
   const next = document.querySelector<HTMLElement>('#player-next-up')!, nextWasHidden = next.hidden;
   const inIntro = !disabled && !!intro && !!duration && intro.end <= duration && position >= intro.start && position < intro.end;
-  // Skipping on its own happens once per playback, so Watch it (or seeking back) plays the intro.
-  const skipNow = inIntro && autoSkipIntro && !introAutoSkipped && !scrubbing && !video.paused && !playerTransitionPending;
+  // Skipping on its own happens once per playback, respecting per-show intro skip memory.
+  const effectiveSkip = showIntroMemory.effectiveAutoSkip(autoSkipIntro, connections.active?.id, currentPlayingItem?.SeriesId);
+  const skipNow = inIntro && effectiveSkip && !introAutoSkipped && !scrubbing && !video.paused && !playerTransitionPending;
   if (skipNow && intro) { introAutoSkipped = true; player.seek(intro.end); showIntroNotice(position); }
   skip.hidden = !inIntro || skipNow;
   next.hidden = disabled || playerTransitionPending || !nextEpisode || credits === undefined || !duration || credits >= duration || position < credits || position >= duration - 0.5;
   // TV: these buttons take focus when they appear, and hand it back to the picture when they go.
-  if (layout === 'tv' && formatPanel.hidden) {
+  if (layout === 'tv' && formatPanel.hidden && proPanel.hidden && shortcutsModal.hidden) {
     for (const [control, wasHidden] of [[skip, skipWasHidden], [next, nextWasHidden]] as const) {
       if (wasHidden === control.hidden) continue;
       // A held seek keeps the picture in hand; the button takes focus when the key is let go.
@@ -452,12 +863,43 @@ function updateTransport(): void {
     }
   }
   const toggle = playerElement.querySelector<HTMLButtonElement>('[data-action="toggle-play"]')!;
-  toggle.innerHTML = icon(video.paused ? 'play' : 'pause') + '<span>Play / pause</span>';
+  const pausedFlag = String(video.paused);
+  if (toggle.dataset.paused !== pausedFlag) {
+    toggle.dataset.paused = pausedFlag;
+    toggle.innerHTML = icon(video.paused ? 'play' : 'pause') + '<span>Play / pause</span>';
+  }
 }
 for (const event of ['timeupdate', 'durationchange', 'loadedmetadata', 'play', 'pause', 'emptied']) video.addEventListener(event, updateTransport);
 video.addEventListener('ratechange', () => { document.querySelector<HTMLSelectElement>('#speed')!.value = String(video.playbackRate); });
-seekControl.addEventListener('input', () => { scrubbing = true; updateTransport(); });
-for (const event of ['blur', 'pointercancel']) seekControl.addEventListener(event, () => { scrubbing = false; updateTransport(); });
+seekControl.addEventListener('input', () => {
+  scrubbing = true;
+  updateTransport();
+  const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+  if (dur > 0) {
+    const target = Number(seekControl.value);
+    const rect = seekControl.getBoundingClientRect();
+    trickplay.renderPreview(scrubPreview, video, target, target / dur, rect, playerElement.clientWidth || window.innerWidth);
+  }
+});
+for (const event of ['blur', 'pointercancel', 'change']) seekControl.addEventListener(event, () => { scrubbing = false; hideScrubPreview(); updateTransport(); });
+// Pointer scrubbing & Trickplay preview card on the Web/Desktop timeline marker strip.
+let markerDragging = false;
+const scrubAtPointer = (event: PointerEvent, commit: boolean) => {
+  const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+  if (!dur) return;
+  const track = markerBar.querySelector<HTMLElement>('.marker-bar-track')!;
+  const rect = track.getBoundingClientRect();
+  if (rect.width <= 0) return;
+  const fraction = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+  const target = fraction * dur;
+  trickplay.renderPreview(scrubPreview, video, target, fraction, rect, playerElement.clientWidth || window.innerWidth);
+  if (commit) { player.seek(target); updateTransport(); }
+};
+markerBar.addEventListener('pointermove', event => { scrubAtPointer(event, markerDragging); });
+markerBar.addEventListener('pointerdown', event => { markerDragging = true; markerBar.setPointerCapture?.(event.pointerId); scrubAtPointer(event, true); });
+markerBar.addEventListener('pointerup', event => { if (markerDragging) { markerDragging = false; scrubAtPointer(event, true); } });
+markerBar.addEventListener('pointerleave', () => { if (!markerDragging) hideScrubPreview(); });
+markerBar.addEventListener('pointercancel', () => { markerDragging = false; hideScrubPreview(); });
 // TV: Left and Right on the timeline move as far as the skip buttons. The range's one-second step would take
 // hundreds of presses to cross a film.
 seekControl.addEventListener('keydown', event => {
@@ -495,8 +937,12 @@ document.addEventListener('keyup', event => {
   offered?.focus({ preventScroll: true });
 });
 function showFormat(show: boolean): void {
-  if (show) { cancelAutoNext(true); panelReturnFocus = document.activeElement as HTMLElement; }
-  formatPanel.hidden = !show; formatToggle.setAttribute('aria-expanded', String(show)); presentation.setPanel(show);
+  if (show) {
+    if (!proPanel.hidden) showProTools(false);
+    if (!shortcutsModal.hidden) showShortcuts(false);
+    cancelAutoNext(true); panelReturnFocus = document.activeElement as HTMLElement;
+  }
+  formatPanel.hidden = !show; formatToggle.setAttribute('aria-expanded', String(show)); presentation.setPanel(show || !proPanel.hidden || !shortcutsModal.hidden);
   // TV opens on the selected tab, so Left and Right move between tabs and Down enters it.
   const tab = show && layout === 'tv' ? formatPanel.querySelector<HTMLElement>('.playback-tabs:not([hidden]) [aria-selected="true"]:not([hidden])') : null;
   if (tab) tab.focus();
@@ -522,7 +968,7 @@ function renderEndedPlayer(): void {
   stopEndedArt?.(); stopEndedArt = card && currentAPI ? artwork.observe(playerState, currentAPI, items) : undefined;
 }
 player.onState = (state, message) => {
-  const panelWasOpen = !formatPanel.hidden;
+  const panelWasOpen = !formatPanel.hidden || !proPanel.hidden || !shortcutsModal.hidden;
   if (state === 'playing' || state === 'paused') {
     const change = playbackChange;
     if (change && change.generation === playingId && change.accountId === connections.active?.id && change.token === connections.active?.token) {
@@ -533,9 +979,12 @@ player.onState = (state, message) => {
       playbackChange = undefined;
     }
     if (playbackGeneration === playingId) playerTransitionPending = false;
+    if (state === 'playing') { dialogue.resetForNewStream(); sendTraktScrobble('start'); }
+    else sendTraktScrobble('pause');
   } else if (state === 'error' && playbackGeneration === playingId) playerTransitionPending = false;
   if (state !== 'ended') { cancelAutoNext(); playerState.classList.remove('has-next'); stopEndedArt?.(); stopEndedArt = undefined; }
-  if (state === 'error' || state === 'ended') showFormat(false);
+  if (state === 'error' || state === 'ended') { showFormat(false); showProTools(false); showShortcuts(false); hideScrubPreview(); }
+  if (state === 'ended') sendTraktScrobble('stop');
   presentation.setState(state);
   systemMedia.setState(state === 'playing' || state === 'buffering' ? 'playing' : state === 'paused' || state === 'ended' ? 'paused' : 'none');
   keepScreenAwake();
@@ -549,7 +998,12 @@ player.onState = (state, message) => {
   if (state === 'ended' && !panelWasOpen) beginAutoNext();
   if (state === 'error' || state === 'ended') restoreFocus(playerState);
 };
-player.onMethod = method => { document.querySelector('#player-method')!.textContent = method === 'DirectPlay' ? 'DIRECT PLAY' : 'HLS STREAM'; };
+player.onMethod = method => {
+  document.querySelector('#player-method')!.textContent = method === 'DirectPlay' ? 'DIRECT PLAY'
+    : method === 'Offline' ? 'OFFLINE'
+    : method === 'DirectStream' ? 'DIRECT STREAM'
+    : 'HLS STREAM';
+};
 player.onFormat = format => {
   const node = document.querySelector<HTMLElement>('#player-format-data')!;
   node.replaceChildren();
@@ -574,7 +1028,8 @@ function toast(message: string): void {
   const node = document.querySelector<HTMLElement>('#toast')!;
   statusContainer(playerElement, app, playing).append(node);
   node.textContent = message; node.hidden = false;
-  setTimeout(() => { node.hidden = true; }, 7000);
+  if (toastTimer !== undefined) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { toastTimer = undefined; node.hidden = true; }, 7000);
 }
 
 function remember(itemsToSave: MediaItem[]): void { itemsToSave.forEach(item => items.set(item.Id, item)); }
@@ -596,15 +1051,21 @@ function rail(): void {
   const searchFirst = layout !== 'tv' && !mobileNavigation.matches;
   const iconOnly = layout !== 'tv' && !mobileNavigation.matches && document.documentElement.dataset.rail === 'collapsed';
   const tooltip = (name: string) => iconOnly ? ` title="${escape(name)}"` : '';
-  const routeButton = ([name, symbol]: string[]) => `<button class="nav-item ${route.name === name ? 'active' : ''}${searchFirst && name === 'Search' ? ' rail-search' : ''}" data-action="nav" data-route="${escape(name)}" aria-label="${escape(name)}"${tooltip(name)} ${locked ? 'disabled' : ''}${route.name === name ? ' aria-current="page"' : ''}>${icon(symbol)}<span>${escape(name)}</span></button>`;
+  const isSeerrRoute = ['SeerrDetail', 'SeerrPerson', 'SeerrCollection'].includes(route.name);
+  const routeButton = ([name, symbol]: string[]) => {
+    const active = route.name === name || (name === 'Requests' && isSeerrRoute);
+    return `<button class="nav-item ${active ? 'active' : ''}${searchFirst && name === 'Search' ? ' rail-search' : ''}" data-action="nav" data-route="${escape(name)}" aria-label="${escape(name)}"${tooltip(name)} ${locked ? 'disabled' : ''}${active ? ' aria-current="page"' : ''}>${icon(symbol)}<span>${escape(name)}</span></button>`;
+  };
   const primary = navigation.slice(0, 4);
   const ordered = searchFirst ? [primary[2], primary[0], primary[1], primary[3]] : [primary[0], primary[1], primary[3]];
   const trailing = searchFirst ? '' : `<div class="nav-group mobile-primary mobile-trailing">${routeButton(primary[2])}</div>`;
   const utilities = `<div class="rail-bottom">${currentAPI?.protected ? `<div class="preview-pill"${tooltip('View only')}>${icon('shield')}<span>View only</span></div>` : ''}${routeButton(['Settings', 'settings'])}<button class="connection-button" data-action="nav" data-route="Connections" aria-label="Servers"${tooltip('Servers')} ${locked ? 'disabled' : ''}${route.name === 'Connections' ? ' aria-current="page"' : ''}><span class="avatar">${escape(account?.name.slice(0, 1).toUpperCase() ?? '+')}</span><span><strong>${escape(account?.name ?? 'Your connection')}</strong><small>${escape(account?.serverName ?? 'Connect to Jellyfin')}</small></span>${icon('connection')}</button></div>`;
+  const pinned = account ? homeCustom.getPinned(account.id) : [];
+  const pinnedGroup = pinned.length ? `<div class="nav-group nav-pinned"><span class="nav-group-label">Pinned</span>${pinned.map(filter => `<button class="nav-item" data-action="open-pinned" data-id="${escape(filter.id)}" aria-label="${escape(filter.name)}"${tooltip(filter.name)} ${locked ? 'disabled' : ''}>${icon('pin')}<span>${escape(filter.name)}</span></button>`).join('')}</div>` : '';
   const collapsed = document.documentElement.dataset.rail === 'collapsed';
   const toggle = layout === 'tv' || !account ? '' : `<button class="icon-button rail-toggle" data-action="toggle-rail" aria-label="${collapsed ? 'Expand sidebar' : 'Collapse sidebar'}" title="${collapsed ? 'Expand sidebar' : 'Collapse sidebar'}" aria-expanded="${!collapsed}">${icon('sidebar')}<span>${collapsed ? 'Expand sidebar' : 'Collapse sidebar'}</span></button>`;
   if (layout === 'tv') document.querySelector('#rail')!.innerHTML = tvTabBar(!!locked);
-  else document.querySelector('#rail')!.innerHTML = `<div class="rail-head"><button class="brand" data-action="nav" data-route="Home" aria-label="Reel home"${tooltip('Reel home')} ${locked ? 'disabled' : ''}><img src="./brand/mark.svg" alt="" /><span>Reel</span></button>${toggle}</div>${account ? `<nav aria-label="Main navigation"><div class="nav-group mobile-primary">${ordered.map(routeButton).join('')}</div><button class="nav-item mobile-more-toggle ${navigation.slice(4).some(([name]) => name === route.name) || ['Settings', 'Connections'].includes(route.name) ? 'active' : ''}" data-action="toggle-more" aria-label="More" aria-controls="mobile-more-menu" aria-expanded="false" aria-haspopup="dialog" ${locked ? 'disabled' : ''}><span class="more-glyph" aria-hidden="true">${icon('more')}</span><span>More</span></button>${trailing}<div id="mobile-more-menu" class="mobile-more-menu" aria-label="More destinations"><header class="mobile-more-header"><h2>More</h2>${button('close-more', 'Close more destinations', 'close', 'icon-button')}</header><div class="nav-group"><span class="nav-group-label">Explore</span>${navigation.slice(4, 8).map(routeButton).join('')}</div><div class="nav-group nav-utility">${navigation.slice(8).map(routeButton).join('')}</div>${utilities}</div></nav>` : utilities}`;
+  else document.querySelector('#rail')!.innerHTML = `<div class="rail-head"><button class="brand" data-action="nav" data-route="Home" aria-label="Reel home"${tooltip('Reel home')} ${locked ? 'disabled' : ''}><img src="./brand/mark.svg" alt="" /><span>Reel</span></button>${toggle}</div>${account ? `<nav aria-label="Main navigation"><div class="nav-group mobile-primary">${ordered.map(routeButton).join('')}</div><button class="nav-item mobile-more-toggle ${navigation.slice(4).some(([name]) => name === route.name) || isSeerrRoute || ['Settings', 'Connections'].includes(route.name) ? 'active' : ''}" data-action="toggle-more" aria-label="More" aria-controls="mobile-more-menu" aria-expanded="false" aria-haspopup="dialog" ${locked ? 'disabled' : ''}><span class="more-glyph" aria-hidden="true">${icon('more')}</span><span>More</span></button>${trailing}<div id="mobile-more-menu" class="mobile-more-menu" aria-label="More destinations"><header class="mobile-more-header"><h2>More</h2>${button('close-more', 'Close more destinations', 'close', 'icon-button')}</header><div class="nav-group"><span class="nav-group-label">Explore</span>${navigation.slice(4, 8).map(routeButton).join('')}</div><div class="nav-group nav-utility">${navigation.slice(8).map(routeButton).join('')}</div>${pinnedGroup}${utilities}</div></nav>` : utilities}`;
   syncMobileNavigation();
   if (focusedLabel) {
     const target = [...document.querySelectorAll<HTMLButtonElement>('#rail button[aria-label]')].find(control => control.getAttribute('aria-label') === focusedLabel);
@@ -622,7 +1083,7 @@ function tvTabBar(locked: boolean): string {
   const account = connections.active;
   const category = route.name === 'Library' && !route.parent ? route.filter : undefined;
   const section = route.name === 'Library' && !route.parent ? category === 'Movies' ? 'Movies' : category === 'Series' ? 'Series' : 'Library'
-    : navigation.slice(4).some(([name]) => name === route.name) ? 'More' : route.name;
+    : navigation.slice(4).some(([name]) => name === route.name) || ['SeerrDetail', 'SeerrPerson', 'SeerrCollection'].includes(route.name) ? 'More' : route.name;
   if (['Home', 'Movies', 'Series', 'Library', 'Search', 'Favorites', 'More', 'Settings', 'Connections'].includes(section)) tvSection = section;
   const disabled = locked ? ' disabled' : '';
   const tab = (key: string, attributes: string, label = key, cls = 'nav-item') => `<button class="${cls}${tvSection === key ? ' active tv-current' : ''}" ${attributes} aria-label="${escape(label)}"${section === key && key !== 'More' ? ' aria-current="page"' : ''}${disabled}><span>${escape(label)}</span></button>`;
@@ -796,7 +1257,7 @@ async function navigate(next: Route, push = true, preserveDetail = false): Promi
     ? content.querySelector<HTMLDetailsElement>('#browse-filter-panel')?.open ?? browseFiltersExpanded : false;
   if (searchTimer) { clearTimeout(searchTimer); searchTimer = undefined; }
   const earlier = backStack.length;
-  if (push && (route.name !== next.name || route.item !== next.item || route.parent !== next.parent)) {
+  if (push && (route.name !== next.name || route.item !== next.item || route.seerrKind !== next.seerrKind || route.parent !== next.parent)) {
     const homeControl = layout === 'tv' && route.name === 'Home' && document.activeElement instanceof HTMLElement && content.contains(document.activeElement)
       ? document.activeElement.closest<HTMLElement>('[data-action][data-id]') : null;
     const homeShelf = homeControl?.closest<HTMLElement>('.shelf');
@@ -810,7 +1271,7 @@ async function navigate(next: Route, push = true, preserveDetail = false): Promi
     route = { ...route, scrollY: window.scrollY, ...detailReturn, ...(layout === 'tv' && route.name === 'Home' ? { homeFocus } : {}), ...(browser.state ? { focus: captureBrowseFocus(content) } : {}) };
     backStack.push(route);
   }
-  browser.close(); watchedActions.cancel(); closeBrowseReset(); searchDraft++;
+  browser.close(); watchedActions.cancel(); closeBrowseReset(); closeSeerrIssueModal(false); searchDraft++;
   if (next.name !== 'Connections') replaceSavedPending = false;
   route = next;
   homeEpisodeState = undefined;
@@ -818,7 +1279,7 @@ async function navigate(next: Route, push = true, preserveDetail = false): Promi
   const generation = ++routeGeneration;
   const signal = routeController.signal;
   stopArt?.(); artwork.cancelPending();
-  if (!connections.active && !['Connections', 'Settings'].includes(route.name)) route = { name: 'Connections' };
+  if (!connections.active && !['Connections', 'Settings', 'Source'].includes(route.name)) route = { name: 'Connections' };
   if (connections.active) pendingLink = undefined;
   // Signed out, the sign-in screen is the page itself and has no address of its own.
   screens?.show(!connections.active && route.name === 'Connections' ? { name: 'Home' } : route, backStack.length > earlier);
@@ -827,6 +1288,11 @@ async function navigate(next: Route, push = true, preserveDetail = false): Promi
   if (route.name === 'Settings') { renderSettings(); window.scrollTo(0, route.scrollY ?? 0); settleTVFocus(); return; }
   if (offline) void refreshDownloads();
   if (route.name === 'Downloads') { renderDownloads(); window.scrollTo(0, route.scrollY ?? 0); return; }
+  if (route.name === 'Requests') { await requestsScreen(generation, signal); window.scrollTo(0, route.scrollY ?? 0); settleTVFocus(); return; }
+  if (route.name === 'SeerrDetail') { await seerrDetailScreen(Number(route.item), route.seerrKind ?? 'movie', generation, signal); window.scrollTo(0, route.scrollY ?? 0); settleTVFocus(); return; }
+  if (route.name === 'SeerrPerson') { await seerrPersonScreen(Number(route.item), generation, signal); window.scrollTo(0, route.scrollY ?? 0); settleTVFocus(); return; }
+  if (route.name === 'SeerrCollection') { await seerrCollectionScreen(Number(route.item), generation, signal); window.scrollTo(0, route.scrollY ?? 0); settleTVFocus(); return; }
+  if (route.name === 'Source') { await sourceScreen(generation, signal); window.scrollTo(0, route.scrollY ?? 0); settleTVFocus(); return; }
   loading();
   window.scrollTo(0, 0);
   try {
@@ -842,6 +1308,7 @@ async function navigate(next: Route, push = true, preserveDetail = false): Promi
         renderDetail();
       } else await details(route.item!, generation, signal);
     }
+    else if (route.name === 'Person') await personScreen(route.item!, route.personName, generation, signal);
     else if (route.name === 'Live TV') await liveTV(generation, signal);
     else if (route.name === 'Devices') await devices(generation, signal);
     else await library();
@@ -1049,20 +1516,71 @@ function renderHomeBase(base: MediaItem[][], state: HomeEpisodeState, baseFailur
   // Phones have no sidebar, so Home carries the mark over its artwork, as on iPhone. Wider layouts hide it.
   const hero = `<section class="hero"><div class="home-brand" aria-hidden="true"><img src="./brand/mark.svg" alt="" /><span>Reel</span></div><div class="hero-stage">${homeHero(featured)}</div>${selector}</section>`;
   const notice = baseFailure ? '<div class="inline-notice">Some rows could not load. ' + button('retry', 'Retry', undefined, 'text-button') + '</div>' : '';
-  const rows = `${shelf('Continue watching', 'Your place, saved', resume, true)}${shelf('Up next', 'The next episode', next, true, '', false)}${shelf('Recently added movies', 'Movie night', movies)}${homeEpisodeSlot(state)}${shelf('Recently added series', 'Find your next series', shows)}`;
+  const seerrCfg = connections.active ? seerrStore.get(connections.active.id) : undefined;
+  const rowMap: Record<string, string> = {
+    continue: shelf('Continue watching', 'Your place, saved', resume, true),
+    upNext: shelf('Up next', 'The next episode', next, true, '', false),
+    movies: shelf('Recently added movies', 'Movie night', movies),
+    episodes: homeEpisodeSlot(state),
+    series: shelf('Recently added series', 'Find your next series', shows),
+    seerrTrending: seerrCfg ? `<section class="shelf" data-seerr-home-shelf hidden><header><h2>Trending on Seerr</h2>${button('nav', 'Explore Requests', undefined, 'text-button', 'data-route="Requests"')}</header><div class="shelf-track" data-seerr-home-track></div></section>` : ''
+  };
+  const customOrder = homeCustom.getRows(Boolean(seerrCfg));
+  const pinnedFilters = connections.active ? homeCustom.getPinned(connections.active.id) : [];
+  const pinnedSlots = pinnedFilters.map(filter => `<section class="shelf" data-pinned-shelf="${escape(filter.id)}" hidden><header><h2>${escape(filter.name)}</h2>${button('open-pinned', 'See all', undefined, 'text-button', `data-id="${escape(filter.id)}"`)}</header><div class="shelf-track" data-pinned-track></div></section>`).join('');
+  const rows = customOrder.filter(row => !row.hidden).map(row => rowMap[row.id] ?? '').join('') + pinnedSlots;
   if (layout === 'tv') {
     // TV: the hero describes whatever is focused over a full-screen backdrop, and rows start in the lower half.
     // The tab bar replaces the category chips and the featured choices.
     show(`<div class="tv-home" data-row="-1"><div class="tv-backdrop" aria-hidden="true"><img alt="" /><img alt="" /></div><section class="hero" data-tv-pin="top"><div class="hero-stage">${homeHero(featured)}</div></section>${notice}${rows}</div>`);
     content.querySelectorAll<HTMLElement>('.tv-home .shelf').forEach(row => { row.dataset.tvPin = ''; });
     spotlightID = featured.Id; fitTVHero(); showTVBackdrop(featured);
-  } else show(`${hero}${categories}${notice}${rows}<footer class="page-footer"><span>Reel</span><span>Your library, ready to play.</span></footer>`);
+  } else show(`${hero}${categories}${notice}${rows}<footer class="page-footer"><span>Reel</span><span>Your library, ready to play.</span>${button('customize-home', 'Customize Home', undefined, 'text-button')}</footer>`);
   renderHomeEpisodes(state);
+  if (pinnedFilters.length) void loadPinnedHomeShelves(pinnedFilters, state.generation, state.signal);
+  if (seerrCfg && customOrder.some(r => r.id === SEERR_HOME_ROW.id && !r.hidden)) void loadSeerrHomeShelf(seerrCfg, state.generation, state.signal);
   if (layout === 'tv' && (document.activeElement === document.body || document.activeElement === content) && !restoreHomeReturnFocus()) {
     const waiting = route.homeFocus?.shelf === 'New episodes' && state.status === 'loading'
       ? content.querySelector<HTMLElement>('[data-action="refresh-episodes"]') : null;
     if (waiting) { state.returnFocusAnchor = waiting; waiting.focus({ preventScroll: true }); }
     else content.querySelector<HTMLButtonElement>('.hero [data-action="play"], .hero [data-action="detail"]')?.focus({ preventScroll: true });
+  }
+}
+
+async function loadSeerrHomeShelf(cfg: SeerrConfig, generation: number, signal: AbortSignal): Promise<void> {
+  try {
+    const client = new SeerrClient(cfg.server, cfg.apiKey, config.previewMode);
+    const data = await client.discover('', 1, signal);
+    if (isClosing() || signal.aborted || generation !== routeGeneration || route.name !== 'Home') return;
+    const list = data.results.slice(0, 14);
+    if (!list.length) return;
+    const slot = content.querySelector<HTMLElement>('[data-seerr-home-shelf]');
+    const track = slot?.querySelector<HTMLElement>('[data-seerr-home-track]');
+    if (!slot || !track) return;
+    track.innerHTML = list.map(item => seerrPosterCardHTML(item, client, { showCta: false })).join('');
+    slot.hidden = false;
+  } catch { /* Seerr Home shelf degrades quietly when Seerr is unreachable. */ }
+}
+
+async function loadPinnedHomeShelves(filters: PinnedSmartFilter[], generation: number, signal: AbortSignal): Promise<void> {
+  const client = currentAPI;
+  if (!client) return;
+  for (const filter of filters) {
+    if (isClosing() || signal.aborted || generation !== routeGeneration || route.name !== 'Home') return;
+    const spec = libraryRequest(filter.scope, filter.choices, filter.query, 0, 12);
+    if (!spec.canLoad) continue;
+    try {
+      const page = await client.page(spec.path, spec.query, signal);
+      if (isClosing() || signal.aborted || generation !== routeGeneration || route.name !== 'Home') return;
+      if (!page.Items.length) continue;
+      remember(page.Items);
+      const slot = content.querySelector<HTMLElement>(`[data-pinned-shelf="${CSS.escape(filter.id)}"]`);
+      const track = slot?.querySelector<HTMLElement>('[data-pinned-track]');
+      if (!slot || !track) continue;
+      track.innerHTML = page.Items.map(item => card(item, false, false)).join('');
+      slot.hidden = false;
+      hydrate();
+    } catch { /* Pinned shelves degrade quietly if a filter or genre was removed on the server. */ }
   }
 }
 
@@ -1102,6 +1620,12 @@ async function library(): Promise<void> {
   await browser.open({ account: { server: account.server, userId: account.userId }, owner: browseOwner(), scope,
     query: route.query ?? '', title, session: String(connections.revision), restore: route.scrollY !== undefined, clearFilters: route.clearFilters, newestEpisodes: route.intent === 'newest-episodes' }, provider);
   if (generation !== routeGeneration) return;
+  if (pendingPinnedFilter && pendingPinnedFilter.id === route.pinnedId) {
+    const pinned = pendingPinnedFilter;
+    pendingPinnedFilter = undefined;
+    await browser.change(pinned.choices);
+    if (generation !== routeGeneration) return;
+  }
   route.clearFilters = undefined;
   if (route.scrollY !== undefined) window.scrollTo(0, route.scrollY);
   if (route.focus) { const restored = restoreBrowseFocus(content, route.focus); if (restored === 'removed') toast('That title is no longer in this view.'); }
@@ -1128,10 +1652,61 @@ function renderBrowse(): void {
   browseFiltersExpanded = content.querySelector<HTMLDetailsElement>('#browse-filter-panel')?.open ?? browseFiltersExpanded;
   // A view opened from the navigation is a root: phones and tablets drop its Back button, like any tab.
   const root = !route.parent && route.intent !== 'newest-episodes';
-  show(libraryHTML(state, api().protected, item => artworkHTML(item, 'poster', state.choices.view === 'list' ? 180 : 500), browseFiltersExpanded, layout === 'tv' ? tvKeyboard(state.entry.query) : '', root));
+  show(libraryHTML(state, api().protected, item => artworkHTML(item, 'poster', state.choices.view === 'list' ? 180 : 500), browseFiltersExpanded, layout === 'tv' ? tvKeyboard(state.entry.query) : '', root, layout === 'tv'));
   syncFilterSheet();
   window.scrollTo(scroll.x, scroll.y);
   if (restoreBrowseFocus(content, captured) === 'removed') toast('That title is no longer in this view.');
+  if (state.entry.scope.kind === 'search' && state.entry.query.trim() && !state.loading && !state.error) {
+    const query = state.entry.query.trim();
+    const hasLibraryResults = state.page.items.length > 0;
+    const seerrCfg = connections.active ? seerrStore.get(connections.active.id) : undefined;
+    if (!hasLibraryResults) {
+      void populateSearchSeerrPrompt(query, routeGeneration, routeController.signal, false);
+    } else if (seerrCfg) {
+      const pageEl = content.querySelector<HTMLElement>('.browse-page');
+      if (pageEl && !pageEl.querySelector('#search-seerr-prompt')) {
+        const slot = document.createElement('div');
+        slot.id = 'search-seerr-prompt';
+        slot.className = 'search-seerr-prompt search-seerr-below';
+        pageEl.append(slot);
+      }
+      void populateSearchSeerrPrompt(query, routeGeneration, routeController.signal, true);
+    }
+  }
+}
+async function populateSearchSeerrPrompt(query: string, generation: number, signal: AbortSignal, hasLibraryMatches = false): Promise<void> {
+  const slot = content.querySelector<HTMLElement>('#search-seerr-prompt');
+  if (!slot || !connections.active) return;
+  const seerrCfg = seerrStore.get(connections.active.id);
+  if (!seerrCfg) {
+    if (!hasLibraryMatches) {
+      slot.innerHTML = `<div class="seerr-inline-card"><p>Not in your library? Connect Jellyseerr or Overseerr to request titles.</p>${button('nav', 'Set up Requests', 'request', 'button quiet', 'data-route="Requests"')}</div>`;
+    }
+    return;
+  }
+  slot.innerHTML = '<p class="field-note" role="status">Checking Seerr for titles to request…</p>';
+  try {
+    const client = new SeerrClient(seerrCfg.server, seerrCfg.apiKey, config.previewMode);
+    const data = await client.discover(query, 1, signal);
+    if (isClosing() || signal.aborted || generation !== routeGeneration || !slot.isConnected) return;
+    const matches = data.results.slice(0, 6);
+    if (!matches.length) { slot.innerHTML = ''; return; }
+    const protectedNote = client.protected ? '<p class="field-note">Requests are off in view-only mode.</p>' : '';
+    const heading = hasLibraryMatches ? 'Also on Seerr' : 'Request on Seerr';
+    slot.innerHTML = `<div class="seerr-inline-card"><h3>${escape(heading)}</h3>${protectedNote}<div class="seerr-inline-grid">${matches.map(item => {
+      const kind: SeerrMediaKind = item.mediaType === 'tv' ? 'tv' : 'movie';
+      const status = seerrMediaStatusLabel(item.mediaInfo?.status);
+      const already = (item.mediaInfo?.status ?? 1) >= 2 && (item.mediaInfo?.status ?? 1) <= 5;
+      const jfId = seerrPreferredJellyfinId(item.mediaInfo);
+      const poster = seerrPosterUrl(item.posterPath);
+      const actionBtn = jfId
+        ? `<button type="button" class="button quiet" data-action="detail" data-id="${escape(jfId)}">${icon('play')}<span>Watch</span></button>`
+        : `<button type="button" class="button quiet" data-action="seerr-request" data-id="${item.id}" data-kind="${kind}"${client.protected || already ? ' disabled' : ''}>${already ? escape(status) : 'Request'}</button>`;
+      return `<article class="seerr-mini-card"><button type="button" class="seerr-mini-main" data-action="seerr-open-detail" data-id="${item.id}" data-kind="${kind}">${poster ? `<img src="${escape(poster)}" alt="" loading="lazy" />` : `<span class="seerr-mini-art">${icon('request')}</span>`}<div><strong>${escape(seerrDisplayTitle(item))}</strong><small>${escape([seerrYear(item), kind === 'tv' ? 'Series' : 'Movie', status].filter(Boolean).join(' · '))}</small></div></button>${actionBtn}</article>`;
+    }).join('')}</div></div>`;
+  } catch {
+    if (slot.isConnected && generation === routeGeneration) slot.innerHTML = '';
+  }
 }
 browser.onChange = renderBrowse;
 function syncWatchedDialog(): void {
@@ -1180,9 +1755,11 @@ function closeBrowseReset(): void {
   if (resetReturn?.isConnected) resetReturn.focus({ preventScroll: true }); resetReturn = null;
 }
 async function finishWatchedDialog(): Promise<void> {
-  const changed = watchedActions.acceptedItems.length > 0, focus = dialogReturnIdentity, returnOwner = browseOwner();
+  const accepted = [...watchedActions.acceptedItems], value = watchedActions.plan?.value;
+  const changed = accepted.length > 0, focus = dialogReturnIdentity, returnOwner = browseOwner();
   watchedActions.cancel();
   if (!changed) return;
+  if (value === true) void autoDeleteDownloadsForItems(accepted.map(item => item.Id));
   if (browser.state) await browser.load('refresh');
   else if (route.name === 'Details' && detail) {
     const provider = api(), owner = browseOwner(), signal = routeController.signal, statusRead = ++detailStatusRead;
@@ -1207,6 +1784,19 @@ async function finishWatchedDialog(): Promise<void> {
   if (browseOwner() === returnOwner) restoreBrowseFocus(content, focus);
 }
 
+async function personScreen(id: string, knownName: string | undefined, generation: number, signal: AbortSignal): Promise<void> {
+  const [personItem, filmography] = await Promise.all([
+    api().item(id, signal).catch(() => undefined),
+    api().personItems(id, signal)
+  ]);
+  if (isClosing() || signal.aborted || generation !== routeGeneration) return;
+  const displayName = personItem?.Name || knownName || 'Cast & crew';
+  const list = Array.isArray(filmography.Items) ? filmography.Items : [];
+  remember(list);
+  const portrait = personItem?.ImageTags?.Primary ? artworkHTML(personItem, 'poster', 400, 'person-portrait') : `<span class="person-initials" aria-hidden="true">${escape(displayName.slice(0, 1).toUpperCase())}</span>`;
+  show(`<section class="person-page" aria-label="${escape(displayName)}"><header class="person-header">${button('back', 'Back', 'back', 'button quiet')}<div class="person-hero">${portrait}<div class="person-copy"><span class="eyebrow">Library filmography</span><h1>${escape(displayName)}</h1>${personItem?.Overview ? `<p class="person-bio">${escape(personItem.Overview)}</p>` : ''}<p class="field-note">${list.length} ${list.length === 1 ? 'title' : 'titles'} in your library</p></div></div></header>${list.length ? `<div class="media-grid browse-grid" aria-label="Filmography">${list.map(item => card(item, false, false)).join('')}</div>` : empty('No titles found.', 'No movies or series featuring this person were found in your library.')}</section>`);
+}
+
 async function details(id: string, generation: number, signal: AbortSignal): Promise<void> {
   const fetched = await api().item(id, signal);
   if (isClosing() || signal.aborted || generation !== routeGeneration) return;
@@ -1228,8 +1818,116 @@ async function details(id: string, generation: number, signal: AbortSignal): Pro
   if (isClosing() || signal.aborted || generation !== routeGeneration) return;
   detail = item; selectedMediaSource = item.MediaSources?.[0]?.Id ?? ''; selectedAudio = ''; selectedSubtitle = ''; trackMenuOpen = false;
   seasonLoading = false; seasons = loadedSeasons; selectedSeason = initialSeason; episodes = loadedEpisodes; similarItems = []; nextUp = loadedNextUp;
+  detailSeerrItem = undefined; detailSeerrRatings = undefined; detailSeerrCollection = undefined;
   remember(loadedNextUp ? [item, loadedNextUp] : [item]); renderDetail();
   if (layout !== 'tv' && (item.Type === 'Movie' || item.Type === 'Series')) void loadSimilar(item.Id, generation, signal);
+  if (connections.active && (item.Type === 'Movie' || item.Type === 'Series')) void loadDetailSeerrBridge(item, generation, signal);
+}
+
+async function loadDetailSeerrBridge(item: MediaItem, generation: number, signal: AbortSignal): Promise<void> {
+  const account = connections.active;
+  if (!account) return;
+  const cfg = seerrStore.get(account.id);
+  const tid = tmdbId(item);
+  if (!cfg || !tid) return;
+  const kind: SeerrMediaKind = item.Type === 'Series' ? 'tv' : 'movie';
+  const client = new SeerrClient(cfg.server, cfg.apiKey, config.previewMode);
+  const [detailRes, ratingsRes] = await Promise.allSettled([
+    client.detail(tid, kind, signal),
+    client.ratings(tid, kind, signal)
+  ]);
+  if (isClosing() || signal.aborted || generation !== routeGeneration || detail?.Id !== item.Id) return;
+  detailSeerrItem = detailRes.status === 'fulfilled' ? detailRes.value : undefined;
+  detailSeerrRatings = ratingsRes.status === 'fulfilled' ? ratingsRes.value : undefined;
+  if (kind === 'movie' && detailSeerrItem?.collection?.id) {
+    const col = await client.collection(detailSeerrItem.collection.id, signal).catch(() => undefined);
+    if (isClosing() || signal.aborted || generation !== routeGeneration || detail?.Id !== item.Id) return;
+    detailSeerrCollection = col;
+  }
+  renderDetailSeerrBridge();
+}
+
+function missingSeriesSeasonsFromSeerr(seerrShow: SeerrTitle | undefined, ownedSeasons: MediaItem[]): number[] {
+  if (!seerrShow || !Array.isArray(seerrShow.seasons)) return [];
+  const owned = new Set(ownedSeasons.map(s => s.IndexNumber).filter((n): n is number => typeof n === 'number' && n > 0));
+  const unavailable = seerrUnavailableSeasons(seerrShow, false);
+  const missing: number[] = [];
+  for (const s of seerrShow.seasons) {
+    if (s.seasonNumber <= 0) continue;
+    if (owned.has(s.seasonNumber) || unavailable.has(s.seasonNumber)) continue;
+    missing.push(s.seasonNumber);
+  }
+  return missing;
+}
+
+function renderDetailSeerrBridge(): void {
+  if (!detail || !connections.active) return;
+  const cfg = seerrStore.get(connections.active.id);
+  if (!cfg) return;
+  const client = new SeerrClient(cfg.server, cfg.apiKey, config.previewMode);
+  const ratingsHost = content.querySelector<HTMLElement>('#detail-seerr-ratings');
+  if (ratingsHost) ratingsHost.innerHTML = seerrRatingsBadgesHTML(detailSeerrRatings);
+
+  const actionHost = content.querySelector<HTMLElement>('#detail-seerr-action');
+  if (actionHost && detailSeerrItem?.mediaInfo?.id) {
+    const blocked = api().protected || client.protected;
+    actionHost.innerHTML = `<button type="button" class="button glass" data-action="detail-seerr-issue"${blocked ? ' disabled title="Issue reporting is off in view-only mode"' : ''}>${icon('flag')}<span>Report issue</span></button>`;
+  }
+
+  const notesEl = content.querySelector<HTMLElement>('.detail-notes');
+  if (notesEl) {
+    notesEl.querySelector('#detail-seerr-banner')?.remove();
+    if (detail.Type === 'Series' && detailSeerrItem) {
+      const missing = missingSeriesSeasonsFromSeerr(detailSeerrItem, seasons);
+      if (missing.length) {
+        const label = missing.length === 1 ? `Season ${missing[0]} is` : `Seasons ${missing.join(', ')} are`;
+        const wrap = document.createElement('div');
+        wrap.id = 'detail-seerr-banner';
+        wrap.innerHTML = `<div class="seerr-bridge-banner"><div><strong>Missing seasons available on Seerr</strong><p>${escape(label)} not in your library yet.</p></div><div class="actions"><button type="button" class="button primary" data-action="detail-seerr-request-missing" data-id="${detailSeerrItem.id}" data-seasons="${missing.join(',')}"${client.protected ? ' disabled title="Requests are off in view-only mode"' : ''}>${icon('request')}<span>Request missing</span></button><button type="button" class="button quiet" data-action="seerr-open-detail" data-id="${detailSeerrItem.id}" data-kind="tv">Open in Seerr</button></div></div>`;
+        notesEl.append(wrap);
+      }
+    }
+  }
+
+  const bodyEl = content.querySelector<HTMLElement>('.detail-body');
+  if (bodyEl) {
+    bodyEl.querySelector('#detail-seerr-collection')?.remove();
+    if (detail.Type === 'Movie' && detailSeerrCollection && detailSeerrCollection.parts?.length) {
+      const parts = detailSeerrCollection.parts;
+      const ownedCount = parts.filter(p => (p.mediaInfo?.status ?? 1) === 5).length;
+      const missingCount = parts.filter(p => (p.mediaInfo?.status ?? 1) < 2).length;
+      const colWrap = document.createElement('div');
+      colWrap.id = 'detail-seerr-collection';
+      colWrap.innerHTML = `<section class="seerr-collection-banner"><div><span class="eyebrow">Franchise collection</span><h3>Part of ${escape(detailSeerrCollection.name)}</h3><p>${ownedCount} of ${parts.length} available on your server${missingCount ? ` · ${missingCount} missing` : ''}</p></div><div class="actions">${button('seerr-open-collection', 'View collection', 'layers', 'button quiet', `data-id="${detailSeerrCollection.id}"`)}${missingCount ? `<button type="button" class="button primary" data-action="seerr-request-collection-missing" data-id="${detailSeerrCollection.id}"${client.protected ? ' disabled title="Requests are off in view-only mode"' : ''}>Request all missing</button>` : ''}</div></section>`;
+      const notesNode = bodyEl.querySelector('.detail-notes');
+      if (notesNode) notesNode.insertAdjacentElement('afterend', colWrap);
+      else bodyEl.prepend(colWrap);
+    }
+  }
+}
+
+function showSeerrIssueModal(mediaId: number, title: string, isSeries: boolean): void {
+  closeSeerrIssueModal(false);
+  seerrIssueModalReturn = document.activeElement as HTMLElement | null;
+  const layer = document.createElement('div');
+  layer.id = 'seerr-issue-layer';
+  layer.innerHTML = `<div class="browse-modal-backdrop"><section id="seerr-issue-dialog" class="browse-modal" role="dialog" aria-modal="true" aria-labelledby="seerr-issue-title"><h2 id="seerr-issue-title">Report issue to Seerr</h2><p>${escape(title)}</p><form id="seerr-issue-modal-form" class="inline-source-form" data-media-id="${mediaId}"><label>Issue type<select name="issueType"><option value="1">Video</option><option value="2">Audio</option><option value="3">Subtitles</option><option value="4">Other</option></select></label>${isSeries ? '<label>Season (optional)<input name="problemSeason" type="number" min="0" max="99" value="0" /></label><label>Episode (optional)<input name="problemEpisode" type="number" min="0" max="999" value="0" /></label>' : ''}<label>Details<textarea name="message" rows="3" maxlength="500" placeholder="Describe the video, audio, or subtitle issue…" required></textarea></label><div class="actions"><button type="button" class="button quiet" data-action="seerr-issue-modal-close">Cancel</button><button type="submit" class="button primary">Send report</button></div></form></section></div>`;
+  app.append(layer);
+  content.setAttribute('aria-hidden', 'true');
+  document.querySelector('#rail')!.setAttribute('aria-hidden', 'true');
+  restoreFocus(layer);
+}
+
+function closeSeerrIssueModal(returnFocus = true): void {
+  const layer = document.querySelector('#seerr-issue-layer');
+  if (!layer) return;
+  layer.remove();
+  if (!playing && photoElement.hidden && !watchedActions.plan && !document.querySelector('#browse-reset-layer')) {
+    content.removeAttribute('aria-hidden');
+    document.querySelector('#rail')!.removeAttribute('aria-hidden');
+  }
+  if (returnFocus && seerrIssueModalReturn?.isConnected) seerrIssueModalReturn.focus({ preventScroll: true });
+  seerrIssueModalReturn = null;
 }
 
 // The episode a series continues with. Some servers answer for every series at once, so the answer is
@@ -1295,11 +1993,25 @@ function renderDetail(): void {
   const shownTrackMenu = content.querySelector<HTMLDetailsElement>('#track-menu');
   if (shownTrackMenu?.dataset.id === item.Id) trackMenuOpen = shownTrackMenu.open;
   const trackMenu = trackFields ? `<details class="detail-menu track-menu" id="track-menu" data-id="${escape(item.Id)}"${trackMenuOpen ? ' open' : ''}><summary class="button glass" tabindex="0" aria-label="${trackLabel}">${icon('captions')}<span class="label-full">${trackLabel}</span><span class="label-short" aria-hidden="true">${trackShortLabel}</span></summary><div class="detail-menu-panel track-options"><h2 class="sheet-title" aria-hidden="true">${trackLabel}</h2>${trackFields}</div></details>` : '';
+  const seriesRandomButton = item.Type === 'Series' && seasons.length ? button('random-episode', 'Random episode', 'shuffle', 'button glass', `data-id="${escape(item.Id)}"`) : '';
+  const seriesDownloadMenu = offline && item.Type === 'Series' && seasons.length
+    ? api().protected
+      ? `<button class="button glass" disabled title="Downloads are off in view-only mode">${icon('download')}<span>Download next 3</span></button>`
+      : `<details class="detail-menu" id="series-download-menu"><summary class="button glass" tabindex="0">${icon('download')}<span>Download next 3</span></summary><div class="detail-menu-panel"><h2 class="sheet-title" aria-hidden="true">Download next 3 unwatched</h2><p class="field-note">Queues up to 3 next unwatched episodes for offline viewing.</p>${DOWNLOAD_SIZES.map(size => `<button class="button quiet download-size" data-action="download-next-unwatched" data-size="${size.id}"><span>${escape(size.title)}</span><small>${escape(perHour(size.videoBitRate))}</small></button>`).join('')}</div></details>`
+    : '';
+  const externalMenu = availableExternalPlayers.length && !isFolder && !['Series', 'Book', 'Photo'].includes(item.Type ?? '')
+    ? `<details class="detail-menu" id="external-player-menu"><summary class="button glass" tabindex="0">${icon('external')}<span>External player</span></summary><div class="detail-menu-panel"><h2 class="sheet-title" aria-hidden="true">Open externally</h2>${availableExternalPlayers.map(playerId => `<button class="button quiet" data-action="detail-external-player" data-player="${escape(playerId)}" data-id="${escape(item.Id)}">${icon('external')}<span>Open in ${escape(EXTERNAL_PLAYER_LABELS[playerId])}</span></button>`).join('')}</div></details>`
+    : '';
+  const traktCfg = traktStore.load();
+  const traktButton = traktCfg && (item.Type === 'Movie' || item.Type === 'Series')
+    ? `<button class="button glass" data-action="trakt-watchlist-add" data-id="${escape(item.Id)}"${api().protected || !history ? ' disabled title="Trakt changes are off in Private viewing or view-only mode"' : ''}>${icon('add')}<span>Trakt watchlist</span></button>`
+    : '';
   remember(episodes);
-  show(`<section class="detail-hero${item.Type === 'Series' ? ' detail-series' : ''}">${artworkHTML(item, 'backdrop', 1920)}<div class="detail-shade"></div>${button('back', 'Back', 'back', 'button glass detail-back')}<div class="detail-intro">${artworkHTML(item, 'poster', 600, 'detail-poster')}<div class="detail-heading">${genres ? `<span class="eyebrow">${escape(genres)}</span>` : ''}<h1>${escape(item.Name)}</h1><p class="hero-meta">${factsHTML(item, true)}</p>${overview}<div class="actions">${playButton}${resumable ? button('start-over', 'Restart', 'restart', 'button glass', `data-id="${escape(item.Id)}"`) : ''}${layout === 'tv' && upcoming && seasons.length ? button('tv-episodes', 'Episodes', 'library', 'button glass') : ''}<button class="button glass" data-action="favorite" aria-pressed="${favorite}"${disabled('favorite')}>${icon('heart').replace('<svg', `<svg class="${favorite ? 'is-on' : ''}"`)}<span>Favorite</span></button>${watchedControl}${offline && downloadable(item) ? `<div id="download-control" class="download-control">${downloadControlHTML(item)}</div>` : ''}${trackMenu}</div></div></div></section><section class="detail-body"><div class="detail-notes">${notes}</div>${item.Type === 'Series' ? `<section class="episodes" data-tv-group>${layout === 'tv'
+  show(`<section class="detail-hero${item.Type === 'Series' ? ' detail-series' : ''}">${artworkHTML(item, 'backdrop', 1920)}<div class="detail-shade"></div>${button('back', 'Back', 'back', 'button glass detail-back')}<div class="detail-intro">${artworkHTML(item, 'poster', 600, 'detail-poster')}<div class="detail-heading">${genres ? `<span class="eyebrow">${escape(genres)}</span>` : ''}<h1>${escape(item.Name)}</h1><p class="hero-meta">${factsHTML(item, true)}<span id="detail-seerr-ratings" class="seerr-ratings-inline"></span></p>${overview}<div class="actions">${playButton}${resumable ? button('start-over', 'Restart', 'restart', 'button glass', `data-id="${escape(item.Id)}"`) : ''}${seriesRandomButton}${layout === 'tv' && upcoming && seasons.length ? button('tv-episodes', 'Episodes', 'library', 'button glass') : ''}<button class="button glass" data-action="favorite" aria-pressed="${favorite}"${disabled('favorite')}>${icon('heart').replace('<svg', `<svg class="${favorite ? 'is-on' : ''}"`)}<span>Favorite</span></button>${watchedControl}${offline && downloadable(item) ? `<div id="download-control" class="download-control">${downloadControlHTML(item)}</div>` : ''}${seriesDownloadMenu}${externalMenu}${traktButton}<span id="detail-seerr-action" style="display:contents"></span>${trackMenu}</div></div></div></section><section class="detail-body"><div class="detail-notes">${notes}</div>${item.Type === 'Series' ? `<section class="episodes" data-tv-group>${layout === 'tv'
     // TV: seasons are a row of tabs above a row of episode cards.
     ? `<header><h2>Episodes</h2></header><div class="season-tabs tv-row" role="group" aria-label="Seasons"${seasonLoading ? ' aria-busy="true"' : ''}>${seasons.map(season => button('season-tab', season.Name, undefined, 'season-tab', `data-id="${escape(season.Id)}" aria-pressed="${season.Id === selectedSeason}"`)).join('')}</div>`
-    : `<header><h2>Episodes</h2><label>Season<select id="season"${seasonLoading ? ' disabled' : ''}>${seasons.map(season => `<option value="${escape(season.Id)}"${selected(selectedSeason, season.Id)}>${escape(season.Name)}</option>`).join('')}</select></label></header>`}${seasonLoading ? `<div class="season-loading" role="status"><span class="sr-only">Opening this season.</span><div class="episode-grid" aria-hidden="true">${'<span class="skeleton episode-skeleton-card"></span>'.repeat(Math.max(2, Math.min(episodes.length, 8)))}</div></div>` : episodes.length ? `<div class="episode-grid${layout === 'tv' ? ' tv-row' : ''}">${episodes.map(episode => episodeRow(episode)).join('')}</div>` : '<p>No episodes are available in this season.</p>'}</section>` : ''}${similarHTML()}${item.People?.length ? `<section class="cast"><h2>Cast & crew</h2><div>${item.People.slice(0, 18).map(person => `<article><strong>${escape(person.Name)}</strong><small>${escape(person.Role ?? person.Type ?? '')}</small></article>`).join('')}</div></section>` : ''}</section>`);
+    : `<header><h2>Episodes</h2><label>Season<select id="season"${seasonLoading ? ' disabled' : ''}>${seasons.map(season => `<option value="${escape(season.Id)}"${selected(selectedSeason, season.Id)}>${escape(season.Name)}</option>`).join('')}</select></label></header>`}${seasonLoading ? `<div class="season-loading" role="status"><span class="sr-only">Opening this season.</span><div class="episode-grid" aria-hidden="true">${'<span class="skeleton episode-skeleton-card"></span>'.repeat(Math.max(2, Math.min(episodes.length, 8)))}</div></div>` : episodes.length ? `<div class="episode-grid${layout === 'tv' ? ' tv-row' : ''}">${episodes.map(episode => episodeRow(episode)).join('')}</div>` : '<p>No episodes are available in this season.</p>'}</section>` : ''}${similarHTML()}${item.People?.length ? `<section class="cast"><h2>Cast & crew</h2><div>${item.People.slice(0, 18).map(person => `<button type="button" class="cast-card" data-action="person" data-id="${escape(person.Id)}" data-name="${escape(person.Name)}"><strong>${escape(person.Name)}</strong><small>${escape(person.Role ?? person.Type ?? '')}</small></button>`).join('')}</div></section>` : ''}</section>`);
+  renderDetailSeerrBridge();
   // Offer "Read more" only when the clamp actually hides text at this width.
   const overviewNode = content.querySelector<HTMLElement>('#detail-overview'), more = content.querySelector<HTMLElement>('[data-action="overview-more"]');
   if (overviewNode && more) more.hidden = overviewNode.scrollHeight <= overviewNode.clientHeight + 1;
@@ -1345,7 +2057,7 @@ async function mutateDetail(kind: 'favorite' | 'watched'): Promise<void> {
   try {
     if (api().protected) throw new ApiError('Protected preview blocks library changes.');
     if (kind === 'favorite') await api().favorite(item, !item.UserData?.IsFavorite);
-    else { if (!isKnownLeafItem(item) || itemWatched(item) === undefined) throw new ApiError('Confirm this watched change first.'); await api().watched(item, itemWatched(item) !== true); }
+    else { if (!isKnownLeafItem(item) || itemWatched(item) === undefined) throw new ApiError('Confirm this watched change first.'); const nextWatched = itemWatched(item) !== true; await api().watched(item, nextWatched); if (nextWatched) void autoDeleteDownloadsForItems([item.Id]); }
     browser.invalidateAccount({ server: itemAccount.server, userId: itemAccount.userId });
     if (!stillCurrent() || !detail) return;
     detail = { ...detail, UserData: { ...detail.UserData, ...(kind === 'favorite' ? { IsFavorite: !item.UserData?.IsFavorite } : { Played: itemWatched(item) !== true }) } };
@@ -1373,7 +2085,9 @@ async function playItem(id: string, fromStart = false): Promise<void> {
     if (!playing) playerReturnRoute = { ...route, scrollY: window.scrollY, focus: captureBrowseFocus(content), focusItem: initiator?.dataset.id, playerFocus: initiator?.classList.contains('episode-play') ? 'episode-play' : undefined };
     closePlayerExtras();
     playing = true; currentPlayingItem = item; playbackSelection = options; playbackChange = undefined; scrubbing = false;
-    document.querySelector<HTMLDetailsElement>('.playback-details')!.open = false; showFormat(false); selectPlayerPanel('options'); presentation.open();
+    video.playbackRate = 1; document.querySelector<HTMLSelectElement>('#speed')!.value = '1';
+    trickplay.attach(api(), item, options.source);
+    document.querySelector<HTMLDetailsElement>('.playback-details')!.open = false; showFormat(false); showProTools(false); showShortcuts(false); selectPlayerPanel('options'); presentation.open();
     updateEpisodeControls();
     document.querySelector('#player-title')!.textContent = item.Type === 'Episode' ? item.SeriesName ?? item.Name : item.Name;
     document.querySelector('#player-subtitle')!.textContent = subtitle(item);
@@ -1397,8 +2111,32 @@ function restorePlayerReturnFocus(returning: Route): void {
   else if (restoreBrowseFocus(content, returning.focus) === 'none') restoreFocus(content);
 }
 
+function playDirectStream(url: string, title: string, subtitleText = '', headers?: Record<string, string>): void {
+  if (isClosing()) return;
+  const cleanUrl = validateStreamUrl(url);
+  cancelAutoNext();
+  const generation = ++playingId, initiator = document.activeElement as HTMLElement | null;
+  if (!playing) playerReturnRoute = { ...route, scrollY: window.scrollY, focus: captureBrowseFocus(content), focusItem: initiator?.dataset.id };
+  closePlayerExtras();
+  playerTransitionPending = true;
+  const item: MediaItem = { Id: 'direct-' + generation, Name: title || 'Direct stream', Type: 'Video' };
+  playing = true; currentPlayingItem = item; playbackSelection = undefined; playbackChange = undefined; scrubbing = false;
+  video.playbackRate = 1; document.querySelector<HTMLSelectElement>('#speed')!.value = '1';
+  trickplay.attach(undefined, item);
+  document.querySelector<HTMLDetailsElement>('.playback-details')!.open = false; showFormat(false); showProTools(false); showShortcuts(false); selectPlayerPanel('options'); presentation.open();
+  updateEpisodeControls();
+  document.querySelector('#player-title')!.textContent = title || 'Direct stream';
+  document.querySelector('#player-subtitle')!.textContent = subtitleText;
+  systemMedia.open({ title: title || 'Direct stream' });
+  nextEpisode = undefined;
+  document.querySelector<HTMLElement>('#chapters-label')!.hidden = true; document.querySelector('#chapters')!.innerHTML = '';
+  playbackGeneration = generation;
+  void player.openDirectUrl(item, cleanUrl, 0, headers);
+}
+
 async function closePlayer(): Promise<void> {
-  const closing = ++playingId; closePlayerExtras(); player.close(); showFormat(false);
+  sendTraktScrobble('stop');
+  const closing = ++playingId; closePlayerExtras(); player.close(); showFormat(false); showProTools(false); showShortcuts(false);
   try { await exitPlayerFullscreen(playerElement); }
   catch {
     if (closing !== playingId || isClosing()) return;
@@ -1425,7 +2163,32 @@ function renderSavedRecovery(): void {
 }
 
 function renderConnections(): void {
-  show(`<div class="connections-page">${header(connections.all.length ? 'Servers' : 'Connect to Jellyfin', '')}<div class="connections-layout"><section class="connection-intro"><span class="connection-brand"><img src="./brand/mark.svg" alt=""/><span>Reel</span></span><h2>Your library.<br>Beautifully played.</h2><p>Movies, series and everything you love, streamed from your own Jellyfin server.</p><span class="protection-note">${icon('shield')}<span>Private by design. No analytics.</span></span></section><div class="connection-form-column"><section class="saved-connections"${connections.all.length ? '' : ' hidden'}><h2>Your servers</h2>${connections.all.length ? connections.all.map(account => `<article><span class="avatar">${escape(account.name.slice(0, 1).toUpperCase())}</span><div><strong>${escape(account.name)}</strong><small>${escape(account.serverName)} · ${escape(account.server)}</small></div>${account.id === connections.activeId ? '<span class="current-label">Current</span>' : button('switch-connection', 'Open', undefined, 'button quiet', `data-id="${escape(account.id)}"`)}${button('remove-connection', 'Sign out', undefined, 'text-button', `data-id="${escape(account.id)}"`)}</article>`).join('') : '<p>Add a Jellyfin connection below.</p>'}</section><section id="saved-recovery" class="storage-recovery" role="status" aria-live="polite" aria-label="Saved connection recovery" hidden></section><form id="connect-form" class="connect-form"><h2>Your server</h2><label>Server address<input name="server" type="url" placeholder="https://jellyfin.example.com" autocomplete="url" required /></label><label>Username<input name="username" autocomplete="username" required /></label><label>Password<input name="password" type="password" autocomplete="current-password" /></label><label class="checkbox"><input type="checkbox" name="remember" ${(desktop ? !desktop.canRemember : !connections.canRemember) ? 'disabled' : ''} /><span>Remember this connection on this device</span></label><p class="field-note">${desktop ? escape(desktop.storageMessage) : 'Your password is never saved. Leave Remember off on shared devices.'}</p><p class="field-note">Use HTTPS outside your home network. HTTP connections are unencrypted.</p><p id="connection-status" class="field-note" role="status" hidden>Finishing this connection change…</p><p id="connection-error" class="form-error" role="alert"></p><button class="button primary" type="submit">${icon('arrow')}<span>Sign in</span></button></form></div></div></div>`, layout !== 'tv');
+  const activeAccount = connections.active;
+  const activeLan = activeAccount ? endpointStore.getLocal(activeAccount.id) ?? '' : '';
+  const externalSources = sourceStore.list();
+  const extraPanel = layout === 'tv' && !activeAccount ? '' : `<section class="other-sources-panel">
+    ${activeAccount ? `<div class="source-card"><h3>Local network (LAN) auto-switching</h3><p class="field-note">Reel checks this local address first for ${escape(activeAccount.serverName)} and switches automatically to your remote address when away from home.</p><form id="lan-endpoint-form" class="inline-source-form"><label>Local LAN address<input name="localServer" type="url" placeholder="http://jellyfin.local:8096" value="${escape(activeLan)}" /></label><div class="actions"><button type="submit" class="button quiet">Save LAN address</button>${activeLan ? button('clear-lan-endpoint', 'Clear LAN', undefined, 'text-button') : ''}</div></form></div>` : ''}
+    <div class="source-card"><h3>Direct stream URL</h3><p class="field-note">Play an HTTP or HTTPS video or HLS (.m3u8) stream immediately.</p><form id="play-url-form" class="inline-source-form"><label>Stream address<input name="streamUrl" type="url" placeholder="https://example.com/video.m3u8" required /></label><label>Title (optional)<input name="streamTitle" type="text" placeholder="Live stream or video" /></label><button type="submit" class="button quiet">${icon('play')}<span>Play URL</span></button></form></div>
+    <div class="source-card"><h3>Other media sources</h3><p class="field-note">Connect Emby, Plex, or a direct WebDAV folder alongside Jellyfin.</p>
+      ${externalSources.length ? `<div class="external-source-list">${externalSources.map(src => `<article class="external-source-row"><div><strong>${escape(src.name)}</strong><small>${escape(src.kind.toUpperCase())} · ${escape(src.server)}</small></div><div class="actions">${src.kind === 'emby' ? '' : button('open-external-source', 'Browse', undefined, 'button quiet', `data-id="${escape(src.id)}"`)}${button('remove-external-source', 'Remove', undefined, 'text-button', `data-id="${escape(src.id)}"`)}</div></article>`).join('')}</div>` : ''}
+      <details class="source-add-disclosure"><summary tabindex="0" class="button quiet">${icon('add')}<span>Add Emby, Plex, or WebDAV</span></summary>
+        <form id="external-source-form" class="inline-source-form">
+          <label>Source type<select name="kind" id="external-source-kind"><option value="emby">Emby server (sign in above or here)</option><option value="plex">Plex server</option><option value="webdav">Direct WebDAV folder</option></select></label>
+          <label>Name<input name="name" type="text" placeholder="Home Media" required /></label>
+          <label>Source address<input name="server" type="url" placeholder="https://media.example.com" required /></label>
+          <label>Token or password<input name="token" type="password" placeholder="Plex token or password" /></label>
+          <label>Username (Emby / WebDAV)<input name="username" type="text" placeholder="Optional for Plex" /></label>
+          <button type="submit" class="button primary">Add source</button>
+        </form>
+      </details>
+    </div>
+  </section>`;
+  show(`<div class="connections-page">${header(connections.all.length ? 'Servers' : 'Connect to Jellyfin', '')}<div class="connections-layout"><section class="connection-intro"><span class="connection-brand"><img src="./brand/mark.svg" alt=""/><span>Reel</span></span><h2>Your library.<br>Beautifully played.</h2><p>Movies, series and everything you love, streamed from your own Jellyfin server.</p><span class="protection-note">${icon('shield')}<span>Private by design. No analytics.</span></span></section><div class="connection-form-column"><section class="saved-connections"${connections.all.length ? '' : ' hidden'}><h2>Your servers</h2>${connections.all.length ? connections.all.map(account => {
+    const lan = endpointStore.getLocal(account.id);
+    const isCurrent = account.id === connections.activeId;
+    const modeNote = isCurrent && activeEndpoint?.accountId === account.id ? (activeEndpoint.mode === 'local' ? ' · Local network' : ' · Remote') : '';
+    return `<article><span class="avatar">${escape(account.name.slice(0, 1).toUpperCase())}</span><div><strong>${escape(account.name)}</strong><small>${escape(account.serverName)} · ${escape(account.server)}${escape(modeNote)}</small>${lan ? `<small class="lan-meta">LAN: ${escape(lan)}</small>` : ''}</div>${isCurrent ? '<span class="current-label">Current</span>' : button('switch-connection', 'Open', undefined, 'button quiet', `data-id="${escape(account.id)}"`)}${button('remove-connection', 'Sign out', undefined, 'text-button', `data-id="${escape(account.id)}"`)}</article>`;
+  }).join('') : '<p>Add a Jellyfin connection below.</p>'}</section><section id="saved-recovery" class="storage-recovery" role="status" aria-live="polite" aria-label="Saved connection recovery" hidden></section><form id="connect-form" class="connect-form"><h2>Your server</h2><label>Server address<input name="server" type="url" placeholder="https://jellyfin.example.com" autocomplete="url" required /></label><label>Username<input name="username" autocomplete="username" required /></label><label>Password<input name="password" type="password" autocomplete="current-password" /></label><label class="checkbox"><input type="checkbox" name="remember" ${(desktop ? !desktop.canRemember : !connections.canRemember) ? 'disabled' : ''} /><span>Remember this connection on this device</span></label><p class="field-note">${desktop ? escape(desktop.storageMessage) : 'Your password is never saved. Leave Remember off on shared devices.'}</p><p class="field-note">Use HTTPS outside your home network. HTTP connections are unencrypted.</p><p id="connection-status" class="field-note" role="status" hidden>Finishing this connection change…</p><p id="connection-error" class="form-error" role="alert"></p><button class="button primary" type="submit">${icon('arrow')}<span>Sign in</span></button></form>${extraPanel}</div></div></div>`, layout !== 'tv');
   if (layout === 'tv') {
     document.body.classList.add('tv-connecting');
     content.querySelector('.page-header h1')!.textContent = 'Connect to Jellyfin';
@@ -1442,8 +2205,28 @@ function renderConnections(): void {
 }
 
 function renderSettings(): void {
-  show(`${header('Settings', '')}<div class="settings-grid"><section class="settings-panel"><h2>Playback</h2><label>Streaming quality<select id="quality"><option value="120000000"${selected(quality, 120000000)}>Original / auto</option><option value="20000000"${selected(quality, 20000000)}>High · 20 Mbps</option><option value="8000000"${selected(quality, 8000000)}>Balanced · 8 Mbps</option><option value="2000000"${selected(quality, 2000000)}>Data saver · 2 Mbps</option></select></label><label class="checkbox switch"><span>Private viewing</span><input id="history" type="checkbox" role="switch" ${history ? '' : 'checked'} ${currentAPI?.protected ? 'disabled' : ''} /></label><p>${currentAPI?.protected ? 'This preview keeps watch history and library changes off for this server.' : 'With private viewing on, watch progress stays on this device.'}</p><label class="checkbox switch"><span>Find intros and credits</span><input id="find-markers" type="checkbox" role="switch" ${findMarkers && markerDetector ? 'checked' : ''} ${markerDetector ? '' : 'disabled'} /></label><p>${markerDetector ? 'When your server has not marked them, Reel compares the opening and closing minutes of neighboring episodes to find them. Your server streams a low-quality copy of that audio to do it.' : 'This device cannot read episode audio, so only intros your server marks can be skipped.'}</p><label class="checkbox switch"><span>Skip intros automatically</span><input id="auto-skip-intro" type="checkbox" role="switch" ${autoSkipIntro ? 'checked' : ''} /></label></section><section class="settings-panel"><h2>Privacy</h2><p>${icon('shield')}Reel has no analytics or tracking.</p><p>Artwork is cached in memory and cleared when you switch accounts.</p><p>${desktop ? escape(desktop.storageMessage) : connections.recovery ? escape(connections.recovery.message) : `Your password is never saved. Remembered connections stay ${layout === 'tv' ? 'on this TV' : 'in this browser'} until you sign out.`}</p>${!desktop && connections.recovery?.reason === 'unavailable' ? '<p>Quality and Private viewing last for this session only while browser storage is unavailable.</p>' : ''}${button('connections', 'Manage servers', 'connection', 'button quiet')}</section><section class="settings-panel"><h2>About Reel</h2>${layout === 'tv' ? '<p>Use the arrows on your remote to move, OK to select, and Back to return.</p>' : '<p class="keyboard-help">Press / to search. In the player, Space plays or pauses, F switches full screen, the arrow keys seek, and Esc goes back.</p>'}<p>${desktop ? 'Reel for desktop' : config.platform === 'tizen' ? 'Reel for Samsung TV' : config.platform === 'webos' ? 'Reel for LG TV' : 'Reel for the web'}</p>${updates ? `<div id="desktop-updates" class="desktop-updates" aria-live="polite"></div><label class="checkbox switch"><span>Check for updates automatically</span><input id="check-updates" type="checkbox" role="switch" ${checkUpdates ? 'checked' : ''} /></label>` : ''}<p class="field-note">${offline ? 'Recording schedules, media requests, casting and group viewing are not available in this version yet.' : 'Offline downloads, recording schedules, media requests, casting and group viewing are not available in this version yet.'}</p></section></div>`);
+  const hasSeerr = Boolean(connections.active && seerrStore.get(connections.active.id));
+  const homeRows = homeCustom.getRows(hasSeerr);
+  const pinnedFilters = connections.active ? homeCustom.getPinned(connections.active.id) : [];
+  const trakt = traktStore.load();
+  const rowLabels = Object.fromEntries(ALL_HOME_ROWS.map(r => [r.id, r.label]));
+  const homePanel = `<section class="settings-panel" id="settings-home"><h2>Home screen</h2><p>Choose which shelves appear on Home and reorder them.</p><div class="home-row-editor">${homeRows.map((row, idx) => `<div class="home-row-item"><span>${escape(rowLabels[row.id] ?? row.id)}</span><div class="home-row-actions"><button type="button" class="button quiet" data-action="home-row-move" data-id="${escape(row.id)}" data-dir="-1" aria-label="Move ${escape(rowLabels[row.id] ?? row.id)} up"${idx === 0 ? ' disabled' : ''}>Up</button><button type="button" class="button quiet" data-action="home-row-move" data-id="${escape(row.id)}" data-dir="1" aria-label="Move ${escape(rowLabels[row.id] ?? row.id)} down"${idx === homeRows.length - 1 ? ' disabled' : ''}>Down</button><button type="button" class="button quiet" data-action="home-row-toggle" data-id="${escape(row.id)}" aria-pressed="${!row.hidden}">${row.hidden ? 'Hidden' : 'Shown'}</button></div></div>`).join('')}</div>${pinnedFilters.length ? `<div class="pinned-editor"><h3>Pinned smart filters</h3>${pinnedFilters.map(filter => `<div class="home-row-item"><span>${escape(filter.name)}</span><button type="button" class="text-button" data-action="unpin-filter" data-id="${escape(filter.id)}">Unpin</button></div>`).join('')}</div>` : ''}${button('home-rows-reset', 'Reset Home layout', undefined, 'text-button')}</section>`;
+  const traktPanel = `<section class="settings-panel" id="settings-trakt"><h2>Trakt.tv</h2><p>Optionally scrobble watched movies and episodes to Trakt.tv and browse your Watchlist. Private viewing and view-only preview always pause Trakt scrobbling.</p>${trakt ? `<p>Connected as <strong>${escape(trakt.username ?? 'Trakt member')}</strong>.</p><label class="checkbox switch"><span>Scrobble playback to Trakt.tv</span><input id="trakt-enabled" type="checkbox" role="switch" ${trakt.enabled ? 'checked' : ''} ${!history || currentAPI?.protected ? 'disabled' : ''} /></label><div class="actions">${button('trakt-load-watchlist', 'Load Watchlist', undefined, 'button quiet')}${button('trakt-disconnect', 'Disconnect Trakt', undefined, 'text-button')}</div>${traktWatchlistLoaded ? `<div class="trakt-watchlist">${traktWatchlist.length ? traktWatchlist.slice(0, 20).map(entry => `<div class="trakt-watchlist-row"><strong>${escape(entry.title)}</strong><small>${escape([entry.year ? String(entry.year) : '', entry.type === 'show' ? 'Series' : 'Movie'].filter(Boolean).join(' · '))}</small></div>`).join('') : '<p class="field-note">Your Trakt watchlist is empty.</p>'}</div>` : ''}` : `<form id="trakt-form" class="inline-source-form"><label>Trakt Client ID<input name="clientId" type="text" autocomplete="off" required /></label><label>Trakt Access Token<input name="accessToken" type="password" autocomplete="off" required /></label><button type="submit" class="button quiet">Connect Trakt.tv</button></form>`}</section>`;
+  const offlinePref = offline ? `<label class="checkbox switch"><span>Auto-delete watched downloads</span><input id="auto-delete-watched" type="checkbox" role="switch" ${autoDeleteWatched ? 'checked' : ''} /></label><p>Removes a finished offline download automatically once you finish watching it or mark it watched.</p>` : '';
+  show(`${header('Settings', '')}<div class="settings-grid"><section class="settings-panel"><h2>Playback</h2><label>Streaming quality<select id="quality"><option value="120000000"${selected(quality, 120000000)}>Original / auto</option><option value="20000000"${selected(quality, 20000000)}>High · 20 Mbps</option><option value="8000000"${selected(quality, 8000000)}>Balanced · 8 Mbps</option><option value="2000000"${selected(quality, 2000000)}>Data saver · 2 Mbps</option></select></label><label class="checkbox switch"><span>Private viewing</span><input id="history" type="checkbox" role="switch" ${history ? '' : 'checked'} ${currentAPI?.protected ? 'disabled' : ''} /></label><p>${currentAPI?.protected ? 'This preview keeps watch history and library changes off for this server.' : 'With private viewing on, watch progress stays on this device.'}</p><label class="checkbox switch"><span>Find intros and credits</span><input id="find-markers" type="checkbox" role="switch" ${findMarkers && markerDetector ? 'checked' : ''} ${markerDetector ? '' : 'disabled'} /></label><p>${markerDetector ? 'When your server has not marked them, Reel compares the opening and closing minutes of neighboring episodes to find them. Your server streams a low-quality copy of that audio to do it.' : 'This device cannot read episode audio, so only intros your server marks can be skipped.'}</p><label class="checkbox switch"><span>Skip intros automatically</span><input id="auto-skip-intro" type="checkbox" role="switch" ${autoSkipIntro ? 'checked' : ''} /></label>${offlinePref}</section>${homePanel}${traktPanel}<section class="settings-panel"><h2>Privacy</h2><p>${icon('shield')}Reel has no analytics or tracking.</p><p>Artwork is cached in memory and cleared when you switch accounts.</p><p>${desktop ? escape(desktop.storageMessage) : connections.recovery ? escape(connections.recovery.message) : `Your password is never saved. Remembered connections stay ${layout === 'tv' ? 'on this TV' : 'in this browser'} until you sign out.`}</p>${!desktop && connections.recovery?.reason === 'unavailable' ? '<p>Quality and Private viewing last for this session only while browser storage is unavailable.</p>' : ''}${button('connections', 'Manage servers', 'connection', 'button quiet')}</section><section class="settings-panel"><h2>About Reel</h2>${layout === 'tv' ? '<p>Use the arrows on your remote to move, OK to select, and Back to return.</p>' : '<p class="keyboard-help">Press / to search or ? for shortcuts. In the player, Space plays or pauses, F switches full screen, the arrow keys seek, , and . step frames, [ and ] set A-B loops, and Esc goes back.</p>'}<p>${desktop ? 'Reel for desktop' : config.platform === 'tizen' ? 'Reel for Samsung TV' : config.platform === 'webos' ? 'Reel for LG TV' : 'Reel for the web'}</p>${updates ? `<div id="desktop-updates" class="desktop-updates" aria-live="polite"></div><label class="checkbox switch"><span>Check for updates automatically</span><input id="check-updates" type="checkbox" role="switch" ${checkUpdates ? 'checked' : ''} /></label>` : ''}<p class="field-note">${offline ? 'Recording schedules, casting and group viewing are not available in this version yet.' : 'Offline downloads, recording schedules, casting and group viewing are not available in this version yet.'}</p></section></div>`);
   renderUpdateStatus();
+}
+async function autoDeleteDownloadsForItems(itemIds: readonly string[]): Promise<void> {
+  const account = connections.active;
+  if (!offline || !account || !autoDeleteWatched || !itemIds.length) return;
+  const set = new Set(itemIds);
+  const matching = downloads.filter(entry => entry.state === 'complete' && set.has(entry.itemId));
+  if (!matching.length) return;
+  for (const entry of matching) {
+    await offline.remove(account.id, entry.id).catch(() => undefined);
+  }
+  await refreshDownloads();
+  toast(matching.length === 1 ? 'Removed watched download.' : `Removed ${matching.length} watched downloads.`);
 }
 async function refreshDownloads(): Promise<void> {
   const account = connections.active;
@@ -1484,7 +2267,9 @@ function playDownload(entry: OfflineEntry): void {
   playerTransitionPending = true;
   const item: MediaItem = { Id: entry.itemId, Name: entry.subtitle || entry.title, Type: 'Video', RunTimeTicks: Math.round(entry.runtime * TICKS) };
   playing = true; currentPlayingItem = item; playbackSelection = undefined; playbackChange = undefined; scrubbing = false;
-  document.querySelector<HTMLDetailsElement>('.playback-details')!.open = false; showFormat(false); selectPlayerPanel('options'); presentation.open();
+  video.playbackRate = 1; document.querySelector<HTMLSelectElement>('#speed')!.value = '1';
+  trickplay.attach(undefined, item);
+  document.querySelector<HTMLDetailsElement>('.playback-details')!.open = false; showFormat(false); showProTools(false); showShortcuts(false); selectPlayerPanel('options'); presentation.open();
   updateEpisodeControls();
   document.querySelector('#player-title')!.textContent = entry.title;
   document.querySelector('#player-subtitle')!.textContent = entry.subtitle;
@@ -1499,6 +2284,9 @@ player.onLocalPosition = (item, seconds) => {
   const account = connections.active, entry = downloads.find(value => value.itemId === item.Id && value.state === 'complete');
   if (offline && account && entry) { entry.position = Math.round(seconds); void offline.position(account.id, entry.id, seconds).catch(() => undefined); }
 };
+player.onLocalEnded = item => {
+  void autoDeleteDownloadsForItems([item.Id]);
+};
 const renderedUpdate = new WeakMap<HTMLElement, string>();
 function renderUpdateStatus(): void {
   const node = document.querySelector<HTMLElement>('#desktop-updates');
@@ -1511,14 +2299,697 @@ function renderUpdateStatus(): void {
   if (focused) node.querySelector<HTMLElement>('button')?.focus();
 }
 
+async function loadIptvFeeds(playlists: IptvPlaylistConfig[], generation: number, signal: AbortSignal): Promise<void> {
+  if (!playlists.length) { iptvChannels = []; iptvEpg = []; iptvError = ''; return; }
+  iptvError = '';
+  const allChannels: IptvChannel[] = [];
+  const allEpg: EpgProgram[] = [];
+  const errors: string[] = [];
+  for (const pl of playlists) {
+    if (signal.aborted || generation !== routeGeneration) return;
+    try {
+      let text = pl.rawM3u ?? '';
+      if (pl.m3uUrl) {
+        const res = await fetch(pl.m3uUrl, { credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer', signal });
+        if (!res.ok) throw new ApiError(`${pl.name} returned ${res.status}.`);
+        text = await res.text();
+      }
+      if (text) allChannels.push(...parseM3U(text));
+    } catch (error) {
+      if (signal.aborted) return;
+      errors.push(error instanceof Error ? error.message : `${pl.name} could not load.`);
+    }
+    if (pl.xmltvUrl) {
+      try {
+        const res = await fetch(pl.xmltvUrl, { credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer', signal });
+        if (res.ok) allEpg.push(...parseXMLTV(await res.text()));
+      } catch { /* EPG is optional enhancement. */ }
+    }
+  }
+  if (signal.aborted || generation !== routeGeneration) return;
+  iptvChannels = allChannels;
+  iptvEpg = allEpg;
+  iptvError = errors.join(' ');
+}
+
 async function liveTV(generation: number, signal: AbortSignal): Promise<void> {
+  const account = connections.active;
+  const playlists = iptvStore.list(account?.id);
   const [channels, recordings] = await Promise.all([
     api().page('LiveTv/Channels', { enableUserData: true, limit: 100 }, signal),
-    api().page('LiveTv/Recordings', { limit: 30 }, signal).catch(() => ({ Items: [] } as ItemPage))
+    api().page('LiveTv/Recordings', { limit: 30 }, signal).catch(() => ({ Items: [] } as ItemPage)),
+    loadIptvFeeds(playlists, generation, signal)
   ]);
   if (isClosing() || signal.aborted || generation !== routeGeneration) return;
   remember([...channels.Items, ...recordings.Items]);
-  show(`${header('Live TV', '')}${channels.Items.length ? `<section class="shelf live-channels"><header><h2>Channels</h2></header><div class="channel-grid">${channels.Items.map(channel => `<button data-action="play" data-id="${escape(channel.Id)}" class="channel-card">${artworkHTML(channel)}<strong>${escape(channel.Name)}</strong>${icon('play')}</button>`).join('')}</div></section>` : empty('No channels here yet.', 'Configure a tuner on Jellyfin to watch live TV.')} ${shelf('Recordings', '', recordings.Items)}`);
+  const groups = [...new Set(iptvChannels.map(ch => ch.group).filter((g): g is string => !!g))].slice(0, 20);
+  const filteredIptv = iptvGroup ? iptvChannels.filter(ch => ch.group === iptvGroup) : iptvChannels;
+  const iptvSection = `<section class="shelf iptv-section"><header><h2>IPTV playlists</h2><div class="actions">${button('play-url-prompt', 'Play URL', 'link', 'button quiet')}</div></header>
+    ${playlists.length ? `<div class="iptv-playlist-list">${playlists.map(pl => `<span class="iptv-playlist-chip">${escape(pl.name)}<button type="button" class="text-button" data-action="remove-iptv-playlist" data-id="${escape(pl.id)}" aria-label="Remove ${escape(pl.name)}">Remove</button></span>`).join('')}</div>` : ''}
+    ${iptvError ? `<p class="form-error" role="alert">${escape(iptvError)}</p>` : ''}
+    ${groups.length ? `<div class="iptv-groups"><button type="button" class="browse-library-pill${!iptvGroup ? ' is-current' : ''}" data-action="iptv-group" data-group="">All groups</button>${groups.map(g => `<button type="button" class="browse-library-pill${iptvGroup === g ? ' is-current' : ''}" data-action="iptv-group" data-group="${escape(g)}">${escape(g)}</button>`).join('')}</div>` : ''}
+    ${filteredIptv.length ? `<div class="channel-grid">${filteredIptv.slice(0, 120).map(ch => {
+      const epg = currentEpgForChannel(iptvEpg, ch.tvgId ?? ch.name);
+      return `<button data-action="play-iptv-channel" data-url="${escape(ch.url)}" data-name="${escape(ch.name)}" class="channel-card iptv-channel-card">${ch.logo ? `<span class="artwork"><img src="${escape(ch.logo)}" alt="" loading="lazy" class="loaded" /></span>` : `<span class="artwork"><span class="art-placeholder">${icon('live')}</span></span>`}<div class="channel-copy"><strong>${escape(ch.name)}</strong>${epg.current ? `<small class="epg-now">${escape(epg.current.title)}</small><span class="epg-bar"><span style="width:${(epg.progressPercent ?? 0).toFixed(1)}%"></span></span>` : ch.group ? `<small>${escape(ch.group)}</small>` : ''}${epg.next ? `<small class="epg-next">Next: ${escape(epg.next.title)}</small>` : ''}</div>${icon('play')}</button>`;
+    }).join('')}</div>` : ''}
+    <details class="iptv-add-panel"><summary tabindex="0" class="button quiet">${icon('add')}<span>Add M3U / XMLTV playlist</span></summary>
+      <form id="iptv-form" class="inline-source-form">
+        <label>Playlist name<input name="name" type="text" placeholder="My IPTV" required /></label>
+        <label>M3U / M3U8 URL<input name="m3uUrl" type="url" placeholder="https://example.com/playlist.m3u8" /></label>
+        <label>XMLTV EPG URL (optional)<input name="xmltvUrl" type="url" placeholder="https://example.com/epg.xml" /></label>
+        <label>Or paste M3U text<textarea name="rawM3u" rows="3" placeholder="#EXTM3U&#10;#EXTINF:-1,Channel&#10;https://..."></textarea></label>
+        <button type="submit" class="button primary">Save playlist</button>
+      </form>
+    </details>
+  </section>`;
+  show(`${header('Live TV', '')}${channels.Items.length ? `<section class="shelf live-channels"><header><h2>Channels</h2></header><div class="channel-grid">${channels.Items.map(channel => `<button data-action="play" data-id="${escape(channel.Id)}" class="channel-card">${artworkHTML(channel)}<strong>${escape(channel.Name)}</strong>${icon('play')}</button>`).join('')}</div></section>` : !filteredIptv.length ? empty('No channels here yet.', 'Configure a tuner on Jellyfin or add an M3U playlist below to watch live TV.') : ''}${iptvSection}${shelf('Recordings', '', recordings.Items)}`);
+}
+
+function seerrStatusClass(status: number | undefined): string {
+  if (status === 5) return 'is-available';
+  if (status === 4 || status === 3) return 'is-processing';
+  if (status === 2) return 'is-pending';
+  if (status === 6 || status === 7) return 'is-failed';
+  return '';
+}
+
+function seerrRatingsBadgesHTML(ratings: SeerrCombinedRatings | undefined): string {
+  if (!ratings) return '';
+  const badges: string[] = [];
+  if (typeof ratings.rt?.criticsScore === 'number' && ratings.rt.criticsScore > 0) {
+    const fresh = ratings.rt.criticsScore >= 60 ? ' is-fresh' : '';
+    badges.push(`<span class="seerr-rating-pill${fresh}">Critics ${Math.round(ratings.rt.criticsScore)}%</span>`);
+  }
+  if (typeof ratings.rt?.audienceScore === 'number' && ratings.rt.audienceScore > 0) {
+    badges.push(`<span class="seerr-rating-pill">Audience ${Math.round(ratings.rt.audienceScore)}%</span>`);
+  }
+  if (typeof ratings.imdb?.criticsScore === 'number' && ratings.imdb.criticsScore > 0) {
+    badges.push(`<span class="seerr-rating-pill is-imdb">IMDb ${ratings.imdb.criticsScore.toFixed(1)}</span>`);
+  }
+  return badges.join('');
+}
+
+function seerrDownloadBarsHTML(info: SeerrMediaInfo | undefined): string {
+  const downloads = seerrActiveDownloads(info);
+  if (!downloads.length) return '';
+  return `<div class="seerr-downloads-box">${downloads.map(dl => {
+    const prog = seerrDownloadProgress(dl);
+    const epTag = dl.episode?.seasonNumber && dl.episode?.episodeNumber ? `S${dl.episode.seasonNumber} E${dl.episode.episodeNumber}` : '';
+    const label = [dl.title || 'Downloading', epTag].filter(Boolean).join(' · ');
+    return `<div class="seerr-download-item"><div class="seerr-download-head"><strong>${escape(label)}</strong><span>${escape(prog.summary)}</span></div><div class="seerr-download-track"><span style="width:${prog.percent ?? 18}%"></span></div></div>`;
+  }).join('')}</div>`;
+}
+
+function seerrPosterCardHTML(item: SeerrTitle, client: SeerrClient, options: { showCta?: boolean; showCountdown?: boolean } = {}): string {
+  const kind: SeerrMediaKind = item.mediaType === 'tv' ? 'tv' : 'movie';
+  const status = item.mediaInfo?.status;
+  const badge = seerrMediaBadgeLabel(status);
+  const has4k = (item.mediaInfo?.status4k ?? 1) >= 2 && (item.mediaInfo?.status4k ?? 1) <= 5;
+  const countdown = options.showCountdown !== false ? seerrReleaseCountdown(item) : undefined;
+  const poster = seerrPosterUrl(item.posterPath);
+  const score = typeof item.voteAverage === 'number' && item.voteAverage > 0 ? `★ ${item.voteAverage.toFixed(1)}` : '';
+  const meta = [seerrYear(item), kind === 'tv' ? 'Series' : 'Movie', score].filter(Boolean).join(' · ');
+  const jfId = seerrPreferredJellyfinId(item.mediaInfo);
+  const already = (status ?? 1) >= 2 && (status ?? 1) <= 5;
+  let cta = '';
+  if (options.showCta !== false) {
+    if (jfId) {
+      cta = `<button type="button" class="button quiet seerr-card-cta" data-action="detail" data-id="${escape(jfId)}">${icon('play')}<span>Watch in Reel</span></button>`;
+    } else if (already) {
+      cta = `<button type="button" class="button quiet seerr-card-cta" data-action="seerr-open-detail" data-id="${item.id}" data-kind="${kind}">${escape(seerrMediaStatusLabel(status))}</button>`;
+    } else if (kind === 'movie') {
+      cta = `<button type="button" class="button primary seerr-card-cta" data-action="seerr-request" data-id="${item.id}" data-kind="movie"${client.protected ? ' disabled title="Requests are off in view-only mode"' : ''}>Request</button>`;
+    } else {
+      cta = `<button type="button" class="button quiet seerr-card-cta" data-action="seerr-open-detail" data-id="${item.id}" data-kind="tv">Choose seasons</button>`;
+    }
+  }
+  return `<article class="seerr-poster-card"><button type="button" class="seerr-poster-btn" data-action="seerr-open-detail" data-id="${item.id}" data-kind="${kind}"><span class="seerr-poster-frame">${poster ? `<img src="${escape(poster)}" alt="" loading="lazy" />` : `<span class="art-placeholder">${icon('request')}</span>`}${has4k ? '<span class="seerr-pill is-4k seerr-badge-tl">4K</span>' : ''}${badge ? `<span class="seerr-pill ${seerrStatusClass(status)} seerr-badge-tr">${escape(badge)}</span>` : ''}${countdown ? `<span class="seerr-pill is-countdown seerr-badge-bl">${escape(countdown)}</span>` : ''}</span><span class="seerr-poster-copy"><strong>${escape(seerrDisplayTitle(item))}</strong><small>${escape(meta)}</small></span></button>${cta}</article>`;
+}
+
+function seerrRequestRowHTML(req: SeerrRequest, cfg: SeerrConfig, client: SeerrClient, isAdminView: boolean): string {
+  const kind: SeerrMediaKind = (req.type ?? req.media?.mediaType) === 'tv' ? 'tv' : 'movie';
+  const tmdb = req.media?.tmdbId;
+  const cached = tmdb ? seerrTitleCache.get(`${kind}-${tmdb}`) : undefined;
+  const title = cached ? seerrDisplayTitle(cached) : `${kind === 'tv' ? 'Series' : 'Movie'} #${tmdb ?? req.id}`;
+  const statusText = seerrRequestStatusLabel(req);
+  const statusCls = req.status === 5 || (req.status === 2 && (req.is4k ? req.media?.status4k : req.media?.status) === 5) ? 'is-available' : req.status === 3 || req.status === 4 ? 'is-failed' : 'is-pending';
+  const jfId = seerrPreferredJellyfinId(req.media);
+  const seasonsNote = kind === 'tv' && req.seasons?.length ? `Seasons ${req.seasons.map(s => s.seasonNumber).join(', ')}` : '';
+  const requesterNote = isAdminView && req.requestedBy ? `Requested by ${seerrUserName(req.requestedBy)}` : '';
+  const subline = [seasonsNote, requesterNote].filter(Boolean).join(' · ');
+  const downloadsHtml = seerrDownloadBarsHTML(req.media);
+  const actions: string[] = [];
+  if (jfId) actions.push(`<button type="button" class="button primary" data-action="detail" data-id="${escape(jfId)}">${icon('play')}<span>Watch</span></button>`);
+  if (tmdb) actions.push(`<button type="button" class="button quiet" data-action="seerr-open-detail" data-id="${tmdb}" data-kind="${kind}">Details</button>`);
+  if (isAdminView && seerrCanApproveOrDecline(cfg.user, req) && !client.protected) {
+    actions.push(`<button type="button" class="button primary" data-action="seerr-approve" data-id="${req.id}">Approve</button>`);
+    actions.push(`<button type="button" class="button quiet" data-action="seerr-decline" data-id="${req.id}">Decline</button>`);
+  }
+  if (seerrCanRetry(cfg.user, req) && !client.protected) {
+    actions.push(`<button type="button" class="button quiet" data-action="seerr-retry" data-id="${req.id}">Retry</button>`);
+  }
+  if (seerrCanCancel(cfg.user, req) && !client.protected) {
+    actions.push(`<button type="button" class="text-button" data-action="seerr-cancel" data-id="${req.id}">Cancel</button>`);
+  }
+  return `<article class="seerr-request-row"><div class="seerr-request-top"><div class="seerr-request-meta"><strong>${escape(title)}</strong><div class="seerr-request-badges"><span class="seerr-pill ${statusCls}">${escape(statusText)}</span>${req.is4k ? '<span class="seerr-pill is-4k">4K</span>' : ''}<span class="seerr-pill">${kind === 'tv' ? 'Series' : 'Movie'}</span></div>${subline ? `<small class="field-note">${escape(subline)}</small>` : ''}</div><div class="seerr-request-actions">${actions.join('')}</div></div>${downloadsHtml}</article>`;
+}
+
+function seerrIssueRowHTML(issue: SeerrIssue, cfg: SeerrConfig, client: SeerrClient): string {
+  const kind: SeerrMediaKind = issue.media?.mediaType === 'tv' ? 'tv' : 'movie';
+  const tmdb = issue.media?.tmdbId;
+  const cached = tmdb ? seerrTitleCache.get(`${kind}-${tmdb}`) : undefined;
+  const title = cached ? seerrDisplayTitle(cached) : `${kind === 'tv' ? 'Series' : 'Movie'} #${tmdb ?? issue.id}`;
+  const scope = seerrIssueScopeLabel(issue);
+  const open = issue.status === 1;
+  const canManage = seerrCanManageIssues(cfg.user);
+  const comments = Array.isArray(issue.comments) ? issue.comments : [];
+  return `<article class="seerr-issue-row">
+    <div class="seerr-issue-top">
+      <div class="seerr-issue-meta">
+        <strong>${escape(title)}</strong>
+        <div class="seerr-request-badges">
+          <span class="seerr-pill ${open ? 'is-pending' : 'is-available'}">${open ? 'Open' : 'Resolved'}</span>
+          <span class="seerr-pill">${escape(seerrIssueTypeLabel(issue.issueType))}</span>
+          ${scope ? `<span class="seerr-pill">${escape(scope)}</span>` : ''}
+        </div>
+        ${issue.createdBy ? `<small class="field-note">Reported by ${escape(seerrUserName(issue.createdBy))}</small>` : ''}
+      </div>
+      <div class="seerr-request-actions">
+        ${tmdb ? `<button type="button" class="button quiet" data-action="seerr-open-detail" data-id="${tmdb}" data-kind="${kind}">Open title</button>` : ''}
+        ${canManage && !client.protected ? `<button type="button" class="button ${open ? 'primary' : 'quiet'}" data-action="seerr-issue-resolve" data-id="${issue.id}" data-resolved="${open ? 'true' : 'false'}">${open ? 'Resolve' : 'Reopen'}</button>` : ''}
+      </div>
+    </div>
+    ${comments.length ? `<div class="seerr-issue-comments">${comments.map(c => `<div class="seerr-issue-comment"><small>${escape(seerrUserName(c.user))}</small>${escape(c.message)}</div>`).join('')}</div>` : ''}
+    ${!client.protected ? `<form class="seerr-issue-comment-form" data-seerr-issue-comment="${issue.id}"><input name="message" type="text" maxlength="400" placeholder="Add a comment…" required /><button type="submit" class="button quiet">Post</button></form>` : ''}
+  </article>`;
+}
+
+async function resolveSeerrTitlesForList(list: Array<{ media?: { tmdbId?: number; mediaType?: SeerrMediaKind }; type?: SeerrMediaKind }>, cfg: SeerrConfig, generation: number, signal: AbortSignal): Promise<void> {
+  const client = new SeerrClient(cfg.server, cfg.apiKey, config.previewMode);
+  const missing: Array<{ id: number; kind: SeerrMediaKind; key: string }> = [];
+  const queued = new Set<string>();
+  for (const entry of list) {
+    const tmdb = entry.media?.tmdbId;
+    const kind: SeerrMediaKind = (entry.type ?? entry.media?.mediaType) === 'tv' ? 'tv' : 'movie';
+    if (!tmdb) continue;
+    const key = `${kind}-${tmdb}`;
+    if (seerrTitleCache.has(key) || queued.has(key)) continue;
+    queued.add(key);
+    missing.push({ id: tmdb, kind, key });
+    if (missing.length >= 12) break;
+  }
+  if (!missing.length) return;
+  const results = await Promise.allSettled(missing.map(m => client.detail(m.id, m.kind, signal)));
+  if (isClosing() || signal.aborted || generation !== routeGeneration || route.name !== 'Requests') return;
+  let updated = false;
+  results.forEach((res, idx) => {
+    if (res.status === 'fulfilled') {
+      seerrTitleCache.set(missing[idx].key, res.value);
+      updated = true;
+    }
+  });
+  if (updated) renderRequestsPage(cfg);
+}
+
+function renderSeerrConnectView(): void {
+  const suggested = seerrSuggestedUrl(connections.active?.server);
+  const fields = seerrAuthTab === 'apiKey'
+    ? `<label>API key (recommended for web CORS)<input name="apiKey" type="password" placeholder="Paste Seerr API key" required /></label>`
+    : seerrAuthTab === 'jellyfin'
+      ? `<label>Jellyfin username<input name="username" type="text" autocomplete="username" value="${escape(connections.active?.name ?? '')}" required /></label><label>Jellyfin password<input name="password" type="password" autocomplete="current-password" required /></label>`
+      : `<label>Seerr email<input name="email" type="email" autocomplete="email" placeholder="you@example.com" required /></label><label>Seerr password<input name="password" type="password" autocomplete="current-password" required /></label>`;
+  show(`${header('Requests', 'Jellyseerr / Overseerr')}<div class="settings-grid"><section class="settings-panel"><h2>Connect Seerr</h2><p>Connect your Jellyseerr or Overseerr server to discover movies and series, request titles, track Radarr and Sonarr downloads, and report playback issues inside Reel.</p><div class="seerr-auth-tabs" role="group" aria-label="Sign-in method"><button type="button" class="seerr-auth-tab" data-action="seerr-auth-tab" data-mode="apiKey" aria-pressed="${seerrAuthTab === 'apiKey'}">API key</button><button type="button" class="seerr-auth-tab" data-action="seerr-auth-tab" data-mode="jellyfin" aria-pressed="${seerrAuthTab === 'jellyfin'}">Jellyfin sign-in</button><button type="button" class="seerr-auth-tab" data-action="seerr-auth-tab" data-mode="local" aria-pressed="${seerrAuthTab === 'local'}">Local account</button></div><form id="seerr-connect-form" class="inline-source-form"><label>Seerr server address<input name="server" type="url" placeholder="${escape(suggested || 'https://seerr.example.com')}" value="${escape(suggested)}" required /></label>${fields}<p id="seerr-connect-error" class="form-error" role="alert">${escape(seerrError)}</p><button type="submit" class="button primary">Connect Seerr</button></form></section></div>`);
+}
+
+async function loadSeerrHubData(cfg: SeerrConfig, generation: number, signal: AbortSignal, append = false): Promise<void> {
+  const client = new SeerrClient(cfg.server, cfg.apiKey, config.previewMode);
+  const nextPage = append ? seerrPage + 1 : 1;
+  if (append) seerrLoadingMore = true; else { seerrLoading = true; seerrError = ''; }
+  renderRequestsPage(cfg);
+  try {
+    if (seerrCanManageRequests(cfg.user) && !append) {
+      void client.requestCount(signal).then(c => {
+        if (isClosing() || signal.aborted || generation !== routeGeneration) return;
+        const nextPending = Math.max(0, c?.pending ?? 0);
+        if (nextPending !== seerrPendingCount) {
+          seerrPendingCount = nextPending;
+          if (route.name === 'Requests') renderRequestsPage(cfg);
+        }
+      }).catch(() => undefined);
+    }
+
+    if (seerrQuery.trim()) {
+      const data = await client.discover(seerrQuery, nextPage, signal);
+      if (isClosing() || signal.aborted || generation !== routeGeneration) return;
+      seerrResults = append ? [...seerrResults, ...data.results] : data.results;
+      seerrPage = data.page; seerrTotalPages = data.totalPages;
+    } else if (seerrTab === 'trending') {
+      const data = await client.discover('', nextPage, signal);
+      if (isClosing() || signal.aborted || generation !== routeGeneration) return;
+      seerrResults = append ? [...seerrResults, ...data.results] : data.results;
+      seerrPage = data.page; seerrTotalPages = data.totalPages;
+    } else if (seerrTab === 'movies') {
+      const [data, genres] = await Promise.all([
+        client.discoverMovies(nextPage, seerrFilter, signal),
+        seerrMovieGenres.length ? Promise.resolve(seerrMovieGenres) : client.genreSliders('movie', signal).catch((): SeerrGenreSliderItem[] => [])
+      ]);
+      if (isClosing() || signal.aborted || generation !== routeGeneration) return;
+      seerrMovieGenres = genres;
+      seerrResults = append ? [...seerrResults, ...data.results] : data.results;
+      seerrPage = data.page; seerrTotalPages = data.totalPages;
+    } else if (seerrTab === 'tv') {
+      const [data, genres] = await Promise.all([
+        client.discoverTV(nextPage, seerrFilter, signal),
+        seerrTvGenres.length ? Promise.resolve(seerrTvGenres) : client.genreSliders('tv', signal).catch((): SeerrGenreSliderItem[] => [])
+      ]);
+      if (isClosing() || signal.aborted || generation !== routeGeneration) return;
+      seerrTvGenres = genres;
+      seerrResults = append ? [...seerrResults, ...data.results] : data.results;
+      seerrPage = data.page; seerrTotalPages = data.totalPages;
+    } else if (seerrTab === 'upcoming') {
+      const [mRes, tvRes] = await Promise.allSettled([
+        client.discoverUpcomingMovies(nextPage, signal),
+        client.discoverUpcomingTV(nextPage, signal)
+      ]);
+      if (isClosing() || signal.aborted || generation !== routeGeneration) return;
+      const movies = mRes.status === 'fulfilled' ? mRes.value.results : [];
+      const shows = tvRes.status === 'fulfilled' ? tvRes.value.results : [];
+      const merged = [...movies, ...shows].sort((a, b) => (a.releaseDate || a.firstAirDate || '9999').localeCompare(b.releaseDate || b.firstAirDate || '9999'));
+      const maxPages = Math.max(mRes.status === 'fulfilled' ? mRes.value.totalPages : 1, tvRes.status === 'fulfilled' ? tvRes.value.totalPages : 1);
+      seerrResults = append ? [...seerrResults, ...merged] : merged;
+      seerrPage = nextPage; seerrTotalPages = maxPages;
+    } else if (seerrTab === 'watchlist') {
+      const data = await client.discoverWatchlist(nextPage, signal);
+      if (isClosing() || signal.aborted || generation !== routeGeneration) return;
+      seerrResults = append ? [...seerrResults, ...data.results] : data.results;
+      seerrPage = data.page; seerrTotalPages = data.totalPages;
+    } else if (seerrTab === 'genres') {
+      if (seerrSelectedGenre) {
+        const data = await client.discoverByGenre(seerrSelectedGenre.kind, seerrSelectedGenre.id, nextPage, signal);
+        if (isClosing() || signal.aborted || generation !== routeGeneration) return;
+        seerrResults = append ? [...seerrResults, ...data.results] : data.results;
+        seerrPage = data.page; seerrTotalPages = data.totalPages;
+      } else {
+        const [mg, tg] = await Promise.all([
+          seerrMovieGenres.length ? Promise.resolve(seerrMovieGenres) : client.genreSliders('movie', signal).catch((): SeerrGenreSliderItem[] => []),
+          seerrTvGenres.length ? Promise.resolve(seerrTvGenres) : client.genreSliders('tv', signal).catch((): SeerrGenreSliderItem[] => [])
+        ]);
+        if (isClosing() || signal.aborted || generation !== routeGeneration) return;
+        seerrMovieGenres = mg; seerrTvGenres = tg;
+      }
+    } else if (seerrTab === 'hubs') {
+      if (seerrSelectedHub) {
+        const data = seerrSelectedHub.kind === 'tv'
+          ? await client.discoverByNetwork(seerrSelectedHub.id, nextPage, signal)
+          : await client.discoverByStudio(seerrSelectedHub.id, nextPage, signal);
+        if (isClosing() || signal.aborted || generation !== routeGeneration) return;
+        seerrResults = append ? [...seerrResults, ...data.results] : data.results;
+        seerrPage = data.page; seerrTotalPages = data.totalPages;
+      }
+    } else if (seerrTab === 'my-requests') {
+      const reqs = cfg.user ? await client.myRequests(cfg.user.id, signal) : (await client.allRequests('all', 0, 25, signal)).results;
+      if (isClosing() || signal.aborted || generation !== routeGeneration) return;
+      seerrRequests = reqs;
+      void resolveSeerrTitlesForList(reqs, cfg, generation, signal);
+    } else if (seerrTab === 'manage') {
+      const res = await client.allRequests(seerrManageFilter, 0, 30, signal);
+      if (isClosing() || signal.aborted || generation !== routeGeneration) return;
+      seerrManageRequests = res.results;
+      void resolveSeerrTitlesForList(res.results, cfg, generation, signal);
+    } else if (seerrTab === 'issues') {
+      const res = await client.issues(seerrIssueFilter, 0, 30, signal);
+      if (isClosing() || signal.aborted || generation !== routeGeneration) return;
+      seerrIssues = res.results;
+      void resolveSeerrTitlesForList(res.results, cfg, generation, signal);
+    }
+  } catch (error) {
+    if (isClosing() || signal.aborted || generation !== routeGeneration) return;
+    seerrError = error instanceof Error ? error.message : 'Seerr could not load.';
+  } finally {
+    if (!isClosing() && !signal.aborted && generation === routeGeneration) {
+      seerrLoading = false;
+      seerrLoadingMore = false;
+      renderRequestsPage(cfg);
+    }
+  }
+}
+
+async function requestsScreen(generation: number, signal: AbortSignal): Promise<void> {
+  const account = connections.active;
+  if (!account) return;
+  const cfg = seerrStore.get(account.id);
+  if (!cfg) {
+    renderSeerrConnectView();
+    return;
+  }
+  await loadSeerrHubData(cfg, generation, signal, false);
+}
+
+function renderRequestsPage(cfg: SeerrConfig): void {
+  const client = new SeerrClient(cfg.server, cfg.apiKey, config.previewMode);
+  const protectedNote = client.protected ? `<p class="protection-note">${icon('shield')}<span>View only: browsing Seerr works, while creating or changing requests and issues is off for remote servers.</span></p>` : '';
+  const searchForm = `<form id="seerr-search-form" class="browse-search search-field" role="search"><label class="sr-only" for="seerr-search">Search Seerr</label>${icon('search')}<input id="seerr-search" name="query" type="search" autocomplete="off" placeholder="Search movies and series to request…" value="${escape(seerrQuery)}" />${seerrQuery ? '<button type="button" class="text-button" data-action="seerr-clear-search">Clear</button>' : ''}<button class="icon-button" type="submit" aria-label="Search Seerr">${icon('arrow')}</button></form>`;
+
+  const canManage = seerrCanManageRequests(cfg.user);
+  const showIssuesTab = !cfg.user || cfg.user.permissions === undefined || seerrCanViewIssues(cfg.user) || seerrCanCreateIssues(cfg.user) || seerrCanManageIssues(cfg.user);
+  const tabs: Array<{ id: SeerrHubTab; label: string; glyph: string; badge?: number }> = [
+    { id: 'trending', label: 'Trending', glyph: 'sparkles' },
+    { id: 'movies', label: 'Movies', glyph: 'film' },
+    { id: 'tv', label: 'Series', glyph: 'live' },
+    { id: 'upcoming', label: 'Upcoming', glyph: 'calendar' },
+    { id: 'watchlist', label: 'Watchlist', glyph: 'bookmark' },
+    { id: 'genres', label: 'Genres', glyph: 'layers' },
+    { id: 'hubs', label: 'Studios & Networks', glyph: 'library' },
+    { id: 'my-requests', label: 'My requests', glyph: 'request' },
+    ...(canManage ? [{ id: 'manage' as SeerrHubTab, label: 'Manage', glyph: 'sliders', badge: seerrPendingCount }] : []),
+    ...(showIssuesTab ? [{ id: 'issues' as SeerrHubTab, label: 'Issues', glyph: 'alert' }] : [])
+  ];
+  const tabsHtml = `<nav class="seerr-tabs" aria-label="Seerr sections">${tabs.map(t => `<button type="button" class="seerr-tab" data-action="seerr-tab" data-tab="${t.id}" aria-pressed="${!seerrQuery.trim() && seerrTab === t.id}">${icon(t.glyph)}<span>${escape(t.label)}</span>${t.badge ? `<span class="seerr-tab-badge">${t.badge}</span>` : ''}</button>`).join('')}</nav>`;
+
+  const visibleResults = seerrFilter.hideAvailable
+    ? seerrResults.filter(item => (item.mediaInfo?.status ?? 1) !== 5)
+    : seerrResults;
+
+  let bodyHtml = '';
+  if (seerrLoading) {
+    bodyHtml = '<div class="browse-loading" role="status"><div class="spinner"></div><p>Loading Seerr…</p></div>';
+  } else if (!seerrQuery.trim() && seerrTab === 'my-requests') {
+    bodyHtml = seerrRequests.length
+      ? `<div class="seerr-request-list">${seerrRequests.map(req => seerrRequestRowHTML(req, cfg, client, false)).join('')}</div>`
+      : empty('No requests yet.', 'Browse Trending, Movies, or Series to request titles for your server.');
+  } else if (!seerrQuery.trim() && seerrTab === 'manage') {
+    const filters = [
+      ['pending', 'Pending'], ['all', 'All'], ['processing', 'Processing'], ['failed', 'Failed'], ['available', 'Available']
+    ];
+    const filterBar = `<div class="seerr-subfilter-row">${filters.map(([key, label]) => `<button type="button" class="seerr-auth-tab" data-action="seerr-manage-filter" data-filter="${key}" aria-pressed="${seerrManageFilter === key}">${label}</button>`).join('')}</div>`;
+    bodyHtml = filterBar + (seerrManageRequests.length
+      ? `<div class="seerr-request-list">${seerrManageRequests.map(req => seerrRequestRowHTML(req, cfg, client, true)).join('')}</div>`
+      : empty('Nothing in this queue.', 'Switch filters above to view other requests.'));
+  } else if (!seerrQuery.trim() && seerrTab === 'issues') {
+    const filters = [['open', 'Open'], ['resolved', 'Resolved'], ['all', 'All']];
+    const filterBar = `<div class="seerr-subfilter-row">${filters.map(([key, label]) => `<button type="button" class="seerr-auth-tab" data-action="seerr-issue-filter" data-filter="${key}" aria-pressed="${seerrIssueFilter === key}">${label}</button>`).join('')}</div>`;
+    bodyHtml = filterBar + (seerrIssues.length
+      ? `<div class="seerr-issue-list">${seerrIssues.map(issue => seerrIssueRowHTML(issue, cfg, client)).join('')}</div>`
+      : empty('No issues found.', 'Report video, audio, or subtitle problems from any title or inside the player.'));
+  } else if (!seerrQuery.trim() && seerrTab === 'genres' && !seerrSelectedGenre) {
+    const renderGenreSection = (heading: string, kind: SeerrMediaKind, list: SeerrGenreSliderItem[]) => list.length
+      ? `<section class="shelf"><header><h2>${heading}</h2></header><div class="seerr-genre-grid">${list.map(g => {
+          const bg = seerrPosterUrl(g.backdrops?.[0], true);
+          return `<button type="button" class="seerr-genre-card" data-action="seerr-pick-genre" data-kind="${kind}" data-id="${g.id}" data-name="${escape(g.name)}">${bg ? `<img src="${escape(bg)}" alt="" loading="lazy" />` : ''}<span>${escape(g.name)}</span></button>`;
+        }).join('')}</div></section>` : '';
+    bodyHtml = renderGenreSection('Movie genres', 'movie', seerrMovieGenres) + renderGenreSection('Series genres', 'tv', seerrTvGenres);
+    if (!bodyHtml) bodyHtml = empty('Genres could not load.', 'Try refreshing or browsing Movies and Series directly.');
+  } else if (!seerrQuery.trim() && seerrTab === 'hubs' && !seerrSelectedHub) {
+    bodyHtml = `<section class="shelf"><header><h2>Networks</h2></header><div class="seerr-hub-grid">${SEERR_NETWORKS.map(hub => `<button type="button" class="seerr-hub-card" data-action="seerr-pick-hub" data-kind="tv" data-id="${hub.id}" data-name="${escape(hub.name)}"><div><strong>${escape(hub.name)}</strong><small>Series</small></div>${icon('arrow')}</button>`).join('')}</div></section><section class="shelf"><header><h2>Studios</h2></header><div class="seerr-hub-grid">${SEERR_STUDIOS.map(hub => `<button type="button" class="seerr-hub-card" data-action="seerr-pick-hub" data-kind="movie" data-id="${hub.id}" data-name="${escape(hub.name)}"><div><strong>${escape(hub.name)}</strong><small>Movies</small></div>${icon('arrow')}</button>`).join('')}</div></section>`;
+  } else {
+    // Discover / Search / Filtered Genre / Filtered Hub Grid
+    let spotlightHtml = '';
+    const showSpotlight = !seerrQuery.trim() && ['trending', 'movies', 'tv', 'upcoming', 'watchlist'].includes(seerrTab) && visibleResults.length > 0;
+    if (showSpotlight) {
+      const feat = visibleResults[0];
+      const fKind: SeerrMediaKind = feat.mediaType === 'tv' ? 'tv' : 'movie';
+      const fBg = seerrPosterUrl(feat.backdropPath || feat.posterPath, true);
+      const fStatus = feat.mediaInfo?.status;
+      const fJfId = seerrPreferredJellyfinId(feat.mediaInfo);
+      const fAlready = (fStatus ?? 1) >= 2 && (fStatus ?? 1) <= 5;
+      const fCountdown = seerrReleaseCountdown(feat);
+      spotlightHtml = `<section class="seerr-spotlight">
+        <div class="seerr-spotlight-bg">${fBg ? `<img src="${escape(fBg)}" alt="" />` : ''}</div>
+        <div class="seerr-spotlight-shade"></div>
+        <div class="seerr-spotlight-content">
+          <span class="eyebrow">${escape(fCountdown ? `Coming soon · ${fCountdown}` : 'Featured on Seerr')}</span>
+          <h2>${escape(seerrDisplayTitle(feat))}</h2>
+          <p class="hero-meta">
+            ${seerrYear(feat) ? `<span>${escape(seerrYear(feat))}</span>` : ''}
+            <span>${fKind === 'tv' ? 'Series' : 'Movie'}</span>
+            ${typeof feat.voteAverage === 'number' && feat.voteAverage > 0 ? `<span class="rating">${icon('star')}${feat.voteAverage.toFixed(1)}</span>` : ''}
+            <span class="seerr-pill ${seerrStatusClass(fStatus)}">${escape(seerrMediaStatusLabel(fStatus))}</span>
+          </p>
+          ${feat.overview ? `<p class="seerr-spotlight-overview">${escape(feat.overview)}</p>` : ''}
+          <div class="actions">
+            ${fJfId ? `<button type="button" class="button primary" data-action="detail" data-id="${escape(fJfId)}">${icon('play')}<span>Watch in Reel</span></button>` : !fAlready ? `<button type="button" class="button primary" data-action="${fKind === 'movie' ? 'seerr-request' : 'seerr-open-detail'}" data-id="${feat.id}" data-kind="${fKind}"${fKind === 'movie' && client.protected ? ' disabled title="Requests are off in view-only mode"' : ''}>${icon('request')}<span>${fKind === 'movie' ? 'Request' : 'Choose seasons'}</span></button>` : ''}
+            <button type="button" class="button glass" data-action="seerr-open-detail" data-id="${feat.id}" data-kind="${fKind}">Details</button>
+          </div>
+        </div>
+      </section>`;
+    }
+
+    let filtersHtml = '';
+    const isMovieOrTv = !seerrQuery.trim() && (seerrTab === 'movies' || seerrTab === 'tv');
+    if (isMovieOrTv) {
+      const genres = seerrTab === 'movies' ? seerrMovieGenres : seerrTvGenres;
+      const newestSort: SeerrDiscoverSort = seerrTab === 'movies' ? 'primary_release_date.desc' : 'first_air_date.desc';
+      const currentSort = seerrFilter.sortBy ?? 'popularity.desc';
+      filtersHtml = `<div class="seerr-filters-bar">
+        ${genres.length ? `<label>Genre<select id="seerr-filter-genre"><option value="">All genres</option>${genres.map(g => `<option value="${g.id}"${selected(seerrFilter.genreId ?? '', g.id)}>${escape(g.name)}</option>`).join('')}</select></label>` : ''}
+        <label>Min rating<select id="seerr-filter-rating"><option value=""${selected(seerrFilter.minRating ?? '', '')}>Any rating</option><option value="7"${selected(seerrFilter.minRating, 7)}>7+ stars</option><option value="8"${selected(seerrFilter.minRating, 8)}>8+ stars</option><option value="8.5"${selected(seerrFilter.minRating, 8.5)}>8.5+ stars</option></select></label>
+        <label>Sort by<select id="seerr-filter-sort"><option value="popularity.desc"${selected(currentSort, 'popularity.desc')}>Popular</option><option value="vote_average.desc"${selected(currentSort, 'vote_average.desc')}>Highest rated</option><option value="${newestSort}"${selected(currentSort, newestSort)}>Newest</option></select></label>
+        <label class="checkbox"><input type="checkbox" id="seerr-filter-hide-available"${seerrFilter.hideAvailable ? ' checked' : ''} /><span>Hide already available</span></label>
+      </div>`;
+    } else if (!seerrQuery.trim() && (seerrTab === 'trending' || seerrTab === 'upcoming' || seerrTab === 'watchlist' || seerrSelectedGenre || seerrSelectedHub)) {
+      filtersHtml = `<div class="seerr-filters-bar">
+        ${seerrSelectedGenre ? button('seerr-back-genres', 'All genres', 'back', 'button quiet') : ''}
+        ${seerrSelectedHub ? button('seerr-back-hubs', 'All studios & networks', 'back', 'button quiet') : ''}
+        <label class="checkbox"><input type="checkbox" id="seerr-filter-hide-available"${seerrFilter.hideAvailable ? ' checked' : ''} /><span>Hide already available</span></label>
+      </div>`;
+    }
+
+    const sectionTitle = seerrQuery.trim()
+      ? `Search results for “${seerrQuery.trim()}”`
+      : seerrTab === 'genres' && seerrSelectedGenre ? seerrSelectedGenre.name
+      : seerrTab === 'hubs' && seerrSelectedHub ? seerrSelectedHub.name
+      : tabs.find(t => t.id === seerrTab)?.label ?? 'Discover';
+
+    const grid = visibleResults.length
+      ? `<div class="seerr-poster-grid">${visibleResults.map(item => seerrPosterCardHTML(item, client, { showCountdown: seerrTab === 'upcoming' || Boolean(seerrReleaseCountdown(item)) })).join('')}</div>`
+      : empty('No matching titles.', seerrFilter.hideAvailable ? 'Turn off “Hide already available” or adjust your filters.' : 'Try another search or category.');
+    const loadMore = seerrPage < seerrTotalPages
+      ? `<div class="browse-pagination"><button type="button" class="button quiet" data-action="seerr-load-more"${seerrLoadingMore ? ' disabled' : ''}>${seerrLoadingMore ? 'Loading…' : 'Load more'}</button></div>`
+      : '';
+    bodyHtml = `${spotlightHtml}${filtersHtml}<section class="shelf"><header><h2>${escape(sectionTitle)}</h2></header>${grid}${loadMore}</section>`;
+  }
+
+  const headerExtra = `<div class="requests-header-actions">${button('seerr-refresh', 'Refresh', 'refresh', 'button quiet')}${button('seerr-disconnect', 'Disconnect', undefined, 'button quiet')}</div>`;
+  show(`<section class="requests-page">${header('Requests', `${cfg.user ? seerrUserName(cfg.user) + ' · ' : ''}${cfg.server}`, headerExtra)}<div class="requests-bar">${searchForm}${protectedNote}${seerrError ? `<p class="form-error" role="alert">${escape(seerrError)}</p>` : ''}</div>${tabsHtml}${bodyHtml}</section>`);
+}
+
+async function seerrDetailScreen(id: number, kind: SeerrMediaKind, generation: number, signal: AbortSignal): Promise<void> {
+  const account = connections.active;
+  const cfg = account ? seerrStore.get(account.id) : undefined;
+  if (!cfg || !Number.isSafeInteger(id) || id < 1) {
+    await navigate({ name: 'Requests' }, false);
+    return;
+  }
+  seerrDetailItem = undefined; seerrDetailKind = kind; seerrDetailRatings = undefined;
+  seerrDetailRecs = []; seerrDetailSimilar = []; seerrDetailJellyfin = undefined;
+  seerrDetailIs4k = false; seerrDetailSeasons = new Set(); seerrDetailServers = [];
+  seerrDetailServerId = undefined; seerrDetailService = undefined; seerrDetailProfileId = undefined;
+  seerrDetailRootFolder = ''; seerrDetailTags = new Set(); seerrDetailShowIssue = false;
+  loading();
+  const client = new SeerrClient(cfg.server, cfg.apiKey, config.previewMode);
+  try {
+    const item = await client.detail(id, kind, signal);
+    if (isClosing() || signal.aborted || generation !== routeGeneration) return;
+    seerrDetailItem = item;
+    seerrTitleCache.set(`${kind}-${id}`, item);
+    if (kind === 'tv') {
+      const unavailable = seerrUnavailableSeasons(item, false);
+      for (const s of item.seasons ?? []) {
+        if (s.seasonNumber > 0 && !unavailable.has(s.seasonNumber)) seerrDetailSeasons.add(s.seasonNumber);
+      }
+    }
+    renderSeerrDetail(cfg);
+
+    const [ratingsRes, recsRes, simRes, jfRes, serversRes] = await Promise.allSettled([
+      client.ratings(id, kind, signal),
+      client.recommendations(id, kind, 1, signal),
+      client.similar(id, kind, 1, signal),
+      currentAPI ? currentAPI.resolveSeerrMedia(item.mediaInfo, id, kind, signal) : Promise.resolve(undefined),
+      seerrCanRequestAdvanced(cfg.user) ? client.serviceServers(kind, signal) : Promise.resolve([])
+    ]);
+    if (isClosing() || signal.aborted || generation !== routeGeneration || seerrDetailItem?.id !== id) return;
+    seerrDetailRatings = ratingsRes.status === 'fulfilled' ? ratingsRes.value : undefined;
+    seerrDetailRecs = recsRes.status === 'fulfilled' ? recsRes.value.results.slice(0, 16) : [];
+    seerrDetailSimilar = simRes.status === 'fulfilled' ? simRes.value.results.slice(0, 16) : [];
+    seerrDetailJellyfin = jfRes.status === 'fulfilled' ? jfRes.value : undefined;
+    if (seerrDetailJellyfin) remember([seerrDetailJellyfin]);
+    seerrDetailServers = serversRes.status === 'fulfilled' ? serversRes.value : [];
+    if (seerrDetailServers.length) {
+      const def = seerrDetailServers.find(s => s.isDefault && Boolean(s.is4k) === seerrDetailIs4k) ?? seerrDetailServers[0];
+      if (def) {
+        seerrDetailServerId = def.id;
+        const svc = await client.serviceDetail(kind, def.id, signal).catch(() => undefined);
+        if (isClosing() || signal.aborted || generation !== routeGeneration || seerrDetailItem?.id !== id) return;
+        seerrDetailService = svc;
+        seerrDetailProfileId = def.activeProfileId ?? svc?.profiles?.[0]?.id;
+        seerrDetailRootFolder = def.activeDirectory ?? svc?.rootFolders?.[0]?.path ?? '';
+      }
+    }
+    renderSeerrDetail(cfg);
+  } catch (error) {
+    if (!signal.aborted && generation === routeGeneration) show(errorHTML(error), true);
+  }
+}
+
+function renderSeerrDetail(cfg: SeerrConfig): void {
+  const item = seerrDetailItem;
+  if (!item) return;
+  const kind = seerrDetailKind;
+  const client = new SeerrClient(cfg.server, cfg.apiKey, config.previewMode);
+  const backdrop = seerrPosterUrl(item.backdropPath || item.posterPath, true);
+  const poster = seerrPosterUrl(item.posterPath);
+  const cert = seerrCertification(item);
+  const runtime = seerrRuntimeText(item);
+  const countdown = seerrReleaseCountdown(item);
+  const status = seerrDetailIs4k ? item.mediaInfo?.status4k : item.mediaInfo?.status;
+  const already = (status ?? 1) >= 2 && (status ?? 1) <= 5;
+  const genresText = (item.genres ?? []).slice(0, 3).map(g => g.name).join(' · ');
+  const can4k = seerrCanRequest4k(cfg.user, kind);
+  const unavailable = kind === 'tv' ? seerrUnavailableSeasons(item, seerrDetailIs4k) : new Set<number>();
+  const tvSeasons = (item.seasons ?? []).filter(s => s.seasonNumber > 0);
+  const requestableSeasons = tvSeasons.filter(s => !unavailable.has(s.seasonNumber));
+  const selectedSeasons = [...seerrDetailSeasons].filter(n => !unavailable.has(n)).sort((a, b) => a - b);
+  const canSubmitRequest = !client.protected && (kind === 'movie' ? !already : selectedSeasons.length > 0);
+
+  const watchBtn = seerrDetailJellyfin
+    ? `<button type="button" class="button primary" data-action="detail" data-id="${escape(seerrDetailJellyfin.Id)}">${icon('play')}<span>Watch in Reel</span></button>`
+    : '';
+  const reqBtnLabel = kind === 'tv'
+    ? (selectedSeasons.length ? `Request ${selectedSeasons.length} ${selectedSeasons.length === 1 ? 'season' : 'seasons'}${seerrDetailIs4k ? ' (4K)' : ''}` : 'All seasons requested')
+    : already ? seerrMediaStatusLabel(status) : `Request${seerrDetailIs4k ? ' 4K' : ''}`;
+  const reqBtn = `<button type="button" class="button ${watchBtn ? 'glass' : 'primary'}" data-action="seerr-detail-request"${!canSubmitRequest ? ' disabled' : ''}>${icon('request')}<span>${escape(reqBtnLabel)}</span></button>`;
+  const issueBtn = item.mediaInfo?.id
+    ? `<button type="button" class="button glass" data-action="seerr-detail-toggle-issue"${client.protected ? ' disabled title="Issue reporting is off in view-only mode"' : ''}>${icon('flag')}<span>Report issue</span></button>`
+    : '';
+
+  const downloadsHtml = seerrDownloadBarsHTML(item.mediaInfo);
+
+  const seasonsPanel = kind === 'tv' && tvSeasons.length ? `<section class="seerr-panel">
+    <div class="seerr-request-top"><h2>Seasons</h2><div class="actions"><button type="button" class="text-button" data-action="seerr-seasons-select-missing"${!requestableSeasons.length ? ' disabled' : ''}>Select missing</button><button type="button" class="text-button" data-action="seerr-seasons-clear">Clear</button></div></div>
+    <div class="seerr-season-grid">${tvSeasons.map(s => {
+      const isUnavail = unavailable.has(s.seasonNumber);
+      const checked = seerrDetailSeasons.has(s.seasonNumber);
+      const st = (seerrDetailIs4k ? s.status4k : s.status) ?? 1;
+      const stBadge = seerrMediaBadgeLabel(st) ?? (isUnavail ? 'Requested' : '');
+      return `<label class="seerr-season-chip${isUnavail ? ' is-unavailable' : ''}"><input type="checkbox" data-seerr-season="${s.seasonNumber}"${checked && !isUnavail ? ' checked' : ''}${isUnavail ? ' disabled' : ''} /><span><strong>${escape(s.name || `Season ${s.seasonNumber}`)}</strong><small>${escape([s.episodeCount ? `${s.episodeCount} episodes` : '', stBadge].filter(Boolean).join(' · '))}</small></span></label>`;
+    }).join('')}</div>
+  </section>` : '';
+
+  const advancedPanel = (can4k || seerrDetailServers.length > 0) ? `<section class="seerr-panel">
+    <h2>Request options</h2>
+    ${can4k ? `<label class="checkbox switch"><span>Request 4K quality</span><input type="checkbox" role="switch" id="seerr-detail-4k"${seerrDetailIs4k ? ' checked' : ''} /></label>` : ''}
+    ${seerrDetailServers.length ? `<details class="seerr-advanced-details"><summary tabindex="0">${icon('sliders')}<span>Advanced ${kind === 'movie' ? 'Radarr' : 'Sonarr'} options</span></summary>
+      <div class="seerr-advanced-grid">
+        <label>Server<select id="seerr-adv-server">${seerrDetailServers.map(s => `<option value="${s.id}"${selected(seerrDetailServerId, s.id)}>${escape(s.name)}${s.is4k ? ' (4K)' : ''}</option>`).join('')}</select></label>
+        ${seerrDetailService?.profiles?.length ? `<label>Quality profile<select id="seerr-adv-profile">${seerrDetailService.profiles.map(p => `<option value="${p.id}"${selected(seerrDetailProfileId, p.id)}>${escape(p.name)}</option>`).join('')}</select></label>` : ''}
+        ${seerrDetailService?.rootFolders?.length ? `<label>Root folder<select id="seerr-adv-root">${seerrDetailService.rootFolders.map(f => `<option value="${escape(f.path)}"${selected(seerrDetailRootFolder, f.path)}>${escape(f.path)}</option>`).join('')}</select></label>` : ''}
+      </div>
+      ${seerrDetailService?.tags?.length ? `<div class="seerr-tag-list">${seerrDetailService.tags.map(t => `<label class="seerr-tag-chip"><input type="checkbox" data-seerr-adv-tag="${t.id}"${seerrDetailTags.has(t.id) ? ' checked' : ''} /><span>${escape(t.label)}</span></label>`).join('')}</div>` : ''}
+    </details>` : ''}
+  </section>` : '';
+
+  const issueFormPanel = seerrDetailShowIssue && item.mediaInfo?.id && !client.protected ? `<section class="seerr-panel" id="seerr-detail-issue-panel">
+    <h2>Report issue</h2>
+    <form id="seerr-detail-issue-form" class="inline-source-form" data-media-id="${item.mediaInfo.id}">
+      <label>Issue type<select name="issueType">${([1, 2, 3, 4] as SeerrIssueType[]).map(t => `<option value="${t}">${escape(SEERR_ISSUE_TYPE_LABELS[t])}</option>`).join('')}</select></label>
+      ${kind === 'tv' ? '<label>Season (optional)<input name="problemSeason" type="number" min="0" max="99" value="0" /></label><label>Episode (optional)<input name="problemEpisode" type="number" min="0" max="999" value="0" /></label>' : ''}
+      <label>Description<textarea name="message" rows="3" maxlength="500" placeholder="Describe the video, audio, or subtitle issue…" required></textarea></label>
+      <div class="actions"><button type="submit" class="button primary">Send report</button><button type="button" class="button quiet" data-action="seerr-detail-toggle-issue">Cancel</button></div>
+    </form>
+  </section>` : '';
+
+  const trailers = seerrOfficialTrailers(item);
+  const trailersHtml = trailers.length ? `<section class="seerr-trailers"><h2>Official trailers</h2><div class="seerr-trailer-track">${trailers.slice(0, 8).map(v => {
+    const watchUrl = seerrYouTubeWatchUrl(v);
+    const thumbUrl = seerrYouTubeThumbUrl(v);
+    if (!watchUrl) return '';
+    return `<a class="seerr-trailer-card" href="${escape(watchUrl)}" target="_blank" rel="noopener noreferrer"><span class="seerr-trailer-thumb">${thumbUrl ? `<img src="${escape(thumbUrl)}" alt="" loading="lazy" />` : ''}<span class="seerr-trailer-play">${icon('play')}</span></span><strong>${escape(v.name || 'Trailer')}</strong><small>${escape(v.type || 'YouTube')}</small></a>`;
+  }).join('')}</div></section>` : '';
+
+  const collectionHtml = item.collection ? `<section class="seerr-collection-banner"><div><span class="eyebrow">Franchise collection</span><h3>${escape(item.collection.name)}</h3><p>Explore every title in this collection and request missing entries.</p></div>${button('seerr-open-collection', 'View collection', 'layers', 'button primary', `data-id="${item.collection.id}"`)}</section>` : '';
+
+  const castList = item.credits?.cast ?? [];
+  const crewDirectors = (item.credits?.crew ?? []).filter(c => c.job === 'Director' || c.job === 'Creator' || c.job === 'Executive Producer').slice(0, 4);
+  const peopleCards = [
+    ...castList.slice(0, 16).map(p => ({ id: p.id, name: p.name, role: p.character || 'Cast', photo: seerrPosterUrl(p.profilePath) })),
+    ...crewDirectors.map(p => ({ id: p.id, name: p.name, role: p.job || p.department || 'Crew', photo: seerrPosterUrl(p.profilePath) }))
+  ];
+  const castHtml = peopleCards.length ? `<section class="cast"><h2>Cast &amp; crew</h2><div>${peopleCards.map(p => `<button type="button" class="seerr-cast-card" data-action="seerr-open-person" data-id="${p.id}"><span class="seerr-cast-portrait">${p.photo ? `<img src="${escape(p.photo)}" alt="" loading="lazy" />` : `<span class="art-placeholder">${icon('user')}</span>`}</span><strong>${escape(p.name)}</strong><small>${escape(p.role)}</small></button>`).join('')}</div></section>` : '';
+
+  const recsHtml = seerrDetailRecs.length ? `<section class="shelf"><header><h2>Recommendations</h2></header><div class="shelf-track">${seerrDetailRecs.map(t => seerrPosterCardHTML(t, client, { showCta: false })).join('')}</div></section>` : '';
+  const simHtml = seerrDetailSimilar.length ? `<section class="shelf"><header><h2>Similar titles</h2></header><div class="shelf-track">${seerrDetailSimilar.map(t => seerrPosterCardHTML(t, client, { showCta: false })).join('')}</div></section>` : '';
+
+  show(`<section class="seerr-detail-page"><section class="detail-hero"><span class="artwork">${backdrop ? `<img src="${escape(backdrop)}" alt="" class="loaded" />` : `<span class="art-placeholder">${icon('request')}</span>`}</span><div class="detail-shade"></div>${button('back', 'Back', 'back', 'button glass detail-back')}<div class="detail-intro"><span class="artwork detail-poster">${poster ? `<img src="${escape(poster)}" alt="" class="loaded" />` : `<span class="art-placeholder">${icon('request')}</span>`}</span><div class="detail-heading">${genresText ? `<span class="eyebrow">${escape(genresText)}</span>` : ''}<h1>${escape(seerrDisplayTitle(item))}</h1>${item.tagline ? `<p class="seerr-detail-tagline">${escape(item.tagline)}</p>` : ''}<p class="hero-meta">${seerrYear(item) ? `<span>${escape(seerrYear(item))}</span>` : ''}${cert ? `<span class="badge">${escape(cert)}</span>` : ''}${runtime ? `<span>${escape(runtime)}</span>` : ''}${kind === 'tv' && item.numberOfSeasons ? `<span>${item.numberOfSeasons} ${item.numberOfSeasons === 1 ? 'season' : 'seasons'}</span>` : ''}${typeof item.voteAverage === 'number' && item.voteAverage > 0 ? `<span class="rating">${icon('star')}${item.voteAverage.toFixed(1)}</span>` : ''}<span class="seerr-ratings-inline">${seerrRatingsBadgesHTML(seerrDetailRatings)}</span>${countdown ? `<span class="seerr-pill is-countdown">${escape(countdown)}</span>` : ''}<span class="seerr-pill ${seerrStatusClass(status)}">${escape(seerrMediaStatusLabel(status))}</span></p>${item.overview ? `<p class="detail-overview expanded">${escape(item.overview)}</p>` : ''}<div class="actions">${watchBtn}${reqBtn}${issueBtn}</div></div></div></section><section class="detail-body">${client.protected ? `<div class="detail-notes"><p class="protection-note">${icon('shield')}<span>View only: browsing Seerr works, while requests and issue reports are off for remote servers.</span></p></div>` : ''}${downloadsHtml ? `<div class="seerr-panel"><h2>Active downloads</h2>${downloadsHtml}</div>` : ''}${issueFormPanel}${seasonsPanel}${advancedPanel}${collectionHtml}${trailersHtml}${castHtml}${recsHtml}${simHtml}</section></section>`);
+}
+
+async function seerrPersonScreen(id: number, generation: number, signal: AbortSignal): Promise<void> {
+  const account = connections.active;
+  const cfg = account ? seerrStore.get(account.id) : undefined;
+  if (!cfg || !Number.isSafeInteger(id) || id < 1) {
+    await navigate({ name: 'Requests' }, false);
+    return;
+  }
+  loading();
+  const client = new SeerrClient(cfg.server, cfg.apiKey, config.previewMode);
+  try {
+    const [person, credits] = await Promise.all([
+      client.person(id, signal),
+      client.personCredits(id, signal)
+    ]);
+    if (isClosing() || signal.aborted || generation !== routeGeneration) return;
+    const combined = [...(credits.cast ?? []), ...(credits.crew ?? [])];
+    const dedup = new Map<string, SeerrTitle>();
+    for (const t of combined) {
+      const key = `${t.mediaType ?? 'movie'}-${t.id}`;
+      if (!dedup.has(key)) dedup.set(key, t);
+    }
+    seerrPersonCredits = [...dedup.values()].sort((a, b) => (b.releaseDate || b.firstAirDate || '').localeCompare(a.releaseDate || a.firstAirDate || ''));
+    const photo = seerrPosterUrl(person.profilePath);
+    const meta = [person.knownForDepartment, person.birthday ? `Born ${person.birthday}` : '', person.placeOfBirth].filter(Boolean).join(' · ');
+    show(`<section class="seerr-person-page"><header class="person-header">${button('back', 'Back', 'back', 'button quiet')}<div class="person-hero">${photo ? `<span class="seerr-person-portrait"><img src="${escape(photo)}" alt="" /></span>` : `<span class="person-initials" aria-hidden="true">${escape(person.name.slice(0, 1).toUpperCase())}</span>`}<div class="person-copy"><span class="eyebrow">Seerr filmography</span><h1>${escape(person.name)}</h1>${meta ? `<p class="field-note">${escape(meta)}</p>` : ''}${person.biography ? `<p class="person-bio">${escape(person.biography)}</p>` : ''}<p class="field-note">${seerrPersonCredits.length} ${seerrPersonCredits.length === 1 ? 'credit' : 'credits'}</p></div></div></header>${seerrPersonCredits.length ? `<div class="seerr-poster-grid">${seerrPersonCredits.slice(0, 60).map(item => seerrPosterCardHTML(item, client)).join('')}</div>` : empty('No filmography found.', 'Seerr did not list movie or series credits for this person.')}</section>`);
+  } catch (error) {
+    if (!signal.aborted && generation === routeGeneration) show(errorHTML(error), true);
+  }
+}
+
+async function seerrCollectionScreen(id: number, generation: number, signal: AbortSignal): Promise<void> {
+  const account = connections.active;
+  const cfg = account ? seerrStore.get(account.id) : undefined;
+  if (!cfg || !Number.isSafeInteger(id) || id < 1) {
+    await navigate({ name: 'Requests' }, false);
+    return;
+  }
+  loading();
+  const client = new SeerrClient(cfg.server, cfg.apiKey, config.previewMode);
+  try {
+    const col = await client.collection(id, signal);
+    if (isClosing() || signal.aborted || generation !== routeGeneration) return;
+    seerrCollectionDetail = col;
+    const parts = col.parts ?? [];
+    const ownedCount = parts.filter(p => (p.mediaInfo?.status ?? 1) === 5).length;
+    const missing = parts.filter(p => (p.mediaInfo?.status ?? 1) < 2);
+    const backdrop = seerrPosterUrl(col.backdropPath || col.posterPath, true);
+    show(`<section class="seerr-collection-page"><section class="detail-hero"><span class="artwork">${backdrop ? `<img src="${escape(backdrop)}" alt="" class="loaded" />` : `<span class="art-placeholder">${icon('layers')}</span>`}</span><div class="detail-shade"></div>${button('back', 'Back', 'back', 'button glass detail-back')}<div class="detail-intro"><div class="detail-heading"><span class="eyebrow">Franchise collection</span><h1>${escape(col.name)}</h1><p class="hero-meta"><span>${parts.length} ${parts.length === 1 ? 'title' : 'titles'}</span><span>${ownedCount} available</span>${missing.length ? `<span>${missing.length} missing</span>` : ''}</p>${col.overview ? `<p class="detail-overview expanded">${escape(col.overview)}</p>` : ''}<div class="actions">${missing.length ? `<button type="button" class="button primary" data-action="seerr-request-collection-missing" data-id="${col.id}"${client.protected ? ' disabled title="Requests are off in view-only mode"' : ''}>${icon('request')}<span>Request all missing (${missing.length})</span></button>` : '<span class="seerr-pill is-available">Collection complete</span>'}</div></div></div></section><section class="detail-body">${parts.length ? `<div class="seerr-poster-grid">${parts.map(p => seerrPosterCardHTML(p, client)).join('')}</div>` : empty('No titles in this collection.', 'Seerr did not list any entries for this collection.')}</section></section>`);
+  } catch (error) {
+    if (!signal.aborted && generation === routeGeneration) show(errorHTML(error), true);
+  }
+}
+
+async function sourceScreen(generation: number, signal: AbortSignal): Promise<void> {
+  const src = sourceStore.list().find(item => item.id === route.sourceId);
+  if (!src) { show(empty('Source not found.', 'Choose a saved source on Servers.', button('connections', 'Manage servers', 'connection', 'button primary'))); return; }
+  sourceCurrent = src;
+  sourceSubPath = route.sourcePath ?? '';
+  loading();
+  try {
+    sourceEntries = src.kind === 'plex'
+      ? await fetchPlexEntries(src, sourceSubPath || undefined, signal)
+      : await fetchWebDAVEntries(src, sourceSubPath || undefined, signal);
+    if (isClosing() || signal.aborted || generation !== routeGeneration) return;
+    show(`<section class="source-browser-page">${header(src.name, `${src.kind.toUpperCase()} · ${sourceSubPath || '/'}`, button('back', 'Back', 'back', 'button quiet'))}${sourceEntries.length ? `<div class="source-entry-list">${sourceEntries.map(entry => `<button type="button" class="source-entry-row" data-action="${entry.isFolder ? 'source-open-folder' : 'source-play-entry'}" data-path="${escape(entry.path ?? '')}" data-url="${escape(entry.streamUrl ?? '')}" data-name="${escape(entry.title)}">${icon(entry.isFolder ? 'library' : 'play')}<div><strong>${escape(entry.title)}</strong>${entry.subtitle ? `<small>${escape(entry.subtitle)}</small>` : ''}</div></button>`).join('')}</div>` : empty('This folder is empty.', 'No playable media files or subfolders were found here.')}</section>`);
+  } catch (error) {
+    if (!signal.aborted && generation === routeGeneration) show(errorHTML(error), true);
+  }
 }
 
 async function devices(generation: number, signal: AbortSignal): Promise<void> {
@@ -1535,10 +3006,10 @@ function applyConnectionChange(): void {
   lastActiveId = connections.active?.id; lastActiveToken = connections.active?.token;
   if (isClosing() || desktop?.requiresReopen) return;
   if (!activeChanged) { updateAPI(); if (route.name === 'Connections') renderConnections(); else rail(); return; }
-  playingId++; closePlayerExtras(); player.close(); playing = false; playerReturnRoute = undefined; presentation.close(); showFormat(false); void exitPlayerFullscreen(playerElement).catch(() => undefined);
-  player.reports.discard(); photoElement.hidden = true; document.querySelector('#photo-full')!.removeAttribute('src');
+  playingId++; closePlayerExtras(); player.close(); playing = false; playerReturnRoute = undefined; presentation.close(); showFormat(false); showProTools(false); showShortcuts(false); void exitPlayerFullscreen(playerElement).catch(() => undefined);
+  player.reports.discard(); closePhotoViewer();
   content.removeAttribute('aria-hidden'); document.querySelector('#rail')!.removeAttribute('aria-hidden');
-  browser.close(); browser.clearHistory(); artwork.clear(); items.clear(); detail = undefined; backStack.length = 0; updateAPI();
+  browser.close(); browser.clearHistory(); artwork.clear(); items.clear(); detail = undefined; backStack.length = 0; activeEndpoint = undefined; closeSeerrIssueModal(false); resetSeerrState(); updateAPI(); probeActiveEndpoint();
   // A link opened before signing in is shown now; without an account the address goes back to the bare page.
   // The link is forgotten once a screen is shown for an account: a sign-in still being saved cannot move yet.
   const linked = connections.active ? pendingLink : undefined;
@@ -1570,20 +3041,36 @@ document.addEventListener('pointerdown', event => {
   if (menu && !menu.querySelector(':scope > summary')?.contains(target) && !menu.querySelector(':scope > .detail-menu-panel')?.contains(target)) closeDetailMenus(false);
 }, true);
 
+function closePhotoViewer(): void {
+  if (photoElement.hidden) return;
+  photoElement.hidden = true;
+  document.querySelector('#photo-full')?.removeAttribute('src');
+  if (!playing && !watchedActions.plan && !document.querySelector('#browse-reset-layer')) {
+    content.removeAttribute('aria-hidden');
+    document.querySelector('#rail')?.removeAttribute('aria-hidden');
+  }
+  if (photoReturnFocus?.isConnected) photoReturnFocus.focus({ preventScroll: true });
+  else restoreFocus(content);
+  photoReturnFocus = null;
+}
+
 /** Back first closes whatever is open over the screen: a sheet, a dialog, a menu, full screen, a photo or the
     player. True when one was closed, or when nothing may move yet. */
 async function closeLayer(): Promise<boolean> {
   if (mobileMoreOpen) { showMobileMore(false); return true; }
   if (watchedActions.plan) { if (!watchedActions.busy) await finishWatchedDialog(); return true; }
+  const issueModal = document.querySelector('#seerr-issue-layer'); if (issueModal) { closeSeerrIssueModal(); return true; }
   const resetDialog = document.querySelector('#browse-reset-layer'); if (resetDialog) { closeBrowseReset(); return true; }
   if (!playing && closeDetailMenus()) return true;
   const filterSheet = layout === 'tv' && !playing ? content.querySelector<HTMLDetailsElement>('#browse-filter-panel[open]') : null;
   if (filterSheet) { filterSheet.open = false; filterSheet.querySelector<HTMLElement>('summary')?.focus({ preventScroll: true }); return true; }
+  if (playing && !shortcutsModal.hidden) { showShortcuts(false); return true; }
+  if (playing && !proPanel.hidden) { showProTools(false); return true; }
   if (playing && !formatPanel.hidden) { showFormat(false); return true; }
   if (isClosing() || connectionCommit || desktop?.requiresReopen) return true;
   if (replaceSavedPending) { replaceSavedPending = false; renderSavedRecovery(); document.querySelector<HTMLElement>('[data-action="request-replace-saved"]')?.focus(); return true; }
   if (document.fullscreenElement) { await document.exitFullscreen(); return true; }
-  if (!photoElement.hidden) { photoElement.hidden = true; return true; }
+  if (!photoElement.hidden) { closePhotoViewer(); return true; }
   if (playing) { await closePlayer(); return true; }
   return false;
 }
@@ -1600,7 +3087,7 @@ async function browserMoved(state: unknown): Promise<void> {
     if (kept && routeAddress(kept) === move.address) { backStack.length -= move.steps; await navigate(kept, false); return; }
     backStack.length = 0;
     if (move.route) { await navigate(move.route, false); return; }
-  } else if (playing || mobileMoreOpen || watchedActions.plan || document.querySelector('#browse-reset-layer') || isClosing() || connectionCommit) { screens!.undo(); return; }
+  } else if (playing || mobileMoreOpen || watchedActions.plan || document.querySelector('#browse-reset-layer') || document.querySelector('#seerr-issue-layer') || isClosing() || connectionCommit) { screens!.undo(); return; }
   else if (move.route) { await navigate(move.route); return; }
   // An address that is not one of Reel's changes nothing; the bar is set back to the screen that is showing.
   screens!.show(route, false);
@@ -1622,10 +3109,10 @@ async function back(): Promise<void> {
   if (route.name !== 'Home' && connections.active) await navigate({ name: 'Home' }, false);
   else requestPlatformBack(config.platform, window);
 }
-installNavigation(() => { void back(); }, () => mobileMoreOpen ? document.querySelector<HTMLElement>('#mobile-more-menu')! : document.querySelector<HTMLElement>('#browse-watched-dialog') ?? document.querySelector<HTMLElement>('#browse-reset-dialog') ?? document.querySelector<HTMLElement>('#tv-entry-editor') ?? (!photoElement.hidden ? photoElement : playing ? !formatPanel.hidden ? formatPanel : playerElement : app), {
+installNavigation(() => { void back(); }, () => mobileMoreOpen ? document.querySelector<HTMLElement>('#mobile-more-menu')! : document.querySelector<HTMLElement>('#browse-watched-dialog') ?? document.querySelector<HTMLElement>('#browse-reset-dialog') ?? document.querySelector<HTMLElement>('#seerr-issue-dialog') ?? document.querySelector<HTMLElement>('#tv-entry-editor') ?? (!photoElement.hidden ? photoElement : playing ? !shortcutsModal.hidden ? shortcutsModal : !proPanel.hidden ? proPanel : !formatPanel.hidden ? formatPanel : playerElement : app), {
   // Down past the bottom of the TV transport opens the info panel, as on tvOS.
   edge(direction, active) {
-    if (direction !== 'down' || !playing || !formatPanel.hidden || !active.closest('.player-companion')) return false;
+    if (direction !== 'down' || !playing || !formatPanel.hidden || !proPanel.hidden || !shortcutsModal.hidden || !active.closest('.player-companion')) return false;
     const episodic = !document.querySelector<HTMLElement>('#player-episodes-tab')!.hidden;
     selectPlayerPanel(episodic ? 'episodes' : 'options', 'audio'); showFormat(true);
     return true;
@@ -1638,6 +3125,7 @@ app.addEventListener('click', event => {
   if (isClosing() || connectionCommit || desktop?.requiresReopen || !target || target.hasAttribute('disabled') || !playerActivationAllowed(target)) return;
   if (watchedActions.plan && !target.closest('#browse-watched-layer')) return;
   if (document.querySelector('#browse-reset-layer') && !target.closest('#browse-reset-layer')) return;
+  if (document.querySelector('#seerr-issue-layer') && !target.closest('#seerr-issue-layer')) return;
   const action = target.dataset.action, id = target.dataset.id;
   // TV tabs switch sections rather than adding history, so Back walks up to the tab bar and out.
   const tabSwitch = layout === 'tv' && !!target.closest('#rail') && (action === 'nav' || action === 'home-category');
@@ -1707,10 +3195,420 @@ app.addEventListener('click', event => {
       }
       else if (action === 'switch-connection') { setConnectionBusy(true); target.setAttribute('disabled', ''); try { const closed = await player.closeAndDrain(); if (!closed.resourcesComplete) throw new Error('Playback is still closing. Try again in a moment.'); if (!isClosing()) await connections.switch(id!); } finally { setConnectionBusy(false); } }
       else if (action === 'remove-connection') { setConnectionBusy(true); target.setAttribute('disabled', ''); try { const account = connections.all.find(value => value.id === id); if (account) { const released = account.id === connections.activeId ? (await player.closeAndDrain()).resourcesComplete : await player.drainAccountResources(account.id); if (!released) throw new Error('Playback is still closing. Try sign-out again in a moment.'); } if (isClosing()) return; await removeConnectionAndRevoke({ account, remove: () => connections.remove(id!), remaining: () => connections.all,
-          afterRemove: async removed => { markerDetector?.store.forget(removed.id); await offline?.forget(removed.id).catch(() => undefined); if (!hasBrowseAlias(removed, connections.all)) { try { await browser.preferences.removeAccount({ server: removed.server, userId: removed.userId }); } catch (error) { toast(error instanceof Error ? error.message : 'Signed out. Browse choices could not be removed from this device.'); } } },
+          afterRemove: async removed => { markerDetector?.store.forget(removed.id); showIntroMemory.forget(removed.id); endpointStore.forget(removed.id); seerrStore.remove(removed.id); iptvStore.forget(removed.id); homeCustom.forget(removed.id); await offline?.forget(removed.id).catch(() => undefined); if (!hasBrowseAlias(removed, connections.all)) { try { await browser.preferences.removeAccount({ server: removed.server, userId: removed.userId }); } catch (error) { toast(error instanceof Error ? error.message : 'Signed out. Browse choices could not be removed from this device.'); } } },
           revoke: removed => new JellyfinAPI(removed, removed.server, device, config.previewMode, history).request<void>('Sessions/Logout', { method: 'POST' }).catch(() => toast('Signed out here. The server was unavailable to revoke its session.'))
         }); } finally { setConnectionBusy(false); } }
       else if (action === 'format') { selectPlayerPanel('options'); showFormat(true); }
+      else if (action === 'pro-tools') showProTools(Boolean(proPanel.hidden));
+      else if (action === 'close-pro-tools') showProTools(false);
+      else if (action === 'open-shortcuts') showShortcuts(true);
+      else if (action === 'close-shortcuts') showShortcuts(false);
+      else if (action === 'frame-step') stepFrame(target.dataset.dir === '-1' ? -1 : 1);
+      else if (action === 'ab-set-a') { abLoop.setA(video.currentTime); updateTransport(); renderProTools(); toast('Loop start set at ' + playbackTime(video.currentTime)); }
+      else if (action === 'ab-set-b') {
+        if (abLoop.setB(video.currentTime)) { updateTransport(); renderProTools(); toast('A-B loop active: ' + abLoop.label()); }
+        else toast('Choose an end point after point A.');
+      }
+      else if (action === 'ab-clear') { abLoop.clear(); updateTransport(); renderProTools(); toast('A-B loop cleared.'); }
+      else if (action === 'sub-offset') {
+        const next = subtitleTiming.nudge(Number(target.dataset.delta ?? 0));
+        const readout = document.querySelector('#pro-sub-offset-value');
+        if (readout) readout.textContent = formatSubtitleOffset(next);
+        renderProTools();
+        toast('Subtitle timing ' + formatSubtitleOffset(next));
+      }
+      else if (action === 'sub-offset-reset') { subtitleTiming.reset(); renderProTools(); toast('Subtitle timing reset.'); }
+      else if (action === 'search-remote-subtitles' && currentPlayingItem) {
+        const item = currentPlayingItem;
+        subtitleSearchBusy = true; subtitleSearchMessage = ''; subtitleSearchResults = []; renderProTools();
+        try {
+          const found = await api().searchSubtitles(item.Id, subtitleSearchLang);
+          subtitleSearchResults = Array.isArray(found) ? found : [];
+          if (!subtitleSearchResults.length) subtitleSearchMessage = 'No subtitles were found for this language.';
+        } catch (error) {
+          subtitleSearchMessage = error instanceof Error ? error.message : 'Subtitle search failed.';
+        } finally { subtitleSearchBusy = false; renderProTools(); }
+      }
+      else if (action === 'download-remote-subtitle' && currentPlayingItem && id) {
+        if (api().protected) { toast('Subtitle downloads are off in view-only mode.'); return; }
+        const item = currentPlayingItem;
+        target.setAttribute('disabled', '');
+        await api().downloadSubtitle(item.Id, id);
+        const refreshed = await api().item(item.Id).catch(() => item);
+        if (currentPlayingItem?.Id === item.Id) { currentPlayingItem = refreshed; remember([refreshed]); renderPictureSettings(); }
+        toast('Subtitle downloaded. Choose it in Playback options.');
+      }
+      else if (action === 'launch-external-player' && externalPlayer && currentAPI && player.activeStreamUrl) {
+        const chosen = target.dataset.player as ExternalPlayerId;
+        const reply = await externalPlayer.launch({ player: chosen, url: player.activeStreamUrl, server: currentAPI.server, title: currentPlayingItem?.Name ?? 'Reel' });
+        if (reply.ok) { video.pause(); toast('Opened in ' + EXTERNAL_PLAYER_LABELS[chosen] + '.'); }
+        else toast('Could not open ' + EXTERNAL_PLAYER_LABELS[chosen] + '. Check that it is installed.');
+      }
+      else if (action === 'detail-external-player' && externalPlayer && detail && currentAPI) {
+        const chosen = target.dataset.player as ExternalPlayerId;
+        closeDetailMenus(false);
+        const info = await api().playback(detail, { bitrate: quality, source: selectedMediaSource || undefined, audio: selectedAudio ? Number(selectedAudio) : undefined, subtitle: selectedSubtitle ? Number(selectedSubtitle) : undefined });
+        const source = info.MediaSources?.[0];
+        if (!source) throw new ApiError('No stream source available for external playback.');
+        const stream = api().streamURL(detail, source, info.PlaySessionId ?? `${device}-${Date.now()}`);
+        const reply = await externalPlayer.launch({ player: chosen, url: stream.url, server: api().server, title: detail.Name });
+        if (reply.ok) toast('Opened in ' + EXTERNAL_PLAYER_LABELS[chosen] + '.');
+        else toast('Could not open ' + EXTERNAL_PLAYER_LABELS[chosen] + '. Check that it is installed.');
+      }
+      else if (action === 'person' && id) await navigate({ name: 'Person', item: id, personName: target.dataset.name });
+      else if (action === 'browse-library-pill') await navigate({ ...route, library: target.dataset.libraryId ?? '', scrollY: 0, focus: undefined }, false);
+      else if (action === 'browse-jump-letter') {
+        const letter = target.dataset.letter ?? '';
+        const match = content.querySelector<HTMLElement>(`.browse-item[data-letter="${CSS.escape(letter)}"] .browse-card`);
+        if (match) { match.scrollIntoView({ behavior: 'smooth', block: 'center' }); match.focus({ preventScroll: true }); }
+        else toast(`No loaded titles starting with ${letter}.`);
+      }
+      else if (action === 'browse-surprise' && browser.state) {
+        const state = browser.state;
+        const spec = libraryRequest(state.entry.scope, state.choices, state.entry.query, 0, 1);
+        let picked: MediaItem | undefined;
+        try {
+          const randomPage = await api().page(spec.path, { ...spec.query, sortBy: 'Random', limit: 1 }, routeController.signal);
+          picked = randomPage.Items?.[0];
+        } catch { /* fallback to loaded items */ }
+        if (!picked && state.page.items.length) {
+          const buf = new Uint32Array(1); crypto.getRandomValues(buf);
+          picked = state.page.items[buf[0] % state.page.items.length];
+        }
+        if (picked) { remember([picked]); toast('Picked for you: ' + picked.Name); await navigate({ name: 'Details', item: picked.Id }); }
+        else toast('No titles match the current filters.');
+      }
+      else if (action === 'browse-pin-filter' && browser.state && connections.active) {
+        const state = browser.state;
+        const parts = [
+          state.entry.scope.libraryId ? state.libraries.find(l => l.Id === state.entry.scope.libraryId)?.Name : '',
+          state.entry.scope.category !== 'All' ? state.entry.scope.category : '',
+          state.choices.genreId ? state.genres.find(g => g.Id === state.choices.genreId)?.Name : '',
+          state.choices.watchStatus !== 'Any' ? state.choices.watchStatus : '',
+          state.choices.favoritesOnly ? 'Favorites' : '',
+          state.entry.query.trim() ? `“${state.entry.query.trim()}”` : ''
+        ].filter(Boolean);
+        const label = parts.join(' · ') || state.entry.title;
+        homeCustom.pinFilter(connections.active.id, { name: label, scope: state.entry.scope, choices: state.choices, query: state.entry.query });
+        rail();
+        toast(`Pinned “${label}” to Home and sidebar.`);
+      }
+      else if (action === 'open-pinned' && id && connections.active) {
+        const pinned = homeCustom.getPinned(connections.active.id).find(item => item.id === id);
+        if (pinned) {
+          pendingPinnedFilter = pinned;
+          const routeName = pinned.scope.kind === 'favorites' ? 'Favorites' : pinned.scope.kind === 'music' ? 'Music' : pinned.scope.kind === 'books' ? 'Books' : 'Library';
+          await navigate({ name: routeName, filter: pinned.scope.category, library: pinned.scope.libraryId || undefined, query: pinned.query || undefined, pinnedId: pinned.id });
+        }
+      }
+      else if (action === 'customize-home') { await navigate({ name: 'Settings' }); content.querySelector('#settings-home')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+      else if (action === 'home-row-move' && id) { homeCustom.moveRow(id, target.dataset.dir === '-1' ? -1 : 1, Boolean(connections.active && seerrStore.get(connections.active.id))); renderSettings(); }
+      else if (action === 'home-row-toggle' && id) { homeCustom.toggleRow(id, Boolean(connections.active && seerrStore.get(connections.active.id))); renderSettings(); }
+      else if (action === 'home-rows-reset') { homeCustom.resetRows(Boolean(connections.active && seerrStore.get(connections.active.id))); renderSettings(); toast('Home screen layout reset.'); }
+      else if (action === 'unpin-filter' && id && connections.active) { homeCustom.unpinFilter(connections.active.id, id); rail(); renderSettings(); toast('Smart filter removed from Home.'); }
+      else if (action === 'random-episode' && id) {
+        const page = await api().page(`Shows/${encodeURIComponent(id)}/Episodes`, { isMissing: false, limit: 200 }, routeController.signal).catch(() => ({ Items: episodes }));
+        const pool = page.Items.length ? page.Items : episodes;
+        if (!pool.length) { toast('No episodes are available to play.'); return; }
+        const buf = new Uint32Array(1); crypto.getRandomValues(buf);
+        const chosen = pool[buf[0] % pool.length];
+        remember([chosen]);
+        toast(`Playing random episode: ${episodeCode(chosen) || chosen.Name}`);
+        await playItem(chosen.Id, true);
+      }
+      else if (action === 'download-next-unwatched' && offline && detail && connections.active) {
+        const series = detail, account = connections.active, size = target.dataset.size as DownloadSize;
+        content.querySelector<HTMLDetailsElement>('#series-download-menu')?.removeAttribute('open');
+        const page = await api().page(`Shows/${encodeURIComponent(series.Id)}/Episodes`, { isMissing: false, fields: 'MediaSources', limit: 200 }, routeController.signal);
+        const nextThree = pickNextUnwatchedEpisodes(page.Items, downloads, 3);
+        if (!nextThree.length) { toast('The next unwatched episodes are already downloaded or unavailable.'); return; }
+        let queued = 0;
+        for (const ep of nextThree) {
+          const reply = await offline.start(downloadRequest(account, device, ep, size)).catch(() => undefined);
+          if (reply?.ok) queued++;
+        }
+        await refreshDownloads();
+        toast(queued ? `Queued ${queued} ${queued === 1 ? 'episode' : 'episodes'} for offline viewing.` : 'Episodes could not be queued.');
+      }
+      else if (action === 'clear-lan-endpoint' && connections.active) {
+        endpointStore.forget(connections.active.id);
+        activeEndpoint = undefined; updateAPI(); renderConnections();
+        toast('Local LAN address cleared.');
+      }
+      else if (action === 'open-external-source' && id) { sourcePathStack = []; await navigate({ name: 'Source', sourceId: id, sourcePath: '' }); }
+      else if (action === 'remove-external-source' && id) { sourceStore.remove(id); renderConnections(); toast('Source removed.'); }
+      else if (action === 'source-open-folder' && sourceCurrent) {
+        sourcePathStack.push(sourceSubPath);
+        await navigate({ name: 'Source', sourceId: sourceCurrent.id, sourcePath: target.dataset.path ?? '' });
+      }
+      else if (action === 'source-play-entry' && target.dataset.url) {
+        playDirectStream(target.dataset.url, target.dataset.name ?? 'Stream', sourceCurrent?.name ?? '');
+      }
+      else if (action === 'play-url-prompt') {
+        await navigate({ name: 'Connections' });
+        content.querySelector<HTMLInputElement>('#play-url-form [name="streamUrl"]')?.focus();
+      }
+      else if (action === 'play-iptv-channel' && target.dataset.url) {
+        playDirectStream(target.dataset.url, target.dataset.name ?? 'Live channel', 'IPTV');
+      }
+      else if (action === 'iptv-group') { iptvGroup = target.dataset.group ?? ''; await navigate(route, false); }
+      else if (action === 'remove-iptv-playlist' && id && connections.active) {
+        const remaining = iptvStore.list(connections.active.id).filter(pl => pl.id !== id);
+        iptvStore.save(connections.active.id, remaining);
+        await navigate(route, false);
+        toast('Playlist removed.');
+      }
+      else if (action === 'seerr-auth-tab') {
+        const mode = target.dataset.mode;
+        if (mode === 'apiKey' || mode === 'jellyfin' || mode === 'local') {
+          seerrAuthTab = mode; seerrError = ''; renderSeerrConnectView();
+        }
+      }
+      else if (action === 'seerr-tab' && connections.active) {
+        const cfg = seerrStore.get(connections.active.id);
+        const nextTab = target.dataset.tab as SeerrHubTab | undefined;
+        if (cfg && nextTab) {
+          seerrTab = nextTab; seerrQuery = ''; seerrSelectedGenre = undefined; seerrSelectedHub = undefined;
+          seerrFilter = { ...seerrFilter, genreId: undefined };
+          await loadSeerrHubData(cfg, routeGeneration, routeController.signal, false);
+        }
+      }
+      else if (action === 'seerr-clear-search' && connections.active) {
+        const cfg = seerrStore.get(connections.active.id);
+        seerrQuery = '';
+        if (cfg) await loadSeerrHubData(cfg, routeGeneration, routeController.signal, false);
+      }
+      else if (action === 'seerr-refresh' && connections.active) {
+        const cfg = seerrStore.get(connections.active.id);
+        if (cfg) await loadSeerrHubData(cfg, routeGeneration, routeController.signal, false);
+      }
+      else if (action === 'seerr-load-more' && connections.active) {
+        const cfg = seerrStore.get(connections.active.id);
+        if (cfg && !seerrLoadingMore && seerrPage < seerrTotalPages) {
+          await loadSeerrHubData(cfg, routeGeneration, routeController.signal, true);
+        }
+      }
+      else if (action === 'seerr-pick-genre' && connections.active && id) {
+        const cfg = seerrStore.get(connections.active.id);
+        const kind: SeerrMediaKind = target.dataset.kind === 'tv' ? 'tv' : 'movie';
+        if (cfg) {
+          seerrSelectedGenre = { kind, id: Number(id), name: target.dataset.name || 'Genre' };
+          await loadSeerrHubData(cfg, routeGeneration, routeController.signal, false);
+        }
+      }
+      else if (action === 'seerr-back-genres' && connections.active) {
+        const cfg = seerrStore.get(connections.active.id);
+        seerrSelectedGenre = undefined;
+        if (cfg) await loadSeerrHubData(cfg, routeGeneration, routeController.signal, false);
+      }
+      else if (action === 'seerr-pick-hub' && connections.active && id) {
+        const cfg = seerrStore.get(connections.active.id);
+        const kind: SeerrMediaKind = target.dataset.kind === 'tv' ? 'tv' : 'movie';
+        if (cfg) {
+          seerrSelectedHub = { kind, id: Number(id), name: target.dataset.name || 'Hub' };
+          await loadSeerrHubData(cfg, routeGeneration, routeController.signal, false);
+        }
+      }
+      else if (action === 'seerr-back-hubs' && connections.active) {
+        const cfg = seerrStore.get(connections.active.id);
+        seerrSelectedHub = undefined;
+        if (cfg) await loadSeerrHubData(cfg, routeGeneration, routeController.signal, false);
+      }
+      else if (action === 'seerr-manage-filter' && connections.active) {
+        const cfg = seerrStore.get(connections.active.id);
+        seerrManageFilter = target.dataset.filter || 'pending';
+        if (cfg) await loadSeerrHubData(cfg, routeGeneration, routeController.signal, false);
+      }
+      else if (action === 'seerr-issue-filter' && connections.active) {
+        const cfg = seerrStore.get(connections.active.id);
+        seerrIssueFilter = target.dataset.filter || 'open';
+        if (cfg) await loadSeerrHubData(cfg, routeGeneration, routeController.signal, false);
+      }
+      else if (action === 'seerr-open-detail' && id) {
+        const kind: SeerrMediaKind = target.dataset.kind === 'tv' ? 'tv' : 'movie';
+        await navigate({ name: 'SeerrDetail', item: String(id), seerrKind: kind });
+      }
+      else if (action === 'seerr-open-person' && id) {
+        await navigate({ name: 'SeerrPerson', item: String(id) });
+      }
+      else if (action === 'seerr-open-collection' && id) {
+        await navigate({ name: 'SeerrCollection', item: String(id) });
+      }
+      else if (action === 'seerr-request' && connections.active) {
+        const cfg = seerrStore.get(connections.active.id);
+        if (!cfg) return;
+        const client = new SeerrClient(cfg.server, cfg.apiKey, config.previewMode);
+        const mediaId = Number(target.dataset.id);
+        const kind: SeerrMediaKind = target.dataset.kind === 'tv' ? 'tv' : 'movie';
+        target.setAttribute('disabled', '');
+        await client.createRequest(mediaId, kind);
+        target.textContent = 'Requested';
+        toast('Request submitted to Seerr.');
+        if (route.name === 'Requests') await loadSeerrHubData(cfg, routeGeneration, routeController.signal, false);
+      }
+      else if (action === 'seerr-detail-request' && connections.active && seerrDetailItem) {
+        const cfg = seerrStore.get(connections.active.id);
+        if (!cfg) return;
+        const client = new SeerrClient(cfg.server, cfg.apiKey, config.previewMode);
+        const kind = seerrDetailKind;
+        const unavailable = kind === 'tv' ? seerrUnavailableSeasons(seerrDetailItem, seerrDetailIs4k) : new Set<number>();
+        const seasonsToReq = kind === 'tv' ? [...seerrDetailSeasons].filter(n => !unavailable.has(n)).sort((a, b) => a - b) : undefined;
+        if (kind === 'tv' && (!seasonsToReq || !seasonsToReq.length)) {
+          toast('Choose at least one season to request.');
+          return;
+        }
+        target.setAttribute('disabled', '');
+        const adv = seerrCanRequestAdvanced(cfg.user);
+        await client.createRequest(seerrDetailItem.id, kind, {
+          seasons: seasonsToReq,
+          is4k: seerrDetailIs4k,
+          ...(adv && seerrDetailServerId !== undefined ? { serverId: seerrDetailServerId } : {}),
+          ...(adv && seerrDetailProfileId !== undefined ? { profileId: seerrDetailProfileId } : {}),
+          ...(adv && seerrDetailRootFolder ? { rootFolder: seerrDetailRootFolder } : {}),
+          ...(adv && seerrDetailTags.size ? { tags: [...seerrDetailTags] } : {})
+        });
+        toast('Request submitted to Seerr.');
+        await seerrDetailScreen(seerrDetailItem.id, kind, routeGeneration, routeController.signal);
+      }
+      else if (action === 'seerr-seasons-select-missing' && connections.active && seerrDetailItem) {
+        const cfg = seerrStore.get(connections.active.id);
+        const unavailable = seerrUnavailableSeasons(seerrDetailItem, seerrDetailIs4k);
+        seerrDetailSeasons = new Set((seerrDetailItem.seasons ?? []).filter(s => s.seasonNumber > 0 && !unavailable.has(s.seasonNumber)).map(s => s.seasonNumber));
+        if (cfg) renderSeerrDetail(cfg);
+      }
+      else if (action === 'seerr-seasons-clear' && connections.active && seerrDetailItem) {
+        const cfg = seerrStore.get(connections.active.id);
+        seerrDetailSeasons = new Set();
+        if (cfg) renderSeerrDetail(cfg);
+      }
+      else if (action === 'seerr-detail-toggle-issue' && connections.active && seerrDetailItem) {
+        const cfg = seerrStore.get(connections.active.id);
+        seerrDetailShowIssue = !seerrDetailShowIssue;
+        if (cfg) renderSeerrDetail(cfg);
+      }
+      else if ((action === 'seerr-approve' || action === 'seerr-decline' || action === 'seerr-retry') && connections.active && id) {
+        const cfg = seerrStore.get(connections.active.id);
+        if (!cfg) return;
+        const client = new SeerrClient(cfg.server, cfg.apiKey, config.previewMode);
+        target.setAttribute('disabled', '');
+        if (action === 'seerr-approve') { await client.approveRequest(Number(id)); toast('Request approved.'); }
+        else if (action === 'seerr-decline') { await client.declineRequest(Number(id)); toast('Request declined.'); }
+        else { await client.retryRequest(Number(id)); toast('Request retried.'); }
+        await loadSeerrHubData(cfg, routeGeneration, routeController.signal, false);
+      }
+      else if (action === 'seerr-cancel' && connections.active && id) {
+        const cfg = seerrStore.get(connections.active.id);
+        if (!cfg) return;
+        const client = new SeerrClient(cfg.server, cfg.apiKey, config.previewMode);
+        target.setAttribute('disabled', '');
+        await client.cancelRequest(Number(id));
+        toast('Request cancelled.');
+        await loadSeerrHubData(cfg, routeGeneration, routeController.signal, false);
+      }
+      else if (action === 'seerr-issue-resolve' && connections.active && id) {
+        const cfg = seerrStore.get(connections.active.id);
+        if (!cfg) return;
+        const client = new SeerrClient(cfg.server, cfg.apiKey, config.previewMode);
+        const resolved = target.dataset.resolved === 'true';
+        target.setAttribute('disabled', '');
+        await client.setIssueResolved(Number(id), resolved);
+        toast(resolved ? 'Issue resolved.' : 'Issue reopened.');
+        await loadSeerrHubData(cfg, routeGeneration, routeController.signal, false);
+      }
+      else if (action === 'seerr-request-collection-missing' && connections.active && id) {
+        const cfg = seerrStore.get(connections.active.id);
+        if (!cfg) return;
+        const client = new SeerrClient(cfg.server, cfg.apiKey, config.previewMode);
+        const colId = Number(id);
+        const col = (seerrCollectionDetail?.id === colId ? seerrCollectionDetail : detailSeerrCollection?.id === colId ? detailSeerrCollection : await client.collection(colId, routeController.signal));
+        const missing = (col?.parts ?? []).filter(p => (p.mediaInfo?.status ?? 1) < 2);
+        if (!missing.length) { toast('Every title in this collection is already requested or available.'); return; }
+        target.setAttribute('disabled', '');
+        let requested = 0;
+        for (const part of missing) {
+          const ok = await client.createRequest(part.id, 'movie').then(() => true, () => false);
+          if (ok) requested++;
+        }
+        toast(requested ? `Requested ${requested} missing ${requested === 1 ? 'title' : 'titles'}.` : 'Missing titles could not be requested.');
+        if (route.name === 'SeerrCollection') await seerrCollectionScreen(colId, routeGeneration, routeController.signal);
+        else if (route.name === 'Details' && detail) void loadDetailSeerrBridge(detail, routeGeneration, routeController.signal);
+      }
+      else if (action === 'detail-seerr-request-missing' && connections.active && id) {
+        const cfg = seerrStore.get(connections.active.id);
+        if (!cfg) return;
+        const client = new SeerrClient(cfg.server, cfg.apiKey, config.previewMode);
+        const missingSeasons = (target.dataset.seasons ?? '').split(',').map(Number).filter(n => Number.isSafeInteger(n) && n > 0);
+        if (!missingSeasons.length) return;
+        target.setAttribute('disabled', '');
+        await client.createRequest(Number(id), 'tv', { seasons: missingSeasons });
+        toast(`Requested ${missingSeasons.length === 1 ? `Season ${missingSeasons[0]}` : `${missingSeasons.length} missing seasons`} on Seerr.`);
+        if (detail) void loadDetailSeerrBridge(detail, routeGeneration, routeController.signal);
+      }
+      else if (action === 'detail-seerr-issue' && detail && detailSeerrItem?.mediaInfo?.id) {
+        showSeerrIssueModal(detailSeerrItem.mediaInfo.id, detail.Name, detail.Type === 'Series');
+      }
+      else if (action === 'seerr-issue-modal-close') {
+        closeSeerrIssueModal();
+      }
+      else if (action === 'pro-seerr-report-issue' && connections.active && currentPlayingItem) {
+        const cfg = seerrStore.get(connections.active.id);
+        if (!cfg) return;
+        const client = new SeerrClient(cfg.server, cfg.apiKey, config.previewMode);
+        if (api().protected || client.protected) { toast('Issue reporting is off in view-only mode.'); return; }
+        const typeEl = document.querySelector<HTMLSelectElement>('#pro-seerr-issue-type');
+        const msgEl = document.querySelector<HTMLInputElement>('#pro-seerr-issue-msg');
+        const message = msgEl?.value.trim() ?? '';
+        if (!message) { toast('Describe the playback issue before sending.'); msgEl?.focus(); return; }
+        const rawType = Number(typeEl?.value ?? 1);
+        const issueType: SeerrIssueType = (rawType === 1 || rawType === 2 || rawType === 3 || rawType === 4 ? rawType : 4);
+        target.setAttribute('disabled', '');
+        const item = currentPlayingItem;
+        const kind: SeerrMediaKind = item.Type === 'Episode' ? 'tv' : 'movie';
+        let tid = tmdbId(item);
+        if (!tid && item.Type === 'Episode' && item.SeriesId) {
+          const cachedSeries = items.get(item.SeriesId);
+          tid = tmdbId(cachedSeries);
+          if (!tid) {
+            const fetchedSeries = await api().item(item.SeriesId).catch(() => undefined);
+            if (fetchedSeries) { remember([fetchedSeries]); tid = tmdbId(fetchedSeries); }
+          }
+        }
+        if (!tid) throw new ApiError('This title does not have a TMDB ID on Jellyfin for Seerr lookup.');
+        const seerrItem = await client.detail(tid, kind);
+        const mediaId = seerrItem.mediaInfo?.id;
+        if (!mediaId) throw new ApiError('This title is not indexed in Seerr yet.');
+        await client.createIssue({
+          mediaId,
+          issueType,
+          message,
+          problemSeason: item.Type === 'Episode' ? (item.ParentIndexNumber ?? 0) : 0,
+          problemEpisode: item.Type === 'Episode' ? (item.IndexNumber ?? 0) : 0
+        });
+        if (msgEl) msgEl.value = '';
+        target.removeAttribute('disabled');
+        toast('Playback issue reported to Seerr.');
+      }
+      else if (action === 'seerr-disconnect' && connections.active) {
+        seerrStore.remove(connections.active.id);
+        resetSeerrState();
+        await navigate({ name: 'Requests' }, false);
+        toast('Disconnected from Seerr.');
+      }
+      else if (action === 'trakt-load-watchlist') {
+        const cfg = traktStore.load(); if (!cfg) return;
+        traktWatchlist = await new TraktClient(cfg).fetchWatchlist(routeController.signal);
+        traktWatchlistLoaded = true;
+        renderSettings();
+      }
+      else if (action === 'trakt-disconnect') {
+        traktStore.clear(); traktWatchlist = []; traktWatchlistLoaded = false;
+        renderSettings(); toast('Disconnected from Trakt.tv.');
+      }
+      else if (action === 'trakt-watchlist-add' && detail) {
+        const cfg = traktStore.load(); if (!cfg) return;
+        await new TraktClient(cfg).addToWatchlist(detail, { historyEnabled: history, previewProtected: api().protected });
+        toast(`Added ${detail.Name} to your Trakt watchlist.`);
+      }
       else if (action === 'player-episodes') { selectPlayerPanel('episodes'); showFormat(true); }
       else if (action === 'player-panel') selectPlayerPanel(target.dataset.panel === 'episodes' ? 'episodes' : 'options', target.dataset.section);
       else if (action === 'season-tab' && id) { if (id !== selectedSeason) selectSeason(id); }
@@ -1749,8 +3647,8 @@ app.addEventListener('click', event => {
       else if (action === 'skip-forward') player.skip(skipSeconds);
       else if (action === 'toggle-play') player.toggle();
       else if (action === 'fullscreen') await togglePlayerFullscreen(playerElement);
-      else if (action === 'close-photo') photoElement.hidden = true;
-      else if (action === 'photo' && id) { const item = items.get(id)!, revision = connections.revision, generation = routeGeneration; const image = await artwork.get(api(), item, 'poster', 3840); if (isClosing() || revision !== connections.revision || generation !== routeGeneration) return; const full = document.querySelector<HTMLImageElement>('#photo-full')!; full.src = image; full.alt = item.Name; photoElement.hidden = false; restoreFocus(photoElement); }
+      else if (action === 'close-photo') closePhotoViewer();
+      else if (action === 'photo' && id) { photoReturnFocus = document.activeElement as HTMLElement | null; const item = items.get(id)!, revision = connections.revision, generation = routeGeneration; const image = await artwork.get(api(), item, 'poster', 3840); if (isClosing() || revision !== connections.revision || generation !== routeGeneration) return; const full = document.querySelector<HTMLImageElement>('#photo-full')!; full.src = image; full.alt = item.Name; photoElement.hidden = false; content.setAttribute('aria-hidden', 'true'); document.querySelector('#rail')!.setAttribute('aria-hidden', 'true'); restoreFocus(photoElement); }
       else if (action === 'book' && id) await downloadBook(id);
     } catch (error) { if (recoverUncertainStore(error)) return; target.removeAttribute('disabled'); if (!(error instanceof DOMException && error.name === 'AbortError')) toast(error instanceof Error ? error.message : 'This action could not be completed.'); }
   })());
@@ -1761,6 +3659,155 @@ app.addEventListener('submit', event => {
   const form = event.target as HTMLFormElement;
   event.preventDefault();
   if (form.id === 'search-form') { if (searchTimer) clearTimeout(searchTimer); searchDraft++; const query = String(new FormData(form).get('query') ?? ''); route = { ...route, query }; void track(browser.search(query)); return; }
+  if (form.id === 'lan-endpoint-form' && connections.active) {
+    const raw = String(new FormData(form).get('localServer') ?? '').trim();
+    try {
+      endpointStore.setLocal(connections.active.id, raw);
+      probeActiveEndpoint();
+      renderConnections();
+      toast(raw ? 'Local LAN address saved. Reel will use it automatically at home.' : 'Local LAN address cleared.');
+    } catch (error) { toast(error instanceof Error ? error.message : 'Enter a valid local HTTP or HTTPS address.'); }
+    return;
+  }
+  if (form.id === 'play-url-form') {
+    const fd = new FormData(form);
+    try {
+      playDirectStream(String(fd.get('streamUrl') ?? ''), String(fd.get('streamTitle') ?? '').trim() || 'Direct stream', 'Direct URL');
+    } catch (error) { toast(error instanceof Error ? error.message : 'Enter a valid HTTP or HTTPS stream URL.'); }
+    return;
+  }
+  if (form.id === 'external-source-form') {
+    const fd = new FormData(form);
+    const kind = String(fd.get('kind') ?? 'plex');
+    const name = String(fd.get('name') ?? '').trim();
+    const server = String(fd.get('server') ?? '').trim();
+    const token = String(fd.get('token') ?? '').trim();
+    const username = String(fd.get('username') ?? '').trim();
+    void track((async () => {
+      try {
+        if (kind === 'emby') {
+          if (!username) { toast('Enter your Emby username to sign in.'); return; }
+          const embyApi = new JellyfinAPI(null, server, device, config.previewMode);
+          const authed = await embyApi.authenticate(username, token, false, routeController.signal);
+          await connections.add(desktopAccount(authed, desktop?.canRemember ?? true));
+          if (route.name === 'Connections') await navigate({ name: 'Home' }, false);
+          return;
+        }
+        if (kind === 'plex' || kind === 'webdav') {
+          const added = sourceStore.add({ kind, name, server, token: token || undefined, username: username || undefined, password: kind === 'webdav' ? token || undefined : undefined });
+          renderConnections();
+          toast(`Added ${added.name}.`);
+        }
+      } catch (error) { toast(error instanceof Error ? error.message : 'Source could not be added.'); }
+    })());
+    return;
+  }
+  if (form.id === 'iptv-form' && connections.active) {
+    const fd = new FormData(form);
+    const name = String(fd.get('name') ?? '').trim() || 'IPTV Playlist';
+    const m3uRaw = String(fd.get('m3uUrl') ?? '').trim();
+    const xmltvRaw = String(fd.get('xmltvUrl') ?? '').trim();
+    const rawText = String(fd.get('rawM3u') ?? '').trim();
+    try {
+      const m3uUrl = m3uRaw ? validateStreamUrl(m3uRaw) : undefined;
+      const xmltvUrl = xmltvRaw ? validateStreamUrl(xmltvRaw) : undefined;
+      if (!m3uUrl && !rawText) { toast('Enter an M3U URL or paste M3U playlist text.'); return; }
+      const existing = iptvStore.list(connections.active.id);
+      const next: IptvPlaylistConfig = { id: 'iptv-' + Date.now().toString(36), name, m3uUrl, xmltvUrl, rawM3u: rawText || undefined };
+      iptvStore.save(connections.active.id, [...existing, next]);
+      void navigate(route, false);
+      toast('IPTV playlist saved.');
+    } catch (error) { toast(error instanceof Error ? error.message : 'Enter valid HTTP or HTTPS playlist URLs.'); }
+    return;
+  }
+  if (form.id === 'seerr-connect-form' && connections.active) {
+    const fd = new FormData(form);
+    const server = String(fd.get('server') ?? '').trim();
+    const apiKey = String(fd.get('apiKey') ?? '').trim();
+    const username = String(fd.get('username') ?? '').trim();
+    const email = String(fd.get('email') ?? '').trim();
+    const password = String(fd.get('password') ?? '');
+    const accountId = connections.active.id;
+    void track((async () => {
+      try {
+        const normalized = normalizeServer(server);
+        const useKey = seerrAuthTab === 'apiKey' || Boolean(apiKey);
+        const client = new SeerrClient(normalized, useKey ? apiKey || undefined : undefined, config.previewMode);
+        const user = useKey
+          ? await client.currentUser(routeController.signal)
+          : seerrAuthTab === 'local'
+            ? await client.loginLocal(email, password, routeController.signal)
+            : await client.loginWithJellyfin(username, password, routeController.signal);
+        seerrStore.save(accountId, { server: normalized, apiKey: useKey ? apiKey || undefined : undefined, user });
+        resetSeerrState();
+        await navigate({ name: 'Requests' }, false);
+        toast('Connected to Seerr.');
+      } catch (error) {
+        seerrError = error instanceof Error ? error.message : 'Could not connect to Seerr.';
+        const errNode = content.querySelector('#seerr-connect-error');
+        if (errNode) errNode.textContent = seerrError;
+      }
+    })());
+    return;
+  }
+  if (form.id === 'seerr-search-form' && connections.active) {
+    seerrQuery = String(new FormData(form).get('query') ?? '').trim();
+    const cfg = seerrStore.get(connections.active.id);
+    if (route.name === 'Requests' && cfg) void track(loadSeerrHubData(cfg, routeGeneration, routeController.signal, false));
+    else void navigate({ name: 'Requests' }, false);
+    return;
+  }
+  if ((form.id === 'seerr-detail-issue-form' || form.id === 'seerr-issue-modal-form') && connections.active) {
+    const cfg = seerrStore.get(connections.active.id);
+    if (!cfg) return;
+    const fd = new FormData(form);
+    const mediaId = Number(form.dataset.mediaId);
+    const rawType = Number(fd.get('issueType') ?? 1);
+    const issueType: SeerrIssueType = (rawType === 1 || rawType === 2 || rawType === 3 || rawType === 4 ? rawType : 4);
+    const message = String(fd.get('message') ?? '').trim();
+    const problemSeason = Number(fd.get('problemSeason') ?? 0) || 0;
+    const problemEpisode = Number(fd.get('problemEpisode') ?? 0) || 0;
+    void track((async () => {
+      try {
+        const client = new SeerrClient(cfg.server, cfg.apiKey, config.previewMode);
+        await client.createIssue({ mediaId, issueType, message, problemSeason, problemEpisode, signal: routeController.signal });
+        if (form.id === 'seerr-issue-modal-form') closeSeerrIssueModal();
+        else { seerrDetailShowIssue = false; renderSeerrDetail(cfg); }
+        toast('Issue reported to Seerr.');
+      } catch (error) { toast(error instanceof Error ? error.message : 'Could not report issue.'); }
+    })());
+    return;
+  }
+  if (form.dataset.seerrIssueComment && connections.active) {
+    const cfg = seerrStore.get(connections.active.id);
+    if (!cfg) return;
+    const issueId = Number(form.dataset.seerrIssueComment);
+    const message = String(new FormData(form).get('message') ?? '').trim();
+    void track((async () => {
+      try {
+        const client = new SeerrClient(cfg.server, cfg.apiKey, config.previewMode);
+        await client.commentIssue(issueId, message, routeController.signal);
+        toast('Comment posted.');
+        await loadSeerrHubData(cfg, routeGeneration, routeController.signal, false);
+      } catch (error) { toast(error instanceof Error ? error.message : 'Comment could not be posted.'); }
+    })());
+    return;
+  }
+  if (form.id === 'trakt-form') {
+    const fd = new FormData(form);
+    const clientId = String(fd.get('clientId') ?? '').trim();
+    const accessToken = String(fd.get('accessToken') ?? '').trim();
+    void track((async () => {
+      try {
+        const cfg = { enabled: true, clientId, accessToken };
+        const profile = await new TraktClient(cfg).verifyProfile(routeController.signal);
+        traktStore.save({ ...cfg, username: profile.username });
+        renderSettings();
+        toast(`Connected Trakt.tv as ${profile.username}.`);
+      } catch (error) { toast(error instanceof Error ? error.message : 'Could not connect to Trakt.tv.'); }
+    })());
+    return;
+  }
   if (form.id !== 'connect-form') return;
   const data = new FormData(form), button = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
   if (button.disabled || connectionCommit) return;
@@ -1818,11 +3865,117 @@ app.addEventListener('change', event => {
   }
   if (field.id === 'player-season') void track(changePlayerSeason(field.value));
   if (field.id === 'check-updates') { checkUpdates = field.checked; storage.setItem('reel.updates', String(checkUpdates)); saveDesktopPreferences(); }
+  if (field.id === 'auto-delete-watched') { autoDeleteWatched = field.checked; storage.setItem('reel.autodelete', String(autoDeleteWatched)); saveDesktopPreferences(); }
   if (field.id === 'find-markers') { findMarkers = field.checked; storage.setItem('reel.markers', String(findMarkers)); if (!findMarkers) { foundMarkers = {}; updateTransport(); } saveDesktopPreferences(); }
   if (field.id === 'auto-skip-intro') { autoSkipIntro = field.checked; storage.setItem('reel.autoskip', String(autoSkipIntro)); saveDesktopPreferences(); }
   if (field.id === 'player-autoplay') { autoNext = field.checked; storage.setItem('reel.autoplay', String(autoNext)); if (!autoNext) cancelAutoNext(true); saveDesktopPreferences(); }
+  if (field.id === 'player-dialogue-mode') {
+    const mode = (['off', 'dialogue', 'night'].includes(field.value) ? field.value : 'off') as DialogueMode;
+    const result = dialogue.setMode(video, mode);
+    if (!result.applied && result.message) { field.value = 'off'; toast(result.message); }
+    else toast('Audio mode: ' + DIALOGUE_MODE_LABELS[result.mode]);
+    updateStatsHud();
+  }
+  if (field.id === 'player-stats-toggle') { setStatsHud(field.checked); }
+  if (field.id === 'player-show-intro-pref' && currentPlayingItem?.SeriesId && connections.active) {
+    const pref = (['default', 'always', 'never'].includes(field.value) ? field.value : 'default') as ShowIntroPreference;
+    showIntroMemory.set(connections.active.id, currentPlayingItem.SeriesId, pref);
+    toast(pref === 'always' ? 'Intros will always be skipped for this show.' : pref === 'never' ? 'Intros will not be auto-skipped for this show.' : 'Using global intro skip setting.');
+  }
+  if (['sub-style-size', 'sub-style-bg', 'sub-style-color', 'sub-style-pos'].includes(field.id)) {
+    subtitleStyle = {
+      ...subtitleStyle,
+      ...(field.id === 'sub-style-size' ? { size: field.value as SubtitleSize } : {}),
+      ...(field.id === 'sub-style-bg' ? { bgOpacity: Number(field.value) } : {}),
+      ...(field.id === 'sub-style-color' ? { color: field.value } : {}),
+      ...(field.id === 'sub-style-pos' ? { position: field.value as SubtitlePosition } : {})
+    };
+    saveSubtitleStyle(storage, subtitleStyle);
+    applySubtitleStyle(playerElement, subtitleStyle);
+    subtitleTiming.setPosition(subtitleStyle.position);
+  }
+  if (field.id === 'sub-search-lang') { subtitleSearchLang = field.value; }
+  if (field.id === 'trakt-enabled') {
+    const cfg = traktStore.load();
+    if (cfg) { traktStore.save({ ...cfg, enabled: field.checked }); toast(field.checked ? 'Trakt.tv scrobbling turned on.' : 'Trakt.tv scrobbling paused.'); }
+  }
+  if (field.id === 'seerr-filter-genre' && connections.active) {
+    const cfg = seerrStore.get(connections.active.id);
+    seerrFilter = { ...seerrFilter, genreId: field.value ? Number(field.value) : undefined };
+    if (cfg) void track(loadSeerrHubData(cfg, routeGeneration, routeController.signal, false));
+  }
+  if (field.id === 'seerr-filter-rating' && connections.active) {
+    const cfg = seerrStore.get(connections.active.id);
+    seerrFilter = { ...seerrFilter, minRating: field.value ? Number(field.value) : undefined };
+    if (cfg) void track(loadSeerrHubData(cfg, routeGeneration, routeController.signal, false));
+  }
+  if (field.id === 'seerr-filter-sort' && connections.active) {
+    const cfg = seerrStore.get(connections.active.id);
+    seerrFilter = { ...seerrFilter, sortBy: (field.value as SeerrDiscoverSort) || 'popularity.desc' };
+    if (cfg) void track(loadSeerrHubData(cfg, routeGeneration, routeController.signal, false));
+  }
+  if (field.id === 'seerr-filter-hide-available' && connections.active) {
+    const cfg = seerrStore.get(connections.active.id);
+    seerrFilter = { ...seerrFilter, hideAvailable: field.checked };
+    if (cfg) renderRequestsPage(cfg);
+  }
+  if (field.id === 'seerr-detail-4k' && connections.active && seerrDetailItem) {
+    const cfg = seerrStore.get(connections.active.id);
+    seerrDetailIs4k = field.checked;
+    if (seerrDetailKind === 'tv') {
+      const unavailable = seerrUnavailableSeasons(seerrDetailItem, seerrDetailIs4k);
+      seerrDetailSeasons = new Set((seerrDetailItem.seasons ?? []).filter(s => s.seasonNumber > 0 && !unavailable.has(s.seasonNumber)).map(s => s.seasonNumber));
+    }
+    if (cfg) {
+      const matchServer = seerrDetailServers.find(s => Boolean(s.is4k) === seerrDetailIs4k && s.isDefault) ?? seerrDetailServers.find(s => Boolean(s.is4k) === seerrDetailIs4k);
+      if (matchServer && matchServer.id !== seerrDetailServerId) {
+        seerrDetailServerId = matchServer.id;
+        const client = new SeerrClient(cfg.server, cfg.apiKey, config.previewMode);
+        const gen = routeGeneration;
+        void track(client.serviceDetail(seerrDetailKind, matchServer.id, routeController.signal).then(svc => {
+          if (isClosing() || gen !== routeGeneration) return;
+          seerrDetailService = svc;
+          seerrDetailProfileId = matchServer.activeProfileId ?? svc.profiles?.[0]?.id;
+          seerrDetailRootFolder = matchServer.activeDirectory ?? svc.rootFolders?.[0]?.path ?? '';
+          seerrDetailTags = new Set();
+          renderSeerrDetail(cfg);
+        }, () => undefined));
+      }
+      renderSeerrDetail(cfg);
+    }
+  }
+  if (field.dataset.seerrSeason && connections.active && seerrDetailItem) {
+    const cfg = seerrStore.get(connections.active.id);
+    const num = Number(field.dataset.seerrSeason);
+    if (field.checked) seerrDetailSeasons.add(num); else seerrDetailSeasons.delete(num);
+    if (cfg) renderSeerrDetail(cfg);
+  }
+  if (field.id === 'seerr-adv-server' && connections.active && seerrDetailItem) {
+    const cfg = seerrStore.get(connections.active.id);
+    const sid = Number(field.value);
+    seerrDetailServerId = sid;
+    if (cfg) {
+      const client = new SeerrClient(cfg.server, cfg.apiKey, config.previewMode);
+      const srv = seerrDetailServers.find(s => s.id === sid);
+      const gen = routeGeneration;
+      void track(client.serviceDetail(seerrDetailKind, sid, routeController.signal).then(svc => {
+        if (isClosing() || gen !== routeGeneration) return;
+        seerrDetailService = svc;
+        seerrDetailProfileId = srv?.activeProfileId ?? svc.profiles?.[0]?.id;
+        seerrDetailRootFolder = srv?.activeDirectory ?? svc.rootFolders?.[0]?.path ?? '';
+        seerrDetailTags = new Set();
+        renderSeerrDetail(cfg);
+      }, () => undefined));
+    }
+  }
+  if (field.id === 'seerr-adv-profile') seerrDetailProfileId = Number(field.value);
+  if (field.id === 'seerr-adv-root') seerrDetailRootFolder = field.value;
+  if (field.dataset.seerrAdvTag) {
+    const tid = Number(field.dataset.seerrAdvTag);
+    if (field.checked) seerrDetailTags.add(tid); else seerrDetailTags.delete(tid);
+  }
   if (field.id === 'speed') video.playbackRate = Number(field.value);
-  if (field.id === 'player-seek') { scrubbing = false; player.seek(Number(field.value)); updateTransport(); }
+  if (field.id === 'player-seek') { scrubbing = false; hideScrubPreview(); player.seek(Number(field.value)); updateTransport(); }
   if (field.id === 'chapters') player.seek(Number(field.value));
   if (field.id === 'audio-track') selectedAudio = field.value;
   if (field.id === 'subtitle-track') selectedSubtitle = field.value;
@@ -1830,7 +3983,7 @@ app.addEventListener('change', event => {
   if (field.id === 'season') selectSeason(field.value);
 });
 function saveDesktopPreferences(): void {
-  if (desktop) void track(desktop.savePreferences(quality, history, autoNext, findMarkers, autoSkipIntro, checkUpdates)).catch(error => { if (!recoverUncertainStore(error)) toast(error.message); });
+  if (desktop) void track(desktop.savePreferences(quality, history, autoNext, findMarkers, autoSkipIntro, checkUpdates, autoDeleteWatched)).catch(error => { if (!recoverUncertainStore(error)) toast(error.message); });
 }
 // The season menu (and the TV season tabs) load that season's episodes into the detail page.
 function selectSeason(season: string): void {
@@ -1847,7 +4000,7 @@ function selectSeason(season: string): void {
 }
 
 document.addEventListener('keydown', event => {
-  if (isClosing() || !playing || !formatPanel.hidden) return;
+  if (isClosing() || !playing || !formatPanel.hidden || !proPanel.hidden || !shortcutsModal.hidden) return;
   // TV: the picture seeks with Left and Right and plays or pauses with OK.
   if (layout === 'tv' && event.target === video && ['playing', 'paused'].includes(playerElement.dataset.state ?? '')) {
     if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') { event.preventDefault(); heldSkip(event.key === 'ArrowLeft' ? -1 : 1, event.repeat); return; }
@@ -1886,7 +4039,7 @@ content.addEventListener('focusin', event => {
 document.addEventListener('keydown', event => {
   if (isClosing() || layout === 'tv' || event.defaultPrevented || event.altKey) return;
   const searchChord = (event.metaKey || event.ctrlKey) && !event.shiftKey && event.key.toLowerCase() === 'k';
-  if (searchChord && !playing && connections.active && !mobileMoreOpen && !watchedActions.plan && !document.querySelector('#browse-reset-layer') && photoElement.hidden) {
+  if (searchChord && !playing && connections.active && !mobileMoreOpen && !watchedActions.plan && !document.querySelector('#browse-reset-layer') && !document.querySelector('#seerr-issue-layer') && photoElement.hidden) {
     event.preventDefault();
     if (route.name === 'Search') content.querySelector<HTMLInputElement>('#search')?.focus();
     else void track(navigate({ name: 'Search' }));
@@ -1895,11 +4048,17 @@ document.addEventListener('keydown', event => {
   if (event.metaKey || event.ctrlKey) return;
   if ((event.target as HTMLElement).closest?.('input,textarea,select,[contenteditable="true"]')) return;
   if (playing) {
+    if (event.key === '?') {
+      event.preventDefault();
+      showShortcuts(Boolean(shortcutsModal.hidden));
+      return;
+    }
     const key = event.key.toLowerCase();
-    if (key === 'f' && formatPanel.hidden) {
+    const panelsClosed = formatPanel.hidden && proPanel.hidden && shortcutsModal.hidden;
+    if (key === 'f' && panelsClosed) {
       event.preventDefault();
       void togglePlayerFullscreen(playerElement).catch(error => toast(error instanceof Error ? error.message : 'Full screen is unavailable.'));
-    } else if (key === 'm' && formatPanel.hidden) {
+    } else if (key === 'm' && panelsClosed) {
       event.preventDefault();
       video.muted = !video.muted;
       presentation.wake();
@@ -1907,10 +4066,40 @@ document.addEventListener('keydown', event => {
       event.preventDefault();
       if (formatPanel.hidden) { selectPlayerPanel('options'); showFormat(true); }
       else showFormat(false);
+    } else if (key === 't') {
+      event.preventDefault();
+      showProTools(Boolean(proPanel.hidden));
+    } else if (key === 's' && panelsClosed) {
+      event.preventDefault();
+      setStatsHud(!statsHudVisible);
+    } else if (key === 'd' && panelsClosed) {
+      event.preventDefault();
+      const order: DialogueMode[] = ['off', 'dialogue', 'night'];
+      const nextMode = order[(order.indexOf(dialogue.currentMode) + 1) % order.length];
+      const result = dialogue.setMode(video, nextMode);
+      toast(result.applied ? 'Audio mode: ' + DIALOGUE_MODE_LABELS[result.mode] : result.message ?? 'Dialogue boost unavailable.');
+      updateStatsHud();
+    } else if ((event.key === ',' || event.key === '.') && panelsClosed) {
+      event.preventDefault();
+      stepFrame(event.key === ',' ? -1 : 1);
+    } else if (event.key === '[' && panelsClosed) {
+      event.preventDefault();
+      abLoop.setA(video.currentTime); updateTransport();
+      toast('Loop start A set at ' + playbackTime(video.currentTime));
+    } else if (event.key === ']' && panelsClosed) {
+      event.preventDefault();
+      if (abLoop.active) { abLoop.clear(); updateTransport(); toast('A-B loop cleared.'); }
+      else if (abLoop.setB(video.currentTime)) { updateTransport(); toast('A-B loop active: ' + abLoop.label()); }
+      else toast('Choose an end point after point A.');
+    } else if ((key === 'g' || key === 'h') && panelsClosed) {
+      event.preventDefault();
+      const next = subtitleTiming.nudge(key === 'g' ? -0.1 : 0.1);
+      toast('Subtitle timing ' + formatSubtitleOffset(next));
+      updateStatsHud();
     }
     return;
   }
-  if (event.key !== '/' || !connections.active || mobileMoreOpen || watchedActions.plan || document.querySelector('#browse-reset-layer') || !photoElement.hidden) return;
+  if (event.key !== '/' || !connections.active || mobileMoreOpen || watchedActions.plan || document.querySelector('#browse-reset-layer') || document.querySelector('#seerr-issue-layer') || !photoElement.hidden) return;
   event.preventDefault();
   if (route.name === 'Search') content.querySelector<HTMLInputElement>('#search')?.focus();
   else void track(navigate({ name: 'Search' }));

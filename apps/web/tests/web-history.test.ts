@@ -5,13 +5,24 @@ import { addressRoute, routeAddress, ScreenHistory } from '../src/web-history.ts
 const ID = '0123456789abcdef0123456789abcdef';
 
 test('every screen with an address reads back as the same screen', () => {
-  for (const name of ['Home', 'Library', 'Favorites', 'Search', 'Music', 'Photos', 'Books', 'Live TV', 'Devices', 'Settings', 'Connections']) {
+  for (const name of ['Home', 'Library', 'Favorites', 'Search', 'Music', 'Photos', 'Books', 'Live TV', 'Devices', 'Requests', 'Settings', 'Connections']) {
     assert.deepEqual(addressRoute(routeAddress({ name })), { name }, name);
   }
   assert.equal(routeAddress({ name: 'Home' }), '#/');
   assert.equal(routeAddress({ name: 'Live TV' }), '#/live-tv');
+  assert.equal(routeAddress({ name: 'Requests' }), '#/requests');
+  assert.equal(routeAddress({ name: 'SeerrDetail', item: '550', seerrKind: 'movie' }), '#/requests/movie/550');
+  assert.deepEqual(addressRoute('#/requests/movie/550'), { name: 'SeerrDetail', item: '550', seerrKind: 'movie' });
+  assert.equal(routeAddress({ name: 'SeerrDetail', item: '1396', seerrKind: 'tv' }), '#/requests/tv/1396');
+  assert.deepEqual(addressRoute('#/requests/tv/1396'), { name: 'SeerrDetail', item: '1396', seerrKind: 'tv' });
+  assert.equal(routeAddress({ name: 'SeerrPerson', item: '287' }), '#/requests/person/287');
+  assert.deepEqual(addressRoute('#/requests/person/287'), { name: 'SeerrPerson', item: '287' });
+  assert.equal(routeAddress({ name: 'SeerrCollection', item: '86311' }), '#/requests/collection/86311');
+  assert.deepEqual(addressRoute('#/requests/collection/86311'), { name: 'SeerrCollection', item: '86311' });
   assert.equal(routeAddress({ name: 'Details', item: ID }), '#/title/' + ID);
   assert.deepEqual(addressRoute('#/title/' + ID), { name: 'Details', item: ID });
+  assert.equal(routeAddress({ name: 'Person', item: ID }), '#/person/' + ID);
+  assert.deepEqual(addressRoute('#/person/' + ID), { name: 'Person', item: ID });
   assert.deepEqual(addressRoute(''), { name: 'Home' }, 'the bare page is Home');
   assert.deepEqual(addressRoute('#'), { name: 'Home' });
 });
@@ -27,7 +38,8 @@ test('an address carries a screen and one title id, never search text, filters, 
 
 test('addresses that are not Reel screens are refused', () => {
   for (const hash of ['#library', '#/nowhere', '#/title', '#/title/', '#/title/a/b', '#/title/' + 'a'.repeat(65), '#/title/<script>', '#/title/a%2Fb', '#/library/folder/' + ID,
-    '#/settings/extra', '#/title/' + ID + '?play=1', '#//', '#/Home', '#/' + 'a'.repeat(200)]) {
+    '#/settings/extra', '#/title/' + ID + '?play=1', '#//', '#/Home', '#/' + 'a'.repeat(200),
+    '#/requests/movie/0', '#/requests/movie/abc', '#/requests/movie/550/extra', '#/requests/evil/550', '#/requests/person/<script>']) {
     assert.equal(addressRoute(hash), undefined, hash);
   }
 });

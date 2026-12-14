@@ -17,9 +17,12 @@ const handlers = [
   'closePlayer', 'stoppedPlayer', 'maybeShowNextEpisode', 'showEpisodeTransitionError', 'onPlayerAction',
   'restoreFocus', 'focusArea', 'claimFocus',
   'pushPage', 'backPage', 'retryPage', 'focusButtonAt', 'restoreReloadFocus',
+  'onVideoPosition', 'maybeAutoSkipIntro', 'toggleShowSkipIntro', 'showPlayerOptions',
+  'showStreamInfo', 'onEpisodeChoice', 'detailButtons', 'connectionChoices',
+  'onRowSelected', 'applyLocalServer',
 ];
 const extracted = handlers.map(name => {
-  const match = scene.match(new RegExp(`^sub ${name}\\([^\\n]*\\)[\\s\\S]*?^end sub`, 'm'));
+  const match = scene.match(new RegExp(`^(?:sub|function) ${name}\\([^\\n]*\\)[\\s\\S]*?^end (?:sub|function)`, 'm'));
   assert.ok(match, `Missing shipped Scene handler: ${name}`);
   return match[0];
 }).join('\n\n');

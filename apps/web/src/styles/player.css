@@ -166,7 +166,216 @@ html:not([data-layout="tv"]) .player-header {
   font-size: .8125rem;
   font-variant-numeric: tabular-nums;
 }
-.player-timeline input { flex: 1; min-width: 0; min-height: 44px; margin: 0; padding: 0; accent-color: var(--text); background: transparent; }
+.player-seek-wrap {
+  position: relative;
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
+  min-height: 44px;
+}
+.player-timeline input { position: relative; z-index: 2; flex: 1; width: 100%; min-width: 0; min-height: 44px; margin: 0; padding: 0; accent-color: var(--text); background: transparent; }
+
+/* Colored Intro, Credits, A-B Loop bands & chapter tick marks on both TV and Web timelines. */
+.timeline-markers {
+  position: absolute;
+  top: 50%;
+  right: 0;
+  left: 0;
+  z-index: 1;
+  height: 6px;
+  margin-top: -3px;
+  border-radius: 999px;
+  overflow: hidden;
+  pointer-events: none;
+}
+.timeline-seg {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 999px;
+}
+.timeline-seg-intro { background: rgba(150, 232, 207, .65); }
+.timeline-seg-credits { background: rgba(242, 204, 126, .62); }
+.timeline-seg-loop { background: rgba(114, 194, 255, .75); }
+.timeline-tick {
+  position: absolute;
+  top: -1px;
+  bottom: -1px;
+  width: 2px;
+  margin-left: -1px;
+  background: rgba(255, 255, 255, .8);
+}
+
+/* Interactive marker & Trickplay scrub strip on Web / Desktop (keeps native video controls intact). */
+.player-marker-bar {
+  width: 100%;
+  padding: 6px 2px;
+  cursor: pointer;
+}
+.player-marker-bar[hidden] { display: none; }
+.marker-bar-track {
+  position: relative;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .2);
+  overflow: hidden;
+}
+.marker-bar-progress {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  background: rgba(244, 244, 246, .75);
+  border-radius: 999px;
+}
+
+/* Floating thumb-tracking Trickplay / canvas scrubbing preview card. */
+.player-scrub-preview {
+  position: absolute;
+  bottom: calc(116px + env(safe-area-inset-bottom));
+  left: 16px;
+  z-index: 7;
+  width: 176px;
+  padding: 8px;
+  border: 1px solid var(--hairline-strong);
+  border-radius: 12px;
+  background: rgba(16, 16, 20, .94);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, .65);
+  pointer-events: none;
+}
+.player-scrub-preview[hidden] { display: none; }
+.scrub-preview-thumb {
+  width: 160px;
+  height: 90px;
+  border-radius: 8px;
+  background-color: var(--raised-2);
+  background-repeat: no-repeat;
+  overflow: hidden;
+}
+.scrub-preview-thumb:not(.has-image) {
+  height: 0;
+  margin: 0;
+}
+.scrub-preview-meta {
+  display: grid;
+  gap: 2px;
+  margin-top: 6px;
+  text-align: center;
+}
+.scrub-preview-chapter {
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: .75rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.scrub-preview-clock {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.scrub-preview-time { font-size: .875rem; color: var(--text); }
+.scrub-preview-delta { font-size: .75rem; color: var(--accent); }
+
+/* Subtitle CSS custom properties & synced caption overlay. */
+#video::cue {
+  color: var(--cue-color, #ffffff);
+  background-color: var(--cue-bg, rgba(8, 8, 10, .72));
+  font-size: var(--cue-size, 1.25rem);
+  line-height: 1.35;
+}
+.player-caption-overlay {
+  position: absolute;
+  right: 8%;
+  bottom: var(--cue-bottom, 10%);
+  left: 8%;
+  z-index: 4;
+  display: flex;
+  justify-content: center;
+  text-align: center;
+  pointer-events: none;
+  white-space: pre-line;
+  color: var(--cue-color, #ffffff);
+  font-size: var(--cue-size, 1.25rem);
+  font-weight: 600;
+  line-height: 1.35;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, .85);
+}
+.player-caption-overlay[hidden] { display: none; }
+.player[data-cue-position="top"] .player-caption-overlay { top: 10%; bottom: auto; }
+
+/* Live Stats for Nerds HUD. */
+.player-stats-hud {
+  position: absolute;
+  top: max(76px, calc(env(safe-area-inset-top) + 64px));
+  left: max(16px, env(safe-area-inset-left));
+  z-index: 6;
+  width: min(300px, calc(100% - 32px));
+  padding: 12px 14px;
+  border: 1px solid var(--hairline-strong);
+  border-radius: 12px;
+  background: rgba(10, 10, 14, .82);
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: .75rem;
+  pointer-events: none;
+}
+.player-stats-hud[hidden] { display: none; }
+.stats-hud-head { margin-bottom: 8px; color: var(--accent); font-size: .8125rem; }
+.player-stats-hud dl { display: grid; gap: 4px; margin: 0; }
+.stats-hud-row { display: flex; justify-content: space-between; gap: 12px; }
+.stats-hud-row dt { color: var(--text-2); }
+.stats-hud-row dd { margin: 0; text-align: right; color: var(--text); }
+
+/* Pro Tools panel & Keyboard Shortcut Overlay. */
+.pro-panel-sub { margin-top: 2px; color: var(--text-2); font-size: .8125rem; }
+.player-pro-body { flex: 1; min-height: 0; overflow: auto; padding: 6px 22px 22px; display: grid; gap: 18px; align-content: start; }
+.pro-section { display: grid; gap: 10px; padding-top: 14px; border-top: 1px solid var(--hairline); }
+.pro-section:first-child { padding-top: 0; border-top: 0; }
+.pro-section h3 { color: var(--text-2); font-size: .8125rem; font-weight: 600; }
+.pro-section label { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: .9375rem; font-weight: 500; }
+.pro-section select { width: 200px; max-width: 58%; background-color: var(--raised-2); }
+.pro-btn-row,
+.pro-offset-row,
+.pro-sub-search-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.pro-offset-row strong { min-width: 56px; text-align: center; font-variant-numeric: tabular-nums; }
+.pro-sub-search-row select { flex: 1; min-width: 120px; max-width: none; }
+.pro-subtitle-results { display: grid; gap: 8px; max-height: 220px; overflow: auto; }
+.pro-subtitle-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border-radius: 10px; background: var(--raised-2); }
+.pro-subtitle-row > div { min-width: 0; display: grid; gap: 2px; }
+.pro-subtitle-row strong { font-size: .8125rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pro-subtitle-row small { color: var(--text-2); font-size: .75rem; }
+.pro-seerr-issue-form { display: grid; gap: 8px; }
+.pro-seerr-issue-form input { width: 100%; min-width: 0; min-height: 40px; padding: 0 12px; border: 1px solid var(--hairline); border-radius: var(--radius-control); background: var(--raised-2); color: var(--text); font-size: .875rem; }
+
+.player-shortcuts-modal {
+  position: absolute;
+  inset: 0;
+  z-index: 9;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(5, 5, 8, .76);
+}
+.player-shortcuts-modal[hidden] { display: none; }
+.shortcuts-card {
+  width: min(560px, 100%);
+  max-height: calc(100vh - 48px);
+  overflow: auto;
+  padding: 20px 22px;
+  border: 1px solid var(--hairline-strong);
+  border-radius: 20px;
+  background: var(--raised);
+  box-shadow: 0 24px 80px rgba(0, 0, 0, .7);
+}
+.shortcuts-card > header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+.shortcuts-card h2 { font-size: 1.125rem; }
+.shortcuts-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px 18px; }
+.shortcuts-grid > div { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--hairline); font-size: .875rem; color: var(--text-2); }
+.shortcuts-grid kbd { padding: 2px 7px; border: 1px solid var(--hairline-strong); border-radius: 6px; background: var(--raised-2); color: var(--text); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .75rem; }
 .player-transport-actions { display: flex; align-items: center; justify-content: center; gap: 20px; }
 .player-transport-actions .icon-button { width: 52px; height: 52px; }
 .player-transport-actions .player-play { width: 64px; height: 64px; background: var(--primary); color: var(--on-primary); }

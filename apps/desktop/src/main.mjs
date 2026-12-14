@@ -18,6 +18,7 @@ import { RELEASES } from './update-package.mjs';
 import { UPDATE_PUBLIC_KEY } from './update-key.mjs';
 import { OfflineDownloads } from './offline.mjs';
 import { installOfflineBridge, offlineResponse } from './offline-bridge.mjs';
+import { installExternalPlayerBridge } from './external-player-bridge.mjs';
 import { installUpdatesBridge } from './updates-bridge.mjs';
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'reel', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }]);
@@ -87,6 +88,7 @@ else {
     const bridge=installBridge(ownedWindow,store,ipcMain,{saveConnections:(value,context)=>browseOwner.commitConnections(value,context),closeResources:()=>browseBridge.beginClose()});
     if (updates) installUpdatesBridge(ownedWindow, updates, ipcMain);
     installOfflineBridge(ownedWindow, downloads, ipcMain, { allowServer: downloadServer });
+    installExternalPlayerBridge(ownedWindow, ipcMain, { allowServer: downloadServer, disableLaunch: qa });
     let allowedClose = false;
     const closeGate = new CloseGate({ request: () => bridge.requestClose(), finish: () => { allowedClose = true; if (!ownedWindow.isDestroyed()) ownedWindow.close(); if (quitting) app.quit(); } });
     ownedWindow.on('close', event => { if (!allowedClose) { event.preventDefault(); closeGate.begin(); } });

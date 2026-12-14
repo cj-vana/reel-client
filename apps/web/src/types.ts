@@ -16,10 +16,31 @@ export interface MediaStream {
   AudioSpatialFormat?: string; Profile?: string; DvBlSignalCompatibilityId?: number; Hdr10PlusPresentFlag?: boolean;
 }
 
+export interface TrickplayInfo {
+  Width: number;
+  Height: number;
+  TileWidth: number;
+  TileHeight: number;
+  ThumbnailCount: number;
+  Interval: number;
+  Bandwidth?: number;
+}
+
+export interface RemoteSubtitleInfo {
+  Id: string;
+  Name?: string;
+  ProviderName?: string;
+  ThreeLetterISOLanguageName?: string;
+  Format?: string;
+  CommunityRating?: number;
+  DownloadCount?: number;
+  IsHashMatch?: boolean;
+}
+
 export interface MediaSource {
   Id: string; Container?: string; SupportsDirectPlay?: boolean;
   SupportsDirectStream?: boolean; TranscodingUrl?: string;
-  RunTimeTicks?: number; MediaStreams?: MediaStream[];
+  RunTimeTicks?: number; Bitrate?: number; MediaStreams?: MediaStream[];
   DefaultAudioStreamIndex?: number; DefaultSubtitleStreamIndex?: number;
   LiveStreamId?: string;
 }
@@ -36,6 +57,8 @@ export interface MediaItem {
   MediaSources?: MediaSource[]; CollectionType?: string;
   People?: Array<{ Id: string; Name: string; Role?: string; Type?: string }>;
   Chapters?: Array<{ Name?: string; StartPositionTicks: number }>;
+  Trickplay?: Record<string, Record<string, TrickplayInfo>>;
+  ProviderIds?: Record<string, string>;
 }
 
 export interface ItemPage { Items: MediaItem[]; TotalRecordCount?: number }
@@ -80,3 +103,17 @@ const typeLabels: Record<string, string> = {
   TvChannel: 'Channel', Audio: 'Track', AudioBook: 'Audiobook', MusicVideo: 'Music video', Recording: 'Recording'
 };
 export function typeLabel(type: string | undefined): string | undefined { return type ? typeLabels[type] ?? type : undefined; }
+
+export function tmdbId(item: MediaItem | undefined): number | undefined {
+  const raw = item?.ProviderIds?.Tmdb ?? item?.ProviderIds?.tmdb ?? item?.ProviderIds?.TMDB;
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!/^[1-9]\d{0,11}$/.test(trimmed)) return undefined;
+  const parsed = Number(trimmed);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
+}
+
+export function imdbId(item: MediaItem | undefined): string | undefined {
+  const raw = (item?.ProviderIds?.Imdb ?? item?.ProviderIds?.imdb ?? item?.ProviderIds?.IMDB)?.trim();
+  return raw && /^tt\d{4,12}$/.test(raw) ? raw : undefined;
+}

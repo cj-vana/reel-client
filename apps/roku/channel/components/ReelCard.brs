@@ -22,11 +22,14 @@ sub onContent()
     m.poster.uri = ""
     if item.hasField("imageAuthorization")
         agent = CreateObject("roHttpAgent")
-        if not agent.setCertificatesFile("common:/certs/ca-bundle.crt") then return
-        agent.addHeader("Authorization", item.imageAuthorization)
-        m.poster.setHttpAgent(agent)
+        if agent.setCertificatesFile("common:/certs/ca-bundle.crt")
+            agent.addHeader("Authorization", item.imageAuthorization)
+            m.poster.setHttpAgent(agent)
+            m.poster.uri = item.hdPosterUrl
+        end if
+    else
+        m.poster.uri = item.hdPosterUrl
     end if
-    m.poster.uri = item.hdPosterUrl
     layout()
 end sub
 
@@ -76,6 +79,7 @@ sub layout()
     track.visible = m.progress > 0
     fill.visible = m.progress > 0
     m.top.scaleRotateCenter = [w / 2, h / 2]
+    onFocus()
 end sub
 
 sub onFocus()

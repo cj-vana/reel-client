@@ -6,13 +6,19 @@ struct TVLibraryView: View {
     /// Set for a top-level tab pinned to one category, such as Movies.
     var section: String? = nil
     @Environment(TVCoordinator.self) private var coordinator
+    @Environment(SeerrStore.self) private var seerr
     @State private var store = TVBrowseStore()
     @State private var watched = TVWatchedStore()
     @State private var query = ""
     @State private var refresh = 0
     @State private var confirmReset = false
+    @State private var pickingSurprise = false
+    @State private var lastSurpriseID: String?
+    @State private var seerrResults: [SeerrTitle] = []
+    @State private var seerrLoading = false
+    @State private var selectedSeerrTitle: SeerrTitle?
     @FocusState private var focus: Focus?
-    private enum Focus: Hashable { case selection, search, category(String), sort, direction, filters, library, genre, watch, favorite, style, clear, options, defaults, preferences, item(String), more, refresh }
+    private enum Focus: Hashable { case selection, search, category(String), libraryPill(String), sort, direction, filters, library, genre, watch, favorite, style, surprise, clear, options, defaults, preferences, item(String), more, refresh }
     private var sorts: [LibrarySort] { LibrarySort.allCases.filter { $0 != .latestEpisodeAdded || store.scope.category == "Series" } }
     private var heading: String {
         if let parent = destination?.parent { return parent.Name }
@@ -51,12 +57,16 @@ struct TVLibraryView: View {
                     }
                     parentStatus
                     if !searching && destination?.parent == nil && section == nil { categories.disabled(watched.busy) }
+                    if !searching && destination?.parent == nil && store.libraries.count > 1 && store.optionsReady {
+                        librarySwitcherPills.disabled(watched.busy)
+                    }
                     if !searchIdle {
                         if !store.isPlaylist { queryControls.disabled(watched.busy) }
                         else {
                             HStack(spacing: 30) {
                                 Text("Playlist order. Repeated entries stay in place.").foregroundStyle(Color.tvMuted)
                                 Spacer()
+                                if !store.items.isEmpty { surpriseButton }
                                 presentationMenu
                             }.font(.system(size: 22, weight: .semibold)).focusSection()
                         }
@@ -83,29 +93,49 @@ struct TVLibraryView: View {
         .onChange(of: store.items) { _, _ in
             watched.configure(session: coordinator.session, key: watchedKey, items: store.items, lane: coordinator.watchedLane)
             if case .item(let previous) = focus, !store.rows.contains(where: { $0.accessibilityID == previous }) {
-                focus = store.rows.first.map { .item($0.accessibilityID) } ?? .selection
+                focus = store.rows.first.map { .item($0.accessibilityID) } ?? (searching ? .search : (store.isPlaylist ? .refresh : .filters))
             } else if watched.selecting, watched.selected.isEmpty, focus == nil { focus = .selection }
         }
-        .onChange(of: watched.entries.count) { old, new in if old > 0 && new == 0 { focus = .selection } }
+        .onChange(of: watched.entries.count) { old, new in if old > 0 && new == 0 { focus = store.items.isEmpty ? (store.isPlaylist ? .refresh : .filters) : .selection } }
         .onChange(of: watched.selecting) { _, value in
             if value, let row = store.rows.first { focus = .item(row.accessibilityID) }
-            else { focus = .selection }
+            else { focus = store.items.isEmpty ? (store.isPlaylist ? .refresh : .filters) : .selection }
         }
         .onChange(of: query) { _, text in if searching { store.prepareSearch(text) } }
         .onDisappear { store.cancel() }
-        .task(id: "\(coordinator.session.revision)|\(coordinator.session.libraryRevision)|\(query)|\(refresh)") {
+        .task(id: "\(coordinator.session.revision)|\(coordinator.session.libraryRevision)|\(coordinator.localServers.endpointRevision)|\(query)|\(refresh)") {
             if searching {
                 do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
             }
-            if let api = coordinator.session.api {
+            if let api = coordinator.activeAPI {
                 await store.open(api: api, destination: destination, searching: searching, search: query)
+            }
+        }
+        .task(id: "\(searching)|\(seerr.revision)|\(query)") {
+            guard searching else { seerrResults = []; seerrLoading = false; return }
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, let api = seerr.api else {
+                seerrResults = []
+                seerrLoading = false
+                return
+            }
+            do { try await Task.sleep(for: .milliseconds(320)) } catch { return }
+            seerrLoading = true
+            defer { seerrLoading = false }
+            if let page = try? await api.browse(query: trimmed, page: 1), !Task.isCancelled {
+                seerrResults = TVSeerrHelpers.filterTitles(page.results, hideAvailable: false)
+            }
+        }
+        .fullScreenCover(item: $selectedSeerrTitle) { title in
+            if let connection = seerr.connection, let api = seerr.api {
+                TVSeerrDetailModal(initialTitle: title, api: api, user: connection.user)
             }
         }
         // The dialog takes the system tint so its focused action keeps a dark label (see ReelTVApp).
         .tint(Color.reelText)
         .confirmationDialog("Reset this account’s browse choices?", isPresented: $confirmReset, titleVisibility: .visible) {
             Button("Reset browse choices", role: .destructive) {
-                if let api = coordinator.session.api { Task {
+                if let api = coordinator.activeAPI { Task {
                     await store.resetPreferences(api: api)
                     if store.active { focus = store.isPlaylist ? .refresh : .sort }
                 } }
@@ -125,7 +155,7 @@ struct TVLibraryView: View {
                 if store.parentLoading { ProgressView().accessibilityIdentifier("parentStatusLoading") }
                 if let error = store.parentError {
                     Text(error).foregroundStyle(.orange).accessibilityIdentifier("parentStatusError")
-                    Button("Retry container status") { if let api = coordinator.session.api { Task { await store.refreshParent(api: api) } } }
+                    Button("Retry container status") { if let api = coordinator.activeAPI { Task { await store.refreshParent(api: api) } } }
                         .accessibilityIdentifier("retryParentStatus")
                 }
             }.focusSection()
@@ -148,7 +178,7 @@ struct TVLibraryView: View {
                 Text(store.total.map { "\(store.items.count) of \($0) titles" } ?? "\(store.items.count) titles loaded")
                     .foregroundStyle(Color.tvTertiary).accessibilityIdentifier("libraryCount")
                 Button(store.loading ? "Loading…" : "Refresh library") {
-                    if let api = coordinator.session.api { Task { await store.refresh(api: api) } }
+                    if let api = coordinator.activeAPI { Task { await store.refresh(api: api) } }
                 }.disabled(watched.busy || store.loading || !store.optionsReady || !store.query.canLoad)
                     .accessibilityIdentifier("libraryRefresh").focused($focus, equals: .refresh)
             }.frame(maxWidth: .infinity, alignment: .leading).focusSection()
@@ -177,7 +207,7 @@ struct TVLibraryView: View {
                 ForEach(BrowseScope.categories, id: \.self) { value in
                     Button(value) {
                         focus = .category(value)
-                        if let api = coordinator.session.api { Task { await store.selectCategory(value, api: api) } }
+                        if let api = coordinator.activeAPI { Task { await store.selectCategory(value, api: api) } }
                     }.buttonStyle(TVChipStyle(selected: store.scope.category == value))
                         .accessibilityIdentifier("filter-" + value).focused($focus, equals: .category(value))
                         .accessibilityAddTraits(store.scope.category == value ? .isSelected : [])
@@ -188,6 +218,50 @@ struct TVLibraryView: View {
         .scrollClipDisabled()
         .font(.system(size: 24, weight: .semibold))
         .focusSection().disabled(!store.optionsReady)
+    }
+
+    /// 1-tap switcher across Jellyfin libraries. VoiceOver prefixes "Library:" so labels stay distinct
+    /// from filter menu options when a menu popover is open.
+    private var librarySwitcherPills: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 18) {
+                Button("All libraries") {
+                    selectLibrary("", returningFocus: .libraryPill("all"))
+                }
+                .buttonStyle(TVChipStyle(selected: store.scope.libraryID.isEmpty))
+                .accessibilityLabel("Library: All libraries")
+                .accessibilityIdentifier("libraryPill-all")
+                .accessibilityAddTraits(store.scope.libraryID.isEmpty ? .isSelected : [])
+                .focused($focus, equals: .libraryPill("all"))
+
+                ForEach(store.libraries) { library in
+                    Button(library.Name) {
+                        selectLibrary(library.id, returningFocus: .libraryPill(library.id))
+                    }
+                    .buttonStyle(TVChipStyle(selected: store.scope.libraryID == library.id))
+                    .accessibilityLabel("Library: " + library.Name)
+                    .accessibilityIdentifier("libraryPill-" + library.id)
+                    .accessibilityAddTraits(store.scope.libraryID == library.id ? .isSelected : [])
+                    .focused($focus, equals: .libraryPill(library.id))
+                }
+            }
+            .padding(.vertical, 10)
+        }
+        .scrollClipDisabled()
+        .font(.system(size: 22, weight: .semibold))
+        .focusSection()
+        .disabled(!store.optionsReady || store.optionsLoading)
+    }
+
+    private var surpriseButton: some View {
+        Button {
+            Task { await pickSurprise() }
+        } label: {
+            Label(pickingSurprise ? "Picking…" : "Surprise me", systemImage: "shuffle")
+        }
+        .disabled(pickingSurprise || store.loading || store.items.isEmpty)
+        .accessibilityIdentifier("surpriseMe")
+        .focused($focus, equals: .surprise)
     }
 
     private var queryControls: some View {
@@ -225,12 +299,13 @@ struct TVLibraryView: View {
                     if activeFilterCount > 0 {
                         Button("Clear filters") {
                             focus = .filters
-                            if let api = coordinator.session.api { Task { await store.clearFilters(api: api) } }
+                            if let api = coordinator.activeAPI { Task { await store.clearFilters(api: api) } }
                         }.accessibilityIdentifier("clearFilters")
                     }
                 }.accessibilityIdentifier("libraryFilters").accessibilityValue(filterSummary.isEmpty ? "All libraries, any watch status" : filterSummary)
                     .focused($focus, equals: .filters)
                 presentationMenu
+                if !searching && !store.items.isEmpty { surpriseButton }
             }
             // Full width, so Up from Refresh library at the far right of the next row lands here
             // instead of skipping to the tab bar.
@@ -256,14 +331,14 @@ struct TVLibraryView: View {
                 HStack(spacing: 25) {
                     Button("Retry library filters") {
                         focus = .options
-                        if let api = coordinator.session.api { Task {
+                        if let api = coordinator.activeAPI { Task {
                             await store.retryOptions(api: api)
                             restoreFocus(from: .options, to: store.optionsError == nil ? (store.isPlaylist ? .refresh : .sort) : .options)
                         } }
                     }.disabled(store.optionsLoading).accessibilityIdentifier("retryFilterOptions").focused($focus, equals: .options)
                     Button("Browse with temporary defaults") {
                         focus = .defaults
-                        if let api = coordinator.session.api { Task { await store.browseWithDefaults(api: api) } }
+                        if let api = coordinator.activeAPI { Task { await store.browseWithDefaults(api: api) } }
                     }.disabled(store.optionsLoading).accessibilityIdentifier("browseDefaults").focused($focus, equals: .defaults)
                 }
             }.focusSection()
@@ -278,7 +353,7 @@ struct TVLibraryView: View {
                 HStack(spacing: 25) {
                     Button("Retry saved choices") {
                         focus = .preferences
-                        if let api = coordinator.session.api { Task {
+                        if let api = coordinator.activeAPI { Task {
                             await store.retryPreferences(api: api)
                             restoreFocus(from: .preferences, to: store.preferenceError == nil ? (store.isPlaylist ? .refresh : .sort) : .preferences)
                         } }
@@ -303,8 +378,44 @@ struct TVLibraryView: View {
         } else if !store.optionsReady && !store.optionsLoading && store.items.isEmpty {
             Text("Choose Retry or temporary defaults above to open this library.").foregroundStyle(Color.tvMuted)
         } else if store.items.isEmpty && store.optionsReady {
-            TVEmpty(title: "No titles found.", message: searching ? "Try another title or a shorter search." : "Try another filter or clear the current filters.",
-                    symbol: searching ? "magnifyingglass" : "line.3.horizontal.decrease.circle")
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            if searching && !trimmed.isEmpty {
+                if seerr.isConnected && !seerrResults.isEmpty {
+                    VStack(alignment: .leading, spacing: 32) {
+                        HStack(spacing: 24) {
+                            Text("Not in your Jellyfin library yet.")
+                                .font(.system(size: 26, weight: .medium))
+                                .foregroundStyle(Color.tvMuted)
+                            Button {
+                                coordinator.openSeerrSearch(trimmed)
+                            } label: {
+                                Label("Request “\(trimmed)”", systemImage: "sparkles.tv")
+                            }
+                            .font(.system(size: 23, weight: .semibold))
+                            .accessibilityIdentifier("requestMissingSearch")
+                        }
+                        .focusSection()
+
+                        searchSeerrShelf(query: trimmed)
+                    }
+                } else {
+                    TVEmpty(
+                        title: "No titles found.",
+                        message: "Try another title or request it through Seerr.",
+                        symbol: "magnifyingglass"
+                    ) {
+                        Button {
+                            coordinator.openSeerrSearch(trimmed)
+                        } label: {
+                            Label("Request “\(trimmed)”", systemImage: "sparkles.tv")
+                        }
+                        .accessibilityIdentifier("requestMissingSearch")
+                    }
+                }
+            } else {
+                TVEmpty(title: "No titles found.", message: searching ? "Try another title or a shorter search." : "Try another filter or clear the current filters.",
+                        symbol: searching ? "magnifyingglass" : "line.3.horizontal.decrease.circle")
+            }
         } else {
             if store.choices.viewStyle == .grid {
                 // Rows align to the top, so a still beside posters (search mixes them) starts on the same line.
@@ -342,7 +453,7 @@ struct TVLibraryView: View {
             if store.hasMore {
                 Button(store.loading ? "Loading…" : store.error == nil ? "Load more titles" : "Retry loading more titles") {
                     focus = .more
-                    if let api = coordinator.session.api { Task {
+                    if let api = coordinator.activeAPI { Task {
                         let before = store.items.count, expected = store.query
                         await store.loadMore(api: api)
                         if store.active, store.query == expected, !store.hasMore,
@@ -352,7 +463,33 @@ struct TVLibraryView: View {
                     } }
                 }.disabled(watched.busy || store.loading).accessibilityIdentifier("loadMore").focused($focus, equals: .more)
             }
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            if searching && !trimmed.isEmpty && seerr.isConnected && !seerrResults.isEmpty {
+                searchSeerrShelf(query: trimmed)
+                    .padding(.top, 24)
+            }
         }
+    }
+
+    private func searchSeerrShelf(query: String) -> some View {
+        TVShelf(title: "Discover on Seerr", identifier: "searchSeerrShelf") {
+            Button("See all in Requests") {
+                coordinator.openSeerrSearch(query)
+            }
+            .font(.system(size: 22, weight: .semibold))
+            .accessibilityIdentifier("searchSeeAllSeerr")
+        } content: {
+            ForEach(seerrResults.prefix(16), id: \.listingID) { title in
+                TVSeerrPosterCard(
+                    title: title,
+                    width: TVLayout.posterWidth,
+                    identifierPrefix: "searchSeerr-"
+                ) {
+                    selectedSeerrTitle = title
+                }
+            }
+        }
+        .padding(.horizontal, -TVLayout.margin)
     }
 
     private func restoreFocus(from previous: Focus, to target: Focus) {
@@ -367,15 +504,24 @@ struct TVLibraryView: View {
         if sort == .recentlyAdded { return store.scope.category == "Series" ? "Series added" : store.scope.category == "Episodes" ? "Episode added" : "Recently added" }
         return sort.label
     }
-    private func selectLibrary(_ id: String) {
-        focus = .filters
-        if let api = coordinator.session.api { Task { await store.selectLibrary(id, api: api) } }
+    private func selectLibrary(_ id: String, returningFocus target: Focus = .filters) {
+        focus = target
+        if let api = coordinator.activeAPI { Task { await store.selectLibrary(id, api: api) } }
     }
     private func change(_ focused: Focus, _ edit: @escaping (inout BrowseChoices) -> Void) {
         switch focused {
         case .library, .genre, .watch, .favorite, .clear: focus = .filters
         default: focus = focused
         }
-        if let api = coordinator.session.api { Task { await store.change(api: api, edit) } }
+        if let api = coordinator.activeAPI { Task { await store.change(api: api, edit) } }
+    }
+    private func pickSurprise() async {
+        guard !pickingSurprise, let api = coordinator.activeAPI else { return }
+        pickingSurprise = true
+        defer { pickingSurprise = false }
+        if let chosen = await TVRandomPicker.pickFromLibrary(api: api, query: store.query, loadedItems: store.items, excluding: lastSurpriseID) {
+            lastSurpriseID = chosen.id
+            coordinator.detail(chosen)
+        }
     }
 }

@@ -4,6 +4,8 @@ struct TVSettingsView: View {
     @Environment(TVCoordinator.self) private var coordinator
     @State private var addingServer = false
     @State private var removing: Account?
+    @State private var editingLocalAccount: Account?
+    @State private var editingHomeLayout = false
     @AppStorage("findMarkers") private var findMarkers = true
     private var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "" }
 
@@ -17,6 +19,23 @@ struct TVSettingsView: View {
                         .accessibilityIdentifier("addServer")
                 }
                 .disabled(coordinator.transitioning)
+                section("Home & discovery") {
+                    HStack(spacing: 24) {
+                        Button { editingHomeLayout = true } label: {
+                            Label("Customize Home shelves", systemImage: "slider.horizontal.3")
+                        }
+                        .accessibilityIdentifier("settingsCustomizeHome")
+
+                        Button { coordinator.tab = .requests } label: {
+                            Label(coordinator.seerr.connection == nil ? "Connect Seerr requests" : "Open Seerr requests", systemImage: "sparkles.tv")
+                        }
+                        .accessibilityIdentifier("openRequestsFromSettings")
+                    }
+                    if let seerr = coordinator.seerr.connection {
+                        Text("Seerr connected as \(seerr.user.name) on \(seerr.server.host ?? seerr.server.absoluteString).")
+                            .font(.system(size: 24)).foregroundStyle(Color.tvMuted)
+                    }
+                }
                 section("Playback and privacy") {
                     Picker("Streaming quality", selection: Binding(get: { coordinator.quality }, set: { coordinator.quality = $0 })) {
                         ForEach(StreamQuality.allCases) { value in Text(value.label).tag(value) }
@@ -28,7 +47,7 @@ struct TVSettingsView: View {
                     Toggle("Find intros and credits", isOn: $findMarkers).accessibilityIdentifier("findMarkers")
                     Text("When your server has not marked them, Reel compares the opening and closing minutes of neighboring episodes. Your server streams a low-quality copy of that audio to do it.")
                         .font(.system(size: 24)).foregroundStyle(Color.tvMuted)
-                    if coordinator.session.api?.isSimulatorPreview == true {
+                    if coordinator.activeAPI?.isSimulatorPreview == true {
                         Label("This test build won’t change watch history or library state on this server.", systemImage: "lock")
                             .font(.system(size: 24)).foregroundStyle(Color.tvMuted)
                     }
@@ -46,6 +65,8 @@ struct TVSettingsView: View {
         .ignoresSafeArea(edges: .horizontal)
         .background(Color.reelBackground.ignoresSafeArea())
         .fullScreenCover(isPresented: $addingServer) { TVConnectView(addingServer: true) }
+        .fullScreenCover(item: $editingLocalAccount) { account in TVLocalServerEditorView(account: account) }
+        .fullScreenCover(isPresented: $editingHomeLayout) { TVHomeLayoutEditorView() }
         // The dialog takes the system tint so its focused action keeps a dark label (see ReelTVApp).
         .tint(Color.reelText)
         .confirmationDialog("Sign out \(removing?.name ?? "this account")?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
@@ -64,13 +85,24 @@ struct TVSettingsView: View {
 
     private func accountRow(_ account: Account) -> some View {
         let current = account.id == coordinator.session.account?.id
-        return HStack(spacing: 32) {
+        let localURL = coordinator.localServers.localURL(for: account.id)
+        let route = coordinator.localServers.routeState(for: account.id)
+        return HStack(spacing: 28) {
             Image(systemName: "server.rack").font(.system(size: 32)).foregroundStyle(Color.tvMuted).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 6) {
                 Text(account.serverName).font(.system(size: 30, weight: .semibold))
                 Text(account.name + "  " + (account.server.host ?? "")).font(.system(size: 24)).foregroundStyle(Color.tvMuted)
+                if let localURL {
+                    Text("Local LAN: \(localURL.host ?? localURL.absoluteString) · \(route.label)")
+                        .font(.system(size: 20))
+                        .foregroundStyle(route == .localLAN ? Color.reelBlue : Color.tvTertiary)
+                }
             }
             Spacer()
+            Button(localURL == nil ? "Local LAN" : "Edit LAN") {
+                editingLocalAccount = account
+            }
+            .accessibilityIdentifier("localServer-" + account.id)
             if current {
                 Label("Current", systemImage: "checkmark").font(.system(size: 24, weight: .semibold)).foregroundStyle(Color.reelBlue)
             } else {
