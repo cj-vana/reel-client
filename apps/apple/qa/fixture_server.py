@@ -3,6 +3,7 @@
 import argparse
 import copy
 import json
+import os
 import re
 import threading
 import time
@@ -102,7 +103,14 @@ class Handler(BaseHTTPRequestHandler):
                 playlist = re.sub(r"^(segment\d+\.ts)$", lambda m: "/Videos/fixture/" + m[1] + "?ApiKey=" + q["apikey"], playlist, flags=re.MULTILINE)
                 return self.respond(playlist.encode(), content_type="application/vnd.apple.mpegurl")
             if path.endswith(".ts"):
-                return self.file(ROOT / "hls" / path.rsplit("/", 1)[-1], "video/mp2t")
+                segment = path.rsplit("/", 1)[-1]
+                if not re.fullmatch(r"segment\d+\.ts", segment):
+                    return self.respond(status=404)
+                hls_files = {p.name: p for p in (ROOT / "hls").iterdir() if p.is_file()} if (ROOT / "hls").is_dir() else {}
+                target = hls_files.get(segment)
+                if target is None:
+                    return self.respond(status=404)
+                return self.file(target, "video/mp2t")
             return self.file(ROOT / "sample.mp4", "video/mp4")
         if not user or user == "expired":
             return self.respond(status=401)
@@ -187,9 +195,12 @@ class Handler(BaseHTTPRequestHandler):
         return self.respond(status=404)
 
     def file(self, path, content_type):
-        if not path.is_file():
+        base = os.path.normpath(os.path.abspath(ROOT))
+        resolved = os.path.normpath(os.path.abspath(path))
+        if not resolved.startswith(base + os.sep) or not os.path.isfile(resolved):
             return self.respond(status=404)
-        data = path.read_bytes()
+        with open(resolved, "rb") as handle:
+            data = handle.read()
         start, end = 0, len(data) - 1
         range_header = self.headers.get("Range")
         if range_header:

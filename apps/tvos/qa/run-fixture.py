@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import sys
 import time
@@ -45,7 +46,11 @@ class TVHandler(fixture_server.Handler):
             return True
         try:
             variant, mode, name = track_contract.media_route(path)
-            data = track_contract.media_file(media, variant, name).read_bytes()
+            target = os.path.normpath(str(track_contract.media_file(media, variant, name)))
+            if not target.startswith(os.path.normpath(str(media)) + os.sep):
+                raise ValueError("Unsafe synthetic file")
+            with open(target, "rb") as handle:
+                data = handle.read()
             if name.endswith(".m3u8"):
                 data = track_contract.playlist(data, variant, mode, retain_subtitles=args.subtitle_selection_fixture)
                 if args.subtitle_selection_fixture and TV_STATE["subtitleWrongName"]:

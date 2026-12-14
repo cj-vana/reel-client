@@ -23,6 +23,10 @@
     "typescript": "7.0.2",
     "vite": "8.4.0"
   },
+  "overrides": {
+    "cross-spawn": "7.1.1",
+    "minimatch": "11.0.13"
+  },
   "engines": {
     "node": ">=22.12.0"
   }

@@ -20,11 +20,11 @@ export function assetMime(name) {
   return MIME[extension];
 }
 export function assetPath(url, method = 'GET') {
-  if (!['GET', 'HEAD'].includes(method) || typeof url !== 'string' || url.length > 1024) return null;
-  // Require canonical owned names before URL parsing can normalize dot segments.
-  if (!/^reel:\/\/app\/(?:[A-Za-z0-9_-]+\/?|[A-Za-z0-9_-]+\.[A-Za-z0-9]+\/?)*$/.test(url)) return null;
+  if (!['GET', 'HEAD'].includes(method) || typeof url !== 'string' || url.length > 1024 || !url.startsWith('reel://app/')) return null;
+  // Require canonical owned segment names before URL parsing can normalize dot segments.
   const name = url.slice('reel://app/'.length) || 'index.html';
   if (name.includes('//') || name.endsWith('/')) return null;
+  if (!name.split('/').every(segment => /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9]+)?$/.test(segment))) return null;
   return name;
 }
 export function isOwnedDocument(url) { return url === APP_URL; }

@@ -52,14 +52,13 @@ export class BrowseStore{
   return this.readPath(join(this.directory,accountFilename(account)));
  }
  readPath(path){
-  this.checkDirectory();let info;
-  try{info=owned(lstatSync(path));}catch(error){if(error.code==='ENOENT')return{bytes:null,node:null,revision:'absent'};throw error;}
-  if(info.size>MAX_DOCUMENT_BYTES)fault('preserved');
+  this.checkDirectory();
   let fd;try{
-   fd=openSync(path,constants.O_RDONLY|(constants.O_NOFOLLOW??0));const before=owned(fstatSync(fd));if(signature(before)!==signature(info))fault('preserved');
+   try{fd=openSync(path,constants.O_RDONLY|(constants.O_NOFOLLOW??0));}catch(error){if(error.code==='ENOENT')return{bytes:null,node:null,revision:'absent'};if(error.code==='ELOOP')fault('preserved');throw error;}
+   const before=owned(fstatSync(fd));if(before.size>MAX_DOCUMENT_BYTES)fault('preserved');
    const buffer=Buffer.alloc(MAX_DOCUMENT_BYTES+1);let size=0;
    while(size<buffer.length){const length=readSync(fd,buffer,size,buffer.length-size,null);if(length===0)break;size+=length;}
-   if(size>MAX_DOCUMENT_BYTES||signature(fstatSync(fd))!==signature(before)||signature(owned(lstatSync(path)))!==signature(before))fault('preserved');
+   if(size>MAX_DOCUMENT_BYTES||signature(fstatSync(fd))!==signature(before))fault('preserved');
    const bytes=buffer.subarray(0,size);return{bytes,node:before,revision:byteRevision(bytes)};
   }finally{if(fd!==undefined)closeSync(fd);}
  }

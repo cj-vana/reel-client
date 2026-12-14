@@ -1,4 +1,5 @@
 """Opt-in synthetic track routes; no generic file, network or provider access."""
+import os
 from pathlib import Path
 import re
 from urllib.parse import urlencode
@@ -49,15 +50,23 @@ def media_route(path):
 
 
 def media_file(root, variant, name):
+    if variant not in VARIANTS or not re.fullmatch(r"master-(on|off)\.m3u8|video\.m3u8|subtitles\.m3u8|captions\.vtt|segment\d{3}\.ts", name):
+        raise ValueError("Unknown synthetic file")
     base = Path(root).resolve(strict=True)
-    path = base / "tracks" / variant / name
-    if variant not in VARIANTS or not re.fullmatch(r"master-(on|off)\.m3u8|video\.m3u8|subtitles\.m3u8|captions\.vtt|segment\d{3}\.ts", name): raise ValueError("Unknown synthetic file")
-    if path.is_symlink() or not path.resolve(strict=True).is_relative_to(base): raise ValueError("Unsafe synthetic file")
-    for parent in path.parents:
-        if parent == base: break
-        if parent.is_symlink(): raise ValueError("Symlinked synthetic directory")
-    if not path.is_file(): raise ValueError("Missing synthetic file")
-    return path
+    base_prefix = os.path.normpath(str(base)) + os.sep
+    tracks_dir = base / "tracks"
+    if tracks_dir.is_symlink() or not tracks_dir.is_dir():
+        raise ValueError("Missing synthetic file")
+    variant_dir = next((entry for entry in tracks_dir.iterdir() if entry.name == variant), None)
+    if variant_dir is None or variant_dir.is_symlink() or not variant_dir.is_dir():
+        raise ValueError("Missing synthetic file")
+    path = next((entry for entry in variant_dir.iterdir() if entry.name == name), None)
+    if path is None or path.is_symlink():
+        raise ValueError("Unsafe synthetic file")
+    resolved = path.resolve(strict=True)
+    if not os.path.normpath(str(resolved)).startswith(base_prefix) or not resolved.is_file():
+        raise ValueError("Unsafe synthetic file")
+    return resolved
 
 
 def byte_range(header, size):

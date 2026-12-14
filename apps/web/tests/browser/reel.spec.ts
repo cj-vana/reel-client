@@ -637,7 +637,7 @@ test('protected nonloopback UI blocks watched, favorite, history and book downlo
   await tab(page, 'Books'); await page.locator('.media-card[data-id="book-1"]').click();
   await expect(page.getByRole('button', { name: 'Download book', exact: true })).toBeDisabled();
   const state = await (await request.get(fixture + '/qa/state')).json();
-  expect(state.calls.filter((call: { path: string }) => /UserFavoriteItems|UserPlayedItems|Sessions\/Playing|\/Download$/.test(call.path))).toHaveLength(0);
+  expect(state.calls.filter((call: { path: string }) => call.path.endsWith('/Download') || /(?:UserFavoriteItems|UserPlayedItems|Sessions\/Playing)/.test(call.path))).toHaveLength(0);
 });
 
 test('empty Favorites and Search plus pagination failure and retry are exercised', async ({ page }) => {

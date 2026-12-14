@@ -1,5 +1,5 @@
-import { mkdir,lstat,readFile,open,rm,realpath } from 'node:fs/promises';
-import { lstatSync,readFileSync,realpathSync,renameSync,openSync,fsyncSync,closeSync,constants } from 'node:fs';
+import { mkdir,lstat,open,rm,realpath } from 'node:fs/promises';
+import { lstatSync,fstatSync,readFileSync,realpathSync,renameSync,openSync,fsyncSync,closeSync,constants } from 'node:fs';
 import { join,resolve } from 'node:path';
 import { randomUUID,createHash } from 'node:crypto';
 const QUALITY=[120000000,20000000,8000000,2000000];
@@ -64,7 +64,7 @@ export class DesktopStore {
     return this.snapshot();
   }
   snapshot(){if(this.quarantined)return fail('uncertain');return{ok:true,storeState:this.state,...(this.state==='ready'?{revision:this.connectionRevision,savedConnections:structuredClone(this.connections)}:{}),deviceId:this.deviceId,preferences:{...this.preferences},preferenceRevision:this.preferenceRevision};}
-  async readOwned(name,max){const file=join(this.directory,name);let info;try{info=await lstat(file);}catch(error){if(error.code==='ENOENT')return null;throw error;}if(!info.isFile()||info.isSymbolicLink()||info.size>max||process.platform!=='win32'&&(info.mode&0o077)!==0)throw new Error('Invalid store file');return readFile(file);}
+  async readOwned(name,max){const file=join(this.directory,name);let handle;try{handle=await open(file,constants.O_RDONLY|(constants.O_NOFOLLOW??0));const info=await handle.stat();if(!info.isFile()||info.isSymbolicLink()||info.size>max||process.platform!=='win32'&&(info.mode&0o077)!==0)throw new Error('Invalid store file');const bytes=await handle.readFile();if(bytes.length>max)throw new Error('Invalid store file');return bytes;}catch(error){if(error.code==='ENOENT')return null;if(error.code==='ELOOP')throw new Error('Invalid store file');throw error;}finally{await handle?.close().catch(()=>{});}}
   enqueue(operation){const next=this.queue.then(operation,operation);this.queue=next.then(()=>undefined,()=>undefined);return next;}
   saveConnections(value,context){
     if(!validConnectionWrite(value))return Promise.resolve(fail('invalid'));
@@ -92,7 +92,7 @@ export class DesktopStore {
       // Revalidate immediately before one synchronous metadata commit. No JS navigation event can
       // interleave the document fence and rename after asynchronous encryption/file preparation.
       const info=lstatSync(this.directory);if(!info.isDirectory()||info.isSymbolicLink()||realpathSync(this.directory)!==this.canonical)throw new Error('Store directory changed');
-      let current=null;try{const info=lstatSync(target);if(!info.isFile()||info.isSymbolicLink()||info.size>524288)throw new Error('Store file changed');current=hash(readFileSync(target));}catch(error){if(error.code!=='ENOENT')throw error;}
+      let current=null,targetFd;try{targetFd=openSync(target,constants.O_RDONLY|(constants.O_NOFOLLOW??0));const info=fstatSync(targetFd);if(!info.isFile()||info.isSymbolicLink()||info.size>524288)throw new Error('Store file changed');current=hash(readFileSync(targetFd));}catch(error){if(error.code!=='ENOENT')throw error.code==='ELOOP'?new Error('Store file changed'):error;}finally{if(targetFd!==undefined)closeSync(targetFd);}
       if(current!==previousHash)return fail('conflict');this.directorySync(this.directory,'before');if(!context())return fail('closing');renameSync(temp,target);committed=true;
       try{this.directorySync(this.directory,'after');}catch{this.quarantined=true;return fail('uncertain');}
       return{ok:true};

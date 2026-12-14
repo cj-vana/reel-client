@@ -1,7 +1,7 @@
 import {readFile,mkdir,writeFile,lstat,realpath} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import {spawnSync} from 'node:child_process';
-import {root,sourceRevision,hash} from './source-revision.mjs';
+import {root,sourceRevision,hash,readNoFollow} from './source-revision.mjs';
 import {inventory} from './build.mjs';
 
 export async function qualifiedStage() {
@@ -23,7 +23,7 @@ export async function packageUnsigned() {
   const inspection=JSON.parse(child.stdout);
   if((await sourceRevision()).revision!==receipt.sourceRevision)throw Error('Source changed while packaging.');
   await qualifiedStage();
-  const result={...inspection,sourceRevision:receipt.sourceRevision,path:output,archiveSha256:hash(await readFile(output))};
+  const result={...inspection,sourceRevision:receipt.sourceRevision,path:output,archiveSha256:hash(await readNoFollow(output,'Package output link forbidden'))};
   await writeFile(resolve(root,'.cache/package-inspection.json'),JSON.stringify(result,null,2)+'\n');return result;
 }
 if(process.argv[1]===new URL(import.meta.url).pathname){const result=await packageUnsigned();console.log(JSON.stringify({path:result.path,sha256:result.sha256,packageState:result.packageState,sourceRevision:result.sourceRevision,nativeInstallVerified:false}));}

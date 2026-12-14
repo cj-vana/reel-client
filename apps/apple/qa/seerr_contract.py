@@ -93,6 +93,13 @@ def validated_mode(body):
     return {key: value for key, value in body.items() if key not in ("user", "reset")}
 
 
+AUTH_COOKIES = {
+    "viewer": "connect.sid=fixture-viewer; Path=/; HttpOnly; SameSite=Lax",
+    "restricted": "connect.sid=fixture-restricted; Path=/; HttpOnly; SameSite=Lax",
+    "quota": "connect.sid=fixture-quota; Path=/; HttpOnly; SameSite=Lax",
+}
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -201,9 +208,9 @@ class Handler(BaseHTTPRequestHandler):
             time.sleep(STATE.mode(name).get("authDelayMs", 0) / 1000)
             with STATE.lock:
                 STATE.events.append({"method": "POST", "path": path, "user": name})
-            if body.get("password") != "demo" or name not in ("viewer", "restricted", "quota"):
+            if body.get("password") != "demo" or name not in AUTH_COOKIES:
                 return self.respond({"error": "Access denied"}, 403)
-            return self.respond(STATE.user(name), cookie=f"connect.sid=fixture-{name}; Path=/; HttpOnly; SameSite=Lax")
+            return self.respond(STATE.user(name), cookie=AUTH_COOKIES[name])
         user = self.user()
         if not user:
             return self.respond({"error": "Access denied"}, 403)

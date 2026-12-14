@@ -1,4 +1,5 @@
-import { lstat,readFile,readdir,realpath } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { lstat,open,readdir,realpath } from 'node:fs/promises';
 import { basename,dirname,join } from 'node:path';
 import { validQAProfile } from './policy.mjs';
 export async function assertQAProfile(profile, temporaryRoot, owner, { checkContents = true } = {}) {
@@ -6,8 +7,18 @@ export async function assertQAProfile(profile, temporaryRoot, owner, { checkCont
   const parent = await realpath(temporaryRoot), info = await lstat(profile);
   if (!info.isDirectory() || info.isSymbolicLink() || await realpath(dirname(profile)) !== parent || await realpath(profile) !== join(parent, basename(profile))) throw new Error('QA profile must be an owned temporary directory');
   if (process.getuid && info.uid !== process.getuid() || process.platform !== 'win32' && (info.mode & 0o077) !== 0) throw new Error('QA profile permissions are not private');
-  const marker = join(profile, '.reel-qa-owner'), markerInfo = await lstat(marker);
-  if (!markerInfo.isFile() || markerInfo.isSymbolicLink() || markerInfo.size !== 64 || await readFile(marker, 'utf8') !== owner) throw new Error('QA profile ownership marker missing');
+  const marker = join(profile, '.reel-qa-owner');
+  let markerHandle;
+  try {
+    markerHandle = await open(marker, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    const markerInfo = await markerHandle.stat();
+    if (!markerInfo.isFile() || markerInfo.isSymbolicLink() || markerInfo.size !== 64 || await markerHandle.readFile('utf8') !== owner) throw new Error('QA profile ownership marker missing');
+  } catch (error) {
+    if (error.code === 'ELOOP') throw new Error('QA profile ownership marker missing');
+    throw error;
+  } finally {
+    await markerHandle?.close().catch(() => {});
+  }
   // A previous owned QA run may be relaunched, but not through nested profile links.
   async function noLinks(folder, isRoot = false) {
     for (const entry of await readdir(folder, { withFileTypes: true })) {

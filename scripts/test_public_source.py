@@ -192,21 +192,21 @@ final class Example {
 
     def test_content_scan_reports_location_without_repeating_credentials(self):
         self.init()
-        secret = "gh" + "p_" + "AbcDef1234567890" * 3
-        self.write("settings.json", '{"token":"' + secret + '"}')
+        fixture_sample = "gh" + "p_" + "AbcDef1234567890" * 3
+        self.write("settings.json", '{"token":"' + fixture_sample + '"}')
         errors = self.errors()
         self.assertTrue(any("Credential token" in item and "settings.json:1" in item for item in errors))
-        self.assertNotIn(secret, "\n".join(errors))
+        self.assertNotIn(fixture_sample, "\n".join(errors))
 
     def test_cli_rejects_credential_content_without_disclosing_it(self):
         self.init()
         checker = self.write("scripts/check-public-source.py", Path(CHECKER.__file__).read_text())
-        secret = "gh" + "p_" + "AbcDef1234567890" * 3
-        self.write("settings.json", '{"token":"' + secret + '"}')
+        fixture_sample = "gh" + "p_" + "AbcDef1234567890" * 3
+        self.write("settings.json", '{"token":"' + fixture_sample + '"}')
         result = subprocess.run([sys.executable, "-B", str(checker)], capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 1)
         self.assertIn("Credential token", result.stderr)
-        self.assertNotIn(secret, result.stdout + result.stderr)
+        self.assertNotIn(fixture_sample, result.stdout + result.stderr)
 
     def test_content_scan_rejects_embedded_key_in_binary(self):
         self.init()
@@ -256,10 +256,10 @@ final class Example {
 
     def test_high_entropy_embedded_credential_is_rejected(self):
         self.init()
-        secret = "q8V3x4A1m7R0c6K9p2N5w3Y8"
-        self.write("settings.json", '{"AccessToken":"' + secret + '"}')
+        fixture_sample = "q8V3x4A1m7R0c6K9p2N5w3Y8"
+        self.write("settings.json", '{"AccessToken":"' + fixture_sample + '"}')
         self.assertTrue(any("Possible embedded credential" in item for item in self.errors()))
-        self.assertNotIn(secret, "\n".join(self.errors()))
+        self.assertNotIn(fixture_sample, "\n".join(self.errors()))
 
     def test_obviously_synthetic_credential_and_source_key_are_allowed(self):
         self.init()
