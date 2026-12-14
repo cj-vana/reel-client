@@ -729,6 +729,7 @@ struct SeerrDiscoverFiltersSheet: View {
                         .accessibilityIdentifier("seerrFilterDone")
                 }
             }
+            .toolbarMinimizationBehavior(.never, for: .navigationBar)
         }
         .clearOfCrease()
         .preferredColorScheme(.dark)
@@ -737,6 +738,83 @@ struct SeerrDiscoverFiltersSheet: View {
 }
 
 // MARK: - Genre & Studio / Network Catalog Views
+
+private struct SeerrBrowseSummaryCard: View {
+    let loadedCount: Int
+    let visibleCount: Int
+    let availableCount: Int
+    let loading: Bool
+    var minHeight: CGFloat = 118
+    @Binding var hideAvailable: Bool
+
+    private var headline: String {
+        if loading && loadedCount == 0 { return "Loading catalog…" }
+        if hideAvailable {
+            return "\(visibleCount) of \(loadedCount) shown"
+        }
+        return "\(loadedCount) \(loadedCount == 1 ? "title" : "titles") loaded"
+    }
+
+    private var detail: String {
+        if loading && loadedCount == 0 {
+            return "Fetching titles from Seerr"
+        }
+        if availableCount > 0 {
+            return hideAvailable
+                ? "\(availableCount) already in your library hidden"
+                : "\(availableCount) already in your library"
+        }
+        return "Tap any title to view or request"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Catalog filter")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.reelBlue)
+                Text(headline)
+                    .font(.headline)
+                    .foregroundStyle(Color.reelText)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(Color.reelMuted)
+                    .lineLimit(2)
+            }
+
+            Spacer(minLength: 4)
+
+            Button {
+                ReelHaptics.selection()
+                hideAvailable.toggle()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: hideAvailable ? "eye.slash.fill" : "eye")
+                        .font(.caption.weight(.semibold))
+                    Text("Hide already available")
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
+                .padding(.horizontal, 14)
+                .frame(minHeight: 36)
+                .foregroundStyle(hideAvailable ? Color.reelBackground : Color.reelText)
+                .background(hideAvailable ? Color.reelBlue : Color.reelFill, in: Capsule())
+                .overlay(Capsule().strokeBorder(hideAvailable ? Color.clear : Color.reelHairline, lineWidth: 1))
+            }
+            .buttonStyle(ReelCardButtonStyle(scale: 0.97))
+            .accessibilityValue(hideAvailable ? "On" : "Off")
+            .accessibilityAddTraits(hideAvailable ? .isSelected : [])
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, minHeight: minHeight, maxHeight: .infinity, alignment: .leading)
+        .background(Color.reelSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.reelHairline, lineWidth: 1))
+    }
+}
 
 struct SeerrGenreBrowseView: View {
     let genre: SeerrGenreSliderItem
@@ -748,12 +826,17 @@ struct SeerrGenreBrowseView: View {
     @Environment(\.foldCrease) private var foldCrease
     @Environment(\.onFoldable) private var onFoldable
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var titles: [SeerrTitle] = []
     @State private var page = 0
     @State private var totalPages = 1
     @State private var loading = false
     @State private var hideAvailable = false
     @State private var error: String?
+
+    private var availableCount: Int {
+        titles.filter { ($0.mediaInfo?.status(is4k: false) ?? 1) == 5 }.count
+    }
 
     private var visibleTitles: [SeerrTitle] {
         hideAvailable ? titles.filter { ($0.mediaInfo?.status(is4k: false) ?? 1) != 5 } : titles
@@ -777,7 +860,30 @@ struct SeerrGenreBrowseView: View {
             )
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    if let backdrop = genre.backdropPath {
+                    if let spread, !dynamicTypeSize.isAccessibilitySize {
+                        let leftWidth = max(0, spread.leadingWidth - FoldSpread.gutter)
+                        let rightWidth = max(0, geometry.size.width - spread.trailingStart - FoldSpread.gutter)
+                        let creaseGap = spread.crease.width + 2 * FoldSpread.gutter
+                        HStack(alignment: .top, spacing: 0) {
+                            genreBannerCard(minHeight: 144)
+                                .padding(.leading, margin)
+                                .frame(width: leftWidth, alignment: .leading)
+
+                            Color.clear.frame(width: creaseGap)
+
+                            SeerrBrowseSummaryCard(
+                                loadedCount: titles.count,
+                                visibleCount: visibleTitles.count,
+                                availableCount: availableCount,
+                                loading: loading,
+                                minHeight: 144,
+                                hideAvailable: $hideAvailable
+                            )
+                            .padding(.trailing, margin)
+                            .frame(width: rightWidth, alignment: .leading)
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
+                    } else if let backdrop = genre.backdropPath {
                         SeerrArtwork(path: backdrop, backdrop: true, accountID: accountID)
                             .frame(height: 150)
                             .overlay {
@@ -864,12 +970,51 @@ struct SeerrGenreBrowseView: View {
                     hideAvailable.toggle()
                 } label: {
                     Image(systemName: hideAvailable ? "eye.slash.fill" : "eye")
+                        .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(hideAvailable ? Color.reelBlue : Color.reelText)
+                        .frame(width: 30, height: 30)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
                 .accessibilityLabel(hideAvailable ? "Show already available titles" : "Hide already available titles")
             }
         }
         .task { await load(reset: true) }
+    }
+
+    private func genreBannerCard(minHeight: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(kind == .movie ? "Movies genre" : "Series genre")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Color.reelBlue)
+            Text(genre.name)
+                .font(.title.bold())
+                .foregroundStyle(Color.reelText)
+                .lineLimit(2)
+                .minimumScaleFactor(0.85)
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, minHeight: minHeight, maxHeight: .infinity, alignment: .bottomLeading)
+        .background {
+            if let backdrop = genre.backdropPath {
+                SeerrArtwork(path: backdrop, backdrop: true, accountID: accountID)
+                    .overlay {
+                        LinearGradient(
+                            colors: [.black.opacity(0.25), Color.reelBackground.opacity(0.92)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    }
+            } else {
+                LinearGradient(
+                    colors: [Color.reelSurfaceRaised, Color.reelSurface],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.reelHairline, lineWidth: 1))
     }
 
     private func load(reset: Bool) async {
@@ -902,12 +1047,17 @@ struct SeerrCuratedHubBrowseView: View {
     @Environment(\.foldCrease) private var foldCrease
     @Environment(\.onFoldable) private var onFoldable
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var titles: [SeerrTitle] = []
     @State private var page = 0
     @State private var totalPages = 1
     @State private var loading = false
     @State private var hideAvailable = false
     @State private var error: String?
+
+    private var availableCount: Int {
+        titles.filter { ($0.mediaInfo?.status(is4k: false) ?? 1) == 5 }.count
+    }
 
     private var visibleTitles: [SeerrTitle] {
         hideAvailable ? titles.filter { ($0.mediaInfo?.status(is4k: false) ?? 1) != 5 } : titles
@@ -931,29 +1081,36 @@ struct SeerrCuratedHubBrowseView: View {
             )
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    HStack(spacing: 14) {
-                        Image(systemName: hub.symbol)
-                            .font(.title2.weight(.semibold))
-                            .foregroundStyle(Color.reelBlue)
-                            .frame(width: 48, height: 48)
-                            .background(Color.reelBlue.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(hub.kind == .movie ? "Studio catalog" : "Network catalog")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(Color.reelBlue)
-                            Text(hub.name)
-                                .font(.title2.bold())
-                                .foregroundStyle(Color.reelText)
+                    if let spread, !dynamicTypeSize.isAccessibilitySize {
+                        let leftWidth = max(0, spread.leadingWidth - FoldSpread.gutter)
+                        let rightWidth = max(0, geometry.size.width - spread.trailingStart - FoldSpread.gutter)
+                        let creaseGap = spread.crease.width + 2 * FoldSpread.gutter
+                        HStack(alignment: .top, spacing: 0) {
+                            hubBannerCard(minHeight: 118)
+                                .padding(.leading, margin)
+                                .frame(width: leftWidth, alignment: .leading)
+
+                            Color.clear.frame(width: creaseGap)
+
+                            SeerrBrowseSummaryCard(
+                                loadedCount: titles.count,
+                                visibleCount: visibleTitles.count,
+                                availableCount: availableCount,
+                                loading: loading,
+                                minHeight: 118,
+                                hideAvailable: $hideAvailable
+                            )
+                            .padding(.trailing, margin)
+                            .frame(width: rightWidth, alignment: .leading)
                         }
-                        Spacer()
+                        .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        hubBannerCard()
+                            .padding(.leading, margin)
+                            .padding(.trailing, spread == nil ? margin : 0)
+                            .frame(width: pageWidth, alignment: .leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .padding(16)
-                    .background(Color.reelSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.reelHairline, lineWidth: 1))
-                    .padding(.leading, margin)
-                    .padding(.trailing, spread == nil ? margin : 0)
-                    .frame(width: pageWidth, alignment: .leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
 
                     if loading && titles.isEmpty {
                         ProgressView("Loading \(hub.name)…")
@@ -967,7 +1124,7 @@ struct SeerrCuratedHubBrowseView: View {
                         ContentUnavailableView(
                             "No titles found",
                             systemImage: hub.symbol,
-                            description: Text("No titles are currently listed for \(hub.name).")
+                            description: Text(hideAvailable && !titles.isEmpty ? "Every title loaded for \(hub.name) is already in your library." : "No titles are currently listed for \(hub.name).")
                         )
                         .frame(width: pageWidth)
                         .frame(maxWidth: .infinity, minHeight: 240, alignment: pageWidth == nil ? .center : .leading)
@@ -1014,12 +1171,41 @@ struct SeerrCuratedHubBrowseView: View {
                     hideAvailable.toggle()
                 } label: {
                     Image(systemName: hideAvailable ? "eye.slash.fill" : "eye")
+                        .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(hideAvailable ? Color.reelBlue : Color.reelText)
+                        .frame(width: 30, height: 30)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
                 .accessibilityLabel(hideAvailable ? "Show already available titles" : "Hide already available titles")
             }
         }
         .task { await load(reset: true) }
+    }
+
+    private func hubBannerCard(minHeight: CGFloat? = nil) -> some View {
+        HStack(spacing: 14) {
+            Image(systemName: hub.symbol)
+                .font(.title2.weight(.semibold))
+                .foregroundStyle(Color.reelBlue)
+                .frame(width: 48, height: 48)
+                .background(Color.reelBlue.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(hub.kind == .movie ? "Studio catalog" : "Network catalog")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.reelBlue)
+                Text(hub.name)
+                    .font(.title2.bold())
+                    .foregroundStyle(Color.reelText)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.85)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, minHeight: minHeight, maxHeight: minHeight == nil ? nil : .infinity, alignment: .leading)
+        .background(Color.reelSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.reelHairline, lineWidth: 1))
     }
 
     private func load(reset: Bool) async {
@@ -1095,136 +1281,125 @@ struct SeerrCollectionView: View {
     var body: some View {
         GeometryReader { geometry in
             let spread = FoldSpread(crease: foldCrease, in: geometry.frame(in: .global))
-            let pageWidth = spread.map { $0.leadingWidth - FoldSpread.gutter }
             let margin = AdaptiveLayout.margin(regular: horizontalSizeClass == .regular, width: geometry.size.width)
-            let minimum: CGFloat = horizontalSizeClass == .regular
-                ? (spread == nil && onFoldable ? 136 : 156)
-                : 148
-            let grid = PosterGrid.resolve(
-                availableWidth: geometry.size.width,
-                margin: margin,
-                minimum: minimum,
-                spacing: 14,
-                single: true,
-                spread: spread,
-                rowMinimum: dynamicTypeSize.isAccessibilitySize ? nil : 340
-            )
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    VStack(alignment: .leading, spacing: 18) {
-                        if let backdrop = current?.backdropPath ?? current?.posterPath {
-                            SeerrArtwork(path: backdrop, backdrop: true, accountID: accountID)
-                                .frame(height: 210)
-                                .overlay {
-                                    LinearGradient(
-                                        colors: [.black.opacity(0.25), Color.reelBackground],
-                                        startPoint: .top,
-                                        endPoint: .bottom
-                                    )
-                                }
-                                .overlay(alignment: .bottomLeading) {
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        Text("Collection")
-                                            .font(.caption.weight(.semibold))
-                                            .foregroundStyle(Color.reelBlue)
-                                        Text(current?.name ?? initialName)
-                                            .font(.title.bold())
-                                            .foregroundStyle(Color.reelText)
-                                        if !sortedParts.isEmpty {
-                                            Text("\(ownedCount) of \(sortedParts.count) in your library")
-                                                .font(.subheadline.weight(.medium))
-                                                .foregroundStyle(Color.reelMuted)
-                                        }
-                                    }
-                                    .padding(20)
-                                }
-                                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                        } else {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(current?.name ?? initialName)
-                                    .font(.largeTitle.bold())
+            if let spread, !dynamicTypeSize.isAccessibilitySize {
+                let leftWidth = max(0, spread.leadingWidth - FoldSpread.gutter)
+                let rightWidth = max(0, geometry.size.width - spread.trailingStart - FoldSpread.gutter)
+                let creaseGap = spread.crease.width + 2 * FoldSpread.gutter
+                let compactPage = leftWidth < 360
+                HStack(alignment: .top, spacing: 0) {
+                    ScrollView {
+                        collectionHeaderContent(heroHeight: compactPage ? 184 : 210, compactPage: compactPage)
+                            .padding(.leading, margin)
+                            .padding(.trailing, 0)
+                            .padding(.vertical, 20)
+                    }
+                    .frame(width: leftWidth)
+                    .clipped()
+                    .refreshable { await load() }
+
+                    Color.clear.frame(width: creaseGap)
+
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 14) {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text("Movies in this collection")
+                                    .font(.title3.weight(.bold))
+                                    .tracking(-0.3)
                                     .foregroundStyle(Color.reelText)
+                                Spacer(minLength: 0)
                                 if !sortedParts.isEmpty {
-                                    Text("\(ownedCount) of \(sortedParts.count) in your library")
-                                        .font(.subheadline)
+                                    Text("\(sortedParts.count)")
+                                        .font(.caption.weight(.semibold))
+                                        .monospacedDigit()
                                         .foregroundStyle(Color.reelMuted)
                                 }
                             }
-                        }
 
-                        if let overview = current?.overview, !overview.isEmpty {
-                            Text(overview)
-                                .font(.body)
-                                .foregroundStyle(Color.reelMuted)
-                                .lineSpacing(4)
-                        }
-
-                        if !missingRequestable.isEmpty && user.canRequest(.movie) {
-                            Button {
-                                confirmingRequestAll = true
-                            } label: {
-                                HStack {
-                                    if requestingAll { ProgressView() }
-                                    Label(
-                                        missingRequestable.count == 1 ? "Request 1 missing movie" : "Request all \(missingRequestable.count) missing",
-                                        systemImage: "plus.circle.fill"
-                                    )
+                            if loading && sortedParts.isEmpty {
+                                ProgressView("Loading collection…")
+                                    .frame(maxWidth: .infinity, minHeight: 180)
+                            } else if sortedParts.isEmpty {
+                                ContentUnavailableView(
+                                    "No movies listed",
+                                    systemImage: "film.stack",
+                                    description: Text("Seerr didn’t list any movies for this collection.")
+                                )
+                                .frame(maxWidth: .infinity, minHeight: 180)
+                            } else {
+                                LazyVStack(alignment: .leading, spacing: 12) {
+                                    ForEach(sortedParts, id: \.listingID) { part in
+                                        collectionRow(part, compact: rightWidth < 360)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                    }
                                 }
-                                .frame(maxWidth: .infinity)
-                            }
-                            .buttonStyle(PrimaryButton())
-                            .disabled(requestingAll || api.isSimulatorPreview)
-                            .accessibilityIdentifier("seerrCollectionRequestAll")
-                        }
-
-                        if api.isSimulatorPreview {
-                            Label("Simulator preview · request changes are read-only", systemImage: "eye")
-                                .font(.caption)
-                                .foregroundStyle(Color.reelBlue)
-                        }
-
-                        if let statusMessage {
-                            Label(statusMessage, systemImage: "checkmark.circle.fill")
-                                .font(.subheadline)
-                                .foregroundStyle(Color.reelBlue)
-                        }
-
-                        if let error {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text(error).font(.footnote).foregroundStyle(.orange)
-                                Button("Try again") { Task { await load() } }
-                                    .font(.subheadline.weight(.semibold))
                             }
                         }
+                        .padding(.leading, 0)
+                        .padding(.trailing, margin)
+                        .padding(.vertical, 20)
                     }
-                    .padding(.leading, margin)
-                    .padding(.trailing, spread == nil ? margin : 0)
-                    .frame(width: pageWidth, alignment: .leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                    if loading && sortedParts.isEmpty {
-                        ProgressView("Loading collection…")
-                            .frame(width: pageWidth)
-                            .frame(maxWidth: .infinity, minHeight: 160, alignment: pageWidth == nil ? .center : .leading)
-                    } else {
-                        LazyVGrid(columns: grid.columns(spacing: 14), alignment: .leading, spacing: 12) {
-                            ForEach(sortedParts, id: \.listingID) { part in
-                                collectionRow(part)
-                                    .frame(width: grid.width, alignment: .leading)
-                            }
-                        }
-                        .padding(.leading, grid.leadingInset)
-                        .padding(.horizontal, margin)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
+                    .frame(width: rightWidth)
+                    .clipped()
+                    .refreshable { await load() }
                 }
-                .padding(.vertical, 20)
+            } else {
+                let pageWidth = spread.map { $0.leadingWidth - FoldSpread.gutter }
+                let minimum: CGFloat = horizontalSizeClass == .regular
+                    ? (spread == nil && onFoldable ? 136 : 156)
+                    : 148
+                let grid = PosterGrid.resolve(
+                    availableWidth: geometry.size.width,
+                    margin: margin,
+                    minimum: minimum,
+                    spacing: 14,
+                    single: true,
+                    spread: spread,
+                    rowMinimum: dynamicTypeSize.isAccessibilitySize ? nil : 340
+                )
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 20) {
+                        collectionHeaderContent(heroHeight: 210, compactPage: false)
+                            .padding(.leading, margin)
+                            .padding(.trailing, spread == nil ? margin : 0)
+                            .frame(width: pageWidth, alignment: .leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                        if loading && sortedParts.isEmpty {
+                            ProgressView("Loading collection…")
+                                .frame(width: pageWidth)
+                                .frame(maxWidth: .infinity, minHeight: 160, alignment: pageWidth == nil ? .center : .leading)
+                        } else if !sortedParts.isEmpty {
+                            VStack(alignment: .leading, spacing: 14) {
+                                Text("Movies in this collection")
+                                    .font(.title3.weight(.bold))
+                                    .tracking(-0.3)
+                                    .foregroundStyle(Color.reelText)
+                                    .padding(.leading, margin)
+                                    .padding(.trailing, spread == nil ? margin : 0)
+                                    .frame(width: pageWidth, alignment: .leading)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                                LazyVGrid(columns: grid.columns(spacing: 14), alignment: .leading, spacing: 12) {
+                                    ForEach(sortedParts, id: \.listingID) { part in
+                                        collectionRow(part)
+                                            .frame(width: grid.width, alignment: .leading)
+                                    }
+                                }
+                                .padding(.leading, grid.leadingInset)
+                                .padding(.horizontal, margin)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 20)
+                }
+                .refreshable { await load() }
             }
         }
         .reelCanvas()
         .navigationTitle(current?.name ?? initialName)
         .navigationBarTitleDisplayMode(.inline)
-        .refreshable { await load() }
         .task { await load() }
         .confirmationDialog(
             "Request \(missingRequestable.count) missing movies?",
@@ -1239,10 +1414,128 @@ struct SeerrCollectionView: View {
         }
     }
 
-    private func collectionRow(_ part: SeerrTitle) -> some View {
+    private func collectionHeaderContent(heroHeight: CGFloat, compactPage: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if let backdrop = current?.backdropPath ?? current?.posterPath {
+                SeerrArtwork(path: backdrop, backdrop: true, accountID: accountID)
+                    .frame(height: heroHeight)
+                    .overlay {
+                        LinearGradient(
+                            colors: [.black.opacity(0.25), Color.reelBackground],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    }
+                    .overlay(alignment: .bottomLeading) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Collection")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color.reelBlue)
+                            Text(current?.name ?? initialName)
+                                .font(compactPage ? .title2.bold() : .title.bold())
+                                .foregroundStyle(Color.reelText)
+                                .lineLimit(3)
+                        }
+                        .padding(compactPage ? 16 : 20)
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Color.reelHairline, lineWidth: 1))
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Collection")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.reelBlue)
+                    Text(current?.name ?? initialName)
+                        .font(compactPage ? .title2.bold() : .largeTitle.bold())
+                        .foregroundStyle(Color.reelText)
+                }
+            }
+
+            if !sortedParts.isEmpty {
+                let ratio = Double(ownedCount) / Double(sortedParts.count)
+                let complete = ownedCount == sortedParts.count
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        Text("\(ownedCount) of \(sortedParts.count) in your library")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.reelText)
+                        Spacer(minLength: 4)
+                        Text(complete ? "Complete" : "\(Int((ratio * 100).rounded()))%")
+                            .font(.caption.weight(.bold))
+                            .monospacedDigit()
+                            .foregroundStyle(complete ? SeerrStatusPalette.available : Color.reelBlue)
+                    }
+                    GeometryReader { bar in
+                        Capsule()
+                            .fill(Color.white.opacity(0.14))
+                            .overlay(alignment: .leading) {
+                                if ratio > 0 {
+                                    Capsule()
+                                        .fill(complete ? SeerrStatusPalette.available : Color.reelBlue)
+                                        .frame(width: max(8, bar.size.width * ratio))
+                                }
+                            }
+                    }
+                    .frame(height: 6)
+                }
+                .padding(14)
+                .background(Color.reelSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.reelHairline, lineWidth: 1))
+                .accessibilityElement(children: .combine)
+            }
+
+            if let overview = current?.overview, !overview.isEmpty {
+                Text(overview)
+                    .font(.body)
+                    .foregroundStyle(Color.reelMuted)
+                    .lineSpacing(4)
+            }
+
+            if !missingRequestable.isEmpty && user.canRequest(.movie) {
+                Button {
+                    confirmingRequestAll = true
+                } label: {
+                    HStack {
+                        if requestingAll { ProgressView() }
+                        Label(
+                            missingRequestable.count == 1 ? "Request 1 missing movie" : "Request all \(missingRequestable.count) missing",
+                            systemImage: "plus.circle.fill"
+                        )
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(PrimaryButton())
+                .disabled(requestingAll || api.isSimulatorPreview)
+                .accessibilityIdentifier("seerrCollectionRequestAll")
+            }
+
+            if api.isSimulatorPreview {
+                Label("Simulator preview · request changes are read-only", systemImage: "eye")
+                    .font(.caption)
+                    .foregroundStyle(Color.reelBlue)
+            }
+
+            if let statusMessage {
+                Label(statusMessage, systemImage: "checkmark.circle.fill")
+                    .font(.subheadline)
+                    .foregroundStyle(Color.reelBlue)
+            }
+
+            if let error {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(error).font(.footnote).foregroundStyle(.orange)
+                    Button("Try again") { Task { await load() } }
+                        .font(.subheadline.weight(.semibold))
+                }
+            }
+        }
+    }
+
+    private func collectionRow(_ part: SeerrTitle, compact: Bool = false) -> some View {
         let status = part.mediaInfo?.status(is4k: false) ?? 1
         let jellyfinItem = resolvedItems[part.id]
-        return HStack(spacing: 14) {
+        let posterWidth: CGFloat = compact ? 54 : 62
+        return HStack(spacing: compact ? 12 : 14) {
             NavigationLink {
                 if let jellyfinItem {
                     DetailView(item: jellyfinItem)
@@ -1250,15 +1543,16 @@ struct SeerrCollectionView: View {
                     SeerrDetailView(initial: part, api: api, user: user, accountID: accountID)
                 }
             } label: {
-                HStack(spacing: 14) {
+                HStack(spacing: compact ? 12 : 14) {
                     SeerrArtwork(path: part.posterPath, accountID: accountID)
-                        .frame(width: 62, height: 93)
+                        .frame(width: posterWidth, height: posterWidth * 1.5)
                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     VStack(alignment: .leading, spacing: 6) {
                         Text(part.displayTitle)
-                            .font(.headline)
+                            .font(compact ? .subheadline.weight(.semibold) : .headline)
                             .foregroundStyle(Color.reelText)
                             .lineLimit(2)
+                            .multilineTextAlignment(.leading)
                         HStack(spacing: 8) {
                             if !part.year.isEmpty {
                                 Text(part.year)
@@ -1276,7 +1570,11 @@ struct SeerrCollectionView: View {
                         } else if let badge = SeerrStatusPalette.badge(for: status) {
                             SeerrGlassPill(text: badge.label, symbol: badge.symbol, tint: badge.color)
                         } else {
-                            SeerrGlassPill(text: "Missing · Tap to request", symbol: "plus.circle", tint: Color.reelBlue)
+                            SeerrGlassPill(
+                                text: compact ? "Tap to request" : "Missing · Tap to request",
+                                symbol: "plus.circle",
+                                tint: Color.reelBlue
+                            )
                         }
                     }
                     Spacer(minLength: 4)
@@ -1371,6 +1669,7 @@ struct SeerrPersonView: View {
     @Environment(\.foldCrease) private var foldCrease
     @Environment(\.onFoldable) private var onFoldable
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var person: SeerrPersonDetail?
     @State private var credits: SeerrPersonCredits?
     @State private var filter = "All"
@@ -1402,145 +1701,248 @@ struct SeerrPersonView: View {
     var body: some View {
         GeometryReader { geometry in
             let spread = FoldSpread(crease: foldCrease, in: geometry.frame(in: .global))
-            let pageWidth = spread.map { $0.leadingWidth - FoldSpread.gutter }
             let margin = AdaptiveLayout.margin(regular: horizontalSizeClass == .regular, width: geometry.size.width)
-            let minimum: CGFloat = horizontalSizeClass == .regular
-                ? (spread == nil && onFoldable ? 136 : 156)
-                : 144
-            let grid = PosterGrid.resolve(
-                availableWidth: geometry.size.width,
-                margin: margin,
-                minimum: minimum,
-                spacing: 16,
-                single: false,
-                spread: spread
-            )
-            ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
-                    VStack(alignment: .leading, spacing: 18) {
-                        HStack(alignment: .top, spacing: 18) {
-                            SeerrArtwork(
-                                path: person?.profilePath ?? initialProfilePath,
-                                accountID: accountID,
-                                placeholderSymbol: "person.fill"
-                            )
-                            .frame(width: 104, height: 104)
-                            .clipShape(Circle())
-                            .overlay(Circle().strokeBorder(Color.reelHairlineStrong, lineWidth: 1))
+            if let spread, !dynamicTypeSize.isAccessibilitySize {
+                let leftWidth = max(0, spread.leadingWidth - FoldSpread.gutter)
+                let rightWidth = max(0, geometry.size.width - spread.trailingStart - FoldSpread.gutter)
+                let creaseGap = spread.crease.width + 2 * FoldSpread.gutter
+                let compactPage = leftWidth < 360
+                let rightContentWidth = max(0, rightWidth - margin)
+                let rightGrid = PosterGrid.resolve(
+                    availableWidth: rightContentWidth,
+                    margin: 0,
+                    minimum: 128,
+                    spacing: 14,
+                    single: false,
+                    spread: nil
+                )
+                HStack(alignment: .top, spacing: 0) {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 20) {
+                            personProfileSection(portraitSize: compactPage ? 88 : 104, compactPage: compactPage)
 
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(person?.name ?? initialName)
-                                    .font(.title2.bold())
-                                    .foregroundStyle(Color.reelText)
-                                if let dept = person?.knownForDepartment, !dept.isEmpty {
-                                    Text(dept)
-                                        .font(.subheadline.weight(.medium))
-                                        .foregroundStyle(Color.reelBlue)
+                            if !loading || credits != nil {
+                                VStack(alignment: .leading, spacing: 10) {
+                                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                        Text("Filter credits")
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(Color.reelText)
+                                        Spacer(minLength: 0)
+                                        Text("\(filmography.count) \(filmography.count == 1 ? "credit" : "credits")")
+                                            .font(.caption)
+                                            .monospacedDigit()
+                                            .foregroundStyle(Color.reelMuted)
+                                    }
+                                    WrapLayout(spacing: 8, lineSpacing: 8) {
+                                        personFilterPills
+                                    }
                                 }
-                                if let place = person?.placeOfBirth, !place.isEmpty {
-                                    Text(place)
-                                        .font(.caption)
-                                        .foregroundStyle(Color.reelMuted)
-                                }
-                                if let birthday = person?.birthday, !birthday.isEmpty {
-                                    Text("Born \(birthday)")
-                                        .font(.caption)
-                                        .foregroundStyle(Color.reelMuted)
-                                }
+                                .padding(14)
+                                .background(Color.reelSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.reelHairline, lineWidth: 1))
                             }
-                            Spacer(minLength: 0)
-                        }
-
-                        if let bio = person?.biography, !bio.isEmpty {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(bio)
-                                    .font(.subheadline)
-                                    .foregroundStyle(Color.reelText.opacity(0.84))
-                                    .lineLimit(bioExpanded ? nil : 4)
-                                    .lineSpacing(3)
-                                Button(bioExpanded ? "Show less" : "Read more") {
-                                    bioExpanded.toggle()
-                                }
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(Color.reelBlue)
-                            }
-                            .frame(maxWidth: 680, alignment: .leading)
-                        }
-                    }
-                    .padding(.leading, margin)
-                    .padding(.trailing, spread == nil ? margin : 0)
-                    .frame(width: pageWidth, alignment: .leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                    if loading && credits == nil {
-                        ProgressView("Loading filmography…")
-                            .frame(width: pageWidth)
-                            .frame(maxWidth: .infinity, minHeight: 180, alignment: pageWidth == nil ? .center : .leading)
-                    } else if let error, credits == nil {
-                        FailureView(message: error) { Task { await load() } }
-                            .frame(width: pageWidth)
-                            .frame(maxWidth: .infinity, alignment: pageWidth == nil ? .center : .leading)
-                    } else {
-                        HStack(spacing: 8) {
-                            ForEach(["All", "Movies", "Series"], id: \.self) { option in
-                                let selected = filter == option
-                                Button {
-                                    ReelHaptics.selection()
-                                    filter = option
-                                } label: {
-                                    Text(option)
-                                        .font(.subheadline.weight(.semibold))
-                                        .padding(.horizontal, 14)
-                                        .frame(minHeight: 36)
-                                        .foregroundStyle(selected ? Color.reelBackground : Color.reelText)
-                                        .background(selected ? Color.reelBlue : Color.reelFill, in: Capsule())
-                                }
-                                .buttonStyle(.plain)
-                            }
-                            Spacer(minLength: 0)
-                            Text("\(filmography.count) credits")
-                                .font(.caption)
-                                .foregroundStyle(Color.reelMuted)
                         }
                         .padding(.leading, margin)
-                        .padding(.trailing, spread == nil ? margin : 0)
-                        .frame(width: pageWidth, alignment: .leading)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.trailing, 0)
+                        .padding(.vertical, 20)
+                    }
+                    .frame(width: leftWidth)
+                    .clipped()
+                    .refreshable { await load() }
 
-                        if filmography.isEmpty {
-                            ContentUnavailableView("No credits found", systemImage: "film")
-                                .frame(width: pageWidth)
-                                .frame(maxWidth: .infinity, minHeight: 180, alignment: pageWidth == nil ? .center : .leading)
-                        } else {
-                            LazyVGrid(columns: grid.columns(spacing: 16), alignment: .leading, spacing: 22) {
-                                ForEach(filmography, id: \.listingID) { credit in
-                                    NavigationLink {
-                                        SeerrDetailView(initial: credit, api: api, user: user, accountID: accountID)
-                                    } label: {
-                                        SeerrPosterCard(
-                                            title: credit,
-                                            accountID: accountID,
-                                            width: grid.width,
-                                            subtitleOverride: creditSubtitle(credit)
-                                        )
+                    Color.clear.frame(width: creaseGap)
+
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 14) {
+                            if loading && credits == nil {
+                                ProgressView("Loading filmography…")
+                                    .frame(maxWidth: .infinity, minHeight: 220)
+                            } else if let error, credits == nil {
+                                FailureView(message: error) { Task { await load() } }
+                                    .frame(maxWidth: .infinity)
+                            } else if filmography.isEmpty {
+                                ContentUnavailableView("No credits found", systemImage: "film")
+                                    .frame(maxWidth: .infinity, minHeight: 220)
+                            } else {
+                                Text(filter == "All" ? "Filmography" : filter)
+                                    .font(.title3.weight(.bold))
+                                    .tracking(-0.3)
+                                    .foregroundStyle(Color.reelText)
+
+                                LazyVGrid(columns: rightGrid.columns(spacing: 14), alignment: .leading, spacing: 20) {
+                                    ForEach(filmography, id: \.listingID) { credit in
+                                        NavigationLink {
+                                            SeerrDetailView(initial: credit, api: api, user: user, accountID: accountID)
+                                        } label: {
+                                            SeerrPosterCard(
+                                                title: credit,
+                                                accountID: accountID,
+                                                width: rightGrid.width,
+                                                subtitleOverride: creditSubtitle(credit)
+                                            )
+                                        }
+                                        .buttonStyle(ReelCardButtonStyle())
                                     }
-                                    .buttonStyle(ReelCardButtonStyle())
                                 }
                             }
-                            .padding(.leading, grid.leadingInset)
-                            .padding(.horizontal, margin)
+                        }
+                        .padding(.leading, 0)
+                        .padding(.trailing, margin)
+                        .padding(.vertical, 20)
+                    }
+                    .frame(width: rightWidth)
+                    .clipped()
+                    .refreshable { await load() }
+                }
+            } else {
+                let pageWidth = spread.map { $0.leadingWidth - FoldSpread.gutter }
+                let minimum: CGFloat = horizontalSizeClass == .regular
+                    ? (spread == nil && onFoldable ? 136 : 156)
+                    : 144
+                let grid = PosterGrid.resolve(
+                    availableWidth: geometry.size.width,
+                    margin: margin,
+                    minimum: minimum,
+                    spacing: 16,
+                    single: false,
+                    spread: spread
+                )
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 22) {
+                        personProfileSection(portraitSize: 104, compactPage: false)
+                            .padding(.leading, margin)
+                            .padding(.trailing, spread == nil ? margin : 0)
+                            .frame(width: pageWidth, alignment: .leading)
                             .frame(maxWidth: .infinity, alignment: .leading)
+
+                        if loading && credits == nil {
+                            ProgressView("Loading filmography…")
+                                .frame(width: pageWidth)
+                                .frame(maxWidth: .infinity, minHeight: 180, alignment: pageWidth == nil ? .center : .leading)
+                        } else if let error, credits == nil {
+                            FailureView(message: error) { Task { await load() } }
+                                .frame(width: pageWidth)
+                                .frame(maxWidth: .infinity, alignment: pageWidth == nil ? .center : .leading)
+                        } else {
+                            HStack(spacing: 8) {
+                                personFilterPills
+                                Spacer(minLength: 0)
+                                Text("\(filmography.count) \(filmography.count == 1 ? "credit" : "credits")")
+                                    .font(.caption)
+                                    .monospacedDigit()
+                                    .foregroundStyle(Color.reelMuted)
+                            }
+                            .padding(.leading, margin)
+                            .padding(.trailing, spread == nil ? margin : 0)
+                            .frame(width: pageWidth, alignment: .leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                            if filmography.isEmpty {
+                                ContentUnavailableView("No credits found", systemImage: "film")
+                                    .frame(width: pageWidth)
+                                    .frame(maxWidth: .infinity, minHeight: 180, alignment: pageWidth == nil ? .center : .leading)
+                            } else {
+                                LazyVGrid(columns: grid.columns(spacing: 16), alignment: .leading, spacing: 22) {
+                                    ForEach(filmography, id: \.listingID) { credit in
+                                        NavigationLink {
+                                            SeerrDetailView(initial: credit, api: api, user: user, accountID: accountID)
+                                        } label: {
+                                            SeerrPosterCard(
+                                                title: credit,
+                                                accountID: accountID,
+                                                width: grid.width,
+                                                subtitleOverride: creditSubtitle(credit)
+                                            )
+                                        }
+                                        .buttonStyle(ReelCardButtonStyle())
+                                    }
+                                }
+                                .padding(.leading, grid.leadingInset)
+                                .padding(.horizontal, margin)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            }
                         }
                     }
+                    .padding(.vertical, 20)
                 }
-                .padding(.vertical, 20)
+                .refreshable { await load() }
             }
-            .refreshable { await load() }
         }
         .reelCanvas()
         .navigationTitle(person?.name ?? initialName)
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
+    }
+
+    private func personProfileSection(portraitSize: CGFloat, compactPage: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(alignment: .top, spacing: compactPage ? 14 : 18) {
+                SeerrArtwork(
+                    path: person?.profilePath ?? initialProfilePath,
+                    accountID: accountID,
+                    placeholderSymbol: "person.fill"
+                )
+                .frame(width: portraitSize, height: portraitSize)
+                .clipShape(Circle())
+                .overlay(Circle().strokeBorder(Color.reelHairlineStrong, lineWidth: 1))
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(person?.name ?? initialName)
+                        .font(compactPage ? .title3.bold() : .title2.bold())
+                        .foregroundStyle(Color.reelText)
+                    if let dept = person?.knownForDepartment, !dept.isEmpty {
+                        Text(dept)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(Color.reelBlue)
+                    }
+                    if let place = person?.placeOfBirth, !place.isEmpty {
+                        Text(place)
+                            .font(.caption)
+                            .foregroundStyle(Color.reelMuted)
+                    }
+                    if let birthday = person?.birthday, !birthday.isEmpty {
+                        Text("Born \(birthday)")
+                            .font(.caption)
+                            .foregroundStyle(Color.reelMuted)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+
+            if let bio = person?.biography, !bio.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(bio)
+                        .font(.subheadline)
+                        .foregroundStyle(Color.reelText.opacity(0.84))
+                        .lineLimit(bioExpanded ? nil : 4)
+                        .lineSpacing(3)
+                    Button(bioExpanded ? "Show less" : "Read more") {
+                        bioExpanded.toggle()
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.reelBlue)
+                }
+                .frame(maxWidth: 680, alignment: .leading)
+            }
+        }
+    }
+
+    private var personFilterPills: some View {
+        ForEach(["All", "Movies", "Series"], id: \.self) { option in
+            let selected = filter == option
+            Button {
+                ReelHaptics.selection()
+                filter = option
+            } label: {
+                Text(option)
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 36)
+                    .foregroundStyle(selected ? Color.reelBackground : Color.reelText)
+                    .background(selected ? Color.reelBlue : Color.reelFill, in: Capsule())
+            }
+            .buttonStyle(.plain)
+        }
     }
 
     private func creditSubtitle(_ credit: SeerrTitle) -> String {
@@ -1767,6 +2169,7 @@ struct SeerrReportIssueSheet: View {
                     Button("Close") { dismiss() }
                 }
             }
+            .toolbarMinimizationBehavior(.never, for: .navigationBar)
         }
         .clearOfCrease()
         .preferredColorScheme(.dark)
@@ -1816,6 +2219,8 @@ struct SeerrIssueDetailView: View {
     var onChanged: (() -> Void)? = nil
 
     @Environment(\.foldCrease) private var foldCrease
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var issue: SeerrIssue
     @State private var title: SeerrTitle?
     @State private var replyText = ""
@@ -1833,133 +2238,199 @@ struct SeerrIssueDetailView: View {
     }
 
     var body: some View {
-        GeometryReader { geometry in
-            let spread = FoldSpread(crease: foldCrease, in: geometry.frame(in: .global))
-            let pageWidth = spread.map { $0.leadingWidth - FoldSpread.gutter }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                HStack(alignment: .top, spacing: 14) {
-                    SeerrArtwork(path: title?.posterPath, accountID: accountID)
-                        .frame(width: 72, height: 108)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(title?.displayTitle ?? "Issue #\(issue.id)")
-                            .font(.title3.bold())
-                            .foregroundStyle(Color.reelText)
-                        WrapLayout(spacing: 6, lineSpacing: 6) {
-                            SeerrGlassPill(
-                                text: issue.statusLabel,
-                                symbol: issue.isOpen ? "exclamationmark.circle.fill" : "checkmark.circle.fill",
-                                tint: issue.isOpen ? .orange : SeerrStatusPalette.available
-                            )
-                            SeerrGlassPill(text: issue.type.label, symbol: issue.type.symbol, tint: Color.reelBlue)
-                            if let scope = issue.scopeLabel {
-                                SeerrGlassPill(text: scope, tint: Color.reelMuted)
+        Group {
+            if embeddedInSplitView {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        issueSummarySection(compact: true)
+                        issueThreadSection
+                    }
+                    .padding(16)
+                }
+                .reelCanvas()
+            } else {
+                GeometryReader { geometry in
+                    let spread = FoldSpread(crease: foldCrease, in: geometry.frame(in: .global))
+                    let margin = AdaptiveLayout.margin(regular: horizontalSizeClass == .regular, width: geometry.size.width)
+                    if let spread, !dynamicTypeSize.isAccessibilitySize {
+                        let leftWidth = max(0, spread.leadingWidth - FoldSpread.gutter)
+                        let rightWidth = max(0, geometry.size.width - spread.trailingStart - FoldSpread.gutter)
+                        let creaseGap = spread.crease.width + 2 * FoldSpread.gutter
+                        HStack(alignment: .top, spacing: 0) {
+                            ScrollView {
+                                issueSummarySection(compact: leftWidth < 360)
+                                    .padding(.leading, margin)
+                                    .padding(.trailing, 0)
+                                    .padding(.vertical, 20)
                             }
+                            .frame(width: leftWidth)
+                            .clipped()
+
+                            Color.clear.frame(width: creaseGap)
+
+                            ScrollView {
+                                issueThreadSection
+                                    .padding(.leading, 0)
+                                    .padding(.trailing, margin)
+                                    .padding(.vertical, 20)
+                            }
+                            .frame(width: rightWidth)
+                            .clipped()
                         }
-                        if let reporter = issue.createdBy?.name {
-                            Text("Reported by \(reporter)")
-                                .font(.caption)
-                                .foregroundStyle(Color.reelMuted)
+                    } else {
+                        let pageWidth = spread.map { $0.leadingWidth - FoldSpread.gutter }
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 20) {
+                                issueSummarySection(compact: false)
+                                issueThreadSection
+                            }
+                            .padding(20)
+                            .frame(width: pageWidth, alignment: .leading)
+                            .frame(maxWidth: pageWidth == nil ? 760 : nil, alignment: .leading)
+                            .frame(maxWidth: .infinity, alignment: pageWidth == nil ? .center : .leading)
                         }
                     }
-                    Spacer(minLength: 0)
                 }
-                .padding(14)
-                .background(Color.reelSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.reelHairline, lineWidth: 1))
+                .reelCanvas()
+                .navigationTitle("Issue #\(issue.id)")
+                .navigationBarTitleDisplayMode(.inline)
+            }
+        }
+        .onChange(of: initialIssue) { _, updated in
+            issue = updated
+        }
+        .task(id: initialIssue.id) {
+            if let tmdbID = issue.media?.tmdbId, let kind = issue.media?.mediaType {
+                title = try? await api.detail(id: tmdbID, kind: kind)
+            }
+        }
+    }
 
-                if user.canManageIssues {
-                    Button {
-                        Task { await toggleResolved() }
-                    } label: {
-                        HStack {
-                            if busy { ProgressView() }
-                            Label(issue.isOpen ? "Mark as resolved" : "Reopen issue",
-                                  systemImage: issue.isOpen ? "checkmark.circle.fill" : "arrow.uturn.backward.circle")
+    private func issueSummarySection(compact: Bool) -> some View {
+        let posterWidth: CGFloat = compact ? 64 : 72
+        return VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .top, spacing: compact ? 12 : 14) {
+                SeerrArtwork(path: title?.posterPath, accountID: accountID)
+                    .frame(width: posterWidth, height: posterWidth * 1.5)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(title?.displayTitle ?? "Issue #\(issue.id)")
+                        .font(compact ? .headline : .title3.bold())
+                        .foregroundStyle(Color.reelText)
+                        .fixedSize(horizontal: false, vertical: true)
+                    WrapLayout(spacing: 6, lineSpacing: 6) {
+                        SeerrGlassPill(
+                            text: issue.statusLabel,
+                            symbol: issue.isOpen ? "exclamationmark.circle.fill" : "checkmark.circle.fill",
+                            tint: issue.isOpen ? .orange : SeerrStatusPalette.available
+                        )
+                        SeerrGlassPill(text: issue.type.label, symbol: issue.type.symbol, tint: Color.reelBlue)
+                        if let scope = issue.scopeLabel {
+                            SeerrGlassPill(text: scope, tint: Color.reelMuted)
                         }
-                        .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(QuietButton())
-                    .disabled(busy || api.isSimulatorPreview)
-                    .accessibilityIdentifier("seerrIssueToggleResolve")
+                    if let reporter = issue.createdBy?.name {
+                        Text("Reported by \(reporter)")
+                            .font(.caption)
+                            .foregroundStyle(Color.reelMuted)
+                    }
                 }
+                Spacer(minLength: 0)
+            }
+            .padding(14)
+            .background(Color.reelSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.reelHairline, lineWidth: 1))
 
-                if let error {
-                    Text(error).font(.footnote).foregroundStyle(.orange)
+            if user.canManageIssues {
+                Button {
+                    Task { await toggleResolved() }
+                } label: {
+                    HStack {
+                        if busy { ProgressView() }
+                        Label(issue.isOpen ? "Mark as resolved" : "Reopen issue",
+                              systemImage: issue.isOpen ? "checkmark.circle.fill" : "arrow.uturn.backward.circle")
+                    }
+                    .frame(maxWidth: .infinity)
                 }
+                .buttonStyle(QuietButton())
+                .disabled(busy || api.isSimulatorPreview)
+                .accessibilityIdentifier("seerrIssueToggleResolve")
+            }
 
-                VStack(alignment: .leading, spacing: 12) {
+            if let error {
+                Text(error).font(.footnote).foregroundStyle(.orange)
+            }
+        }
+    }
+
+    private var issueThreadSection: some View {
+        let comments = issue.comments ?? []
+        return VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text("Comments")
                         .font(.headline)
                         .foregroundStyle(Color.reelText)
-
-                    let comments = issue.comments ?? []
-                    if comments.isEmpty {
-                        Text("No comments yet.")
-                            .font(.subheadline)
+                    Spacer(minLength: 0)
+                    if !comments.isEmpty {
+                        Text("\(comments.count)")
+                            .font(.caption.weight(.semibold))
+                            .monospacedDigit()
                             .foregroundStyle(Color.reelMuted)
-                    } else {
-                        ForEach(comments) { comment in
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack {
-                                    Text(comment.user?.name ?? "Seerr user")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(Color.reelBlue)
-                                    Spacer()
-                                }
-                                Text(comment.message)
-                                    .font(.subheadline)
-                                    .foregroundStyle(Color.reelText)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            .padding(12)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color.reelSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.reelHairline, lineWidth: 1))
-                        }
                     }
                 }
 
-                if !api.isSimulatorPreview {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Add a comment")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(Color.reelText)
-                        TextField("Write a reply…", text: $replyText, axis: .vertical)
-                            .lineLimit(2...5)
-                            .padding(12)
-                            .background(Color.reelSurfaceRaised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.reelHairline, lineWidth: 1))
-                            .accessibilityIdentifier("seerrIssueReplyField")
-                        Button {
-                            Task { await sendComment() }
-                        } label: {
-                            Label("Post reply", systemImage: "paperplane")
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(PrimaryButton())
-                        .disabled(busy || replyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        .accessibilityIdentifier("seerrIssueReplySend")
-                    }
+                if comments.isEmpty {
+                    Text("No comments yet.")
+                        .font(.subheadline)
+                        .foregroundStyle(Color.reelMuted)
                 } else {
-                    Label("Simulator preview · replies and status changes are read-only", systemImage: "eye")
-                        .font(.caption)
-                        .foregroundStyle(Color.reelBlue)
+                    ForEach(comments) { comment in
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text(comment.user?.name ?? "Seerr user")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Color.reelBlue)
+                                Spacer()
+                            }
+                            Text(comment.message)
+                                .font(.subheadline)
+                                .foregroundStyle(Color.reelText)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.reelSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.reelHairline, lineWidth: 1))
+                    }
                 }
-                }
-                .padding(20)
-                .frame(width: pageWidth, alignment: .leading)
-                .frame(maxWidth: pageWidth == nil ? 760 : nil, alignment: .leading)
-                .frame(maxWidth: .infinity, alignment: pageWidth == nil ? .center : .leading)
             }
-        }
-        .reelCanvas()
-        .navigationTitle("Issue #\(issue.id)")
-        .navigationBarTitleDisplayMode(.inline)
-        .task {
-            if let tmdbID = issue.media?.tmdbId, let kind = issue.media?.mediaType {
-                title = try? await api.detail(id: tmdbID, kind: kind)
+
+            if !api.isSimulatorPreview {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Add a comment")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.reelText)
+                    TextField("Write a reply…", text: $replyText, axis: .vertical)
+                        .lineLimit(2...5)
+                        .padding(12)
+                        .background(Color.reelSurfaceRaised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.reelHairline, lineWidth: 1))
+                        .accessibilityIdentifier("seerrIssueReplyField")
+                    Button {
+                        Task { await sendComment() }
+                    } label: {
+                        Label("Post reply", systemImage: "paperplane")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(PrimaryButton())
+                    .disabled(busy || replyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityIdentifier("seerrIssueReplySend")
+                }
+            } else {
+                Label("Simulator preview · replies and status changes are read-only", systemImage: "eye")
+                    .font(.caption)
+                    .foregroundStyle(Color.reelBlue)
             }
         }
     }
