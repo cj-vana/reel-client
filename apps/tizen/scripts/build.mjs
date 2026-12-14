@@ -1,11 +1,11 @@
 import {cp,lstat,mkdir,readFile,readdir,rm,writeFile,realpath} from 'node:fs/promises';
 import {resolve,relative,dirname,sep} from 'node:path';
-import {root,hash,sourceRevision} from './source-revision.mjs';
+import {root,hash,readNoFollow,sourceRevision} from './source-revision.mjs';
 
 export const CORE_FILES=['THIRD_PARTY_NOTICES.txt','brand/mark.svg','icon.png','index.html','largeIcon.png','reel.css','reel.js'];
 export async function inventory(folder) {
   const files={};
-  async function walk(path){for(const entry of await readdir(path,{withFileTypes:true})){const full=resolve(path,entry.name);if(entry.isDirectory())await walk(full);else if(entry.isFile()&&!(await lstat(full)).isSymbolicLink()){const bytes=await readFile(full);files[relative(folder,full).split('\\').join('/')]={sha256:hash(bytes),bytes:bytes.length};}else throw Error('Unexpected stage entry');}}
+  async function walk(path){for(const entry of await readdir(path,{withFileTypes:true})){const full=resolve(path,entry.name);if(entry.isSymbolicLink())throw Error('Unexpected stage entry');if(entry.isDirectory())await walk(full);else if(entry.isFile()){const bytes=await readNoFollow(full,'Unexpected stage entry');files[relative(folder,full).split('\\').join('/')]={sha256:hash(bytes),bytes:bytes.length};}else throw Error('Unexpected stage entry');}}
   await walk(folder);return files;
 }
 export async function build(webRoot) {
@@ -17,7 +17,7 @@ export async function build(webRoot) {
   const stageInventory=await inventory(sourceStage);
   if(JSON.stringify(Object.keys(stageInventory).sort())!==JSON.stringify(Object.keys(stageManifest.files).sort()))throw Error('The web TV stage does not match its manifest');
   for(const [name,digest]of Object.entries(stageManifest.files)){
-    const file=resolve(sourceStage,name);if(!file.startsWith(sourceStage+sep)||(await lstat(file)).isSymbolicLink()||hash(await readFile(file))!==digest)throw Error('Web TV stage changed: '+name);
+    const file=resolve(sourceStage,name);if(!file.startsWith(sourceStage+sep)||hash(await readNoFollow(file,'Web TV stage changed: '+name))!==digest)throw Error('Web TV stage changed: '+name);
   }
   const cache=resolve(root,'.cache'),stage=resolve(cache,'stage');await mkdir(cache,{recursive:true,mode:0o700});
   if((await lstat(cache)).isSymbolicLink()||await realpath(cache)!==cache)throw Error('Owned cache root must be canonical');

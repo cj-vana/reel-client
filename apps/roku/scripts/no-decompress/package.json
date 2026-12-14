@@ -1,0 +1,7 @@
+{
+  "name": "reel-no-decompress",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Disabled archive extraction stub for off-device BrightScript unit tests",
+  "main": "index.js"
+}

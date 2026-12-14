@@ -83,7 +83,15 @@ struct ReelSidebar: View {
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 12).frame(minHeight: 46)
-            .background { if selected { RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.reelSurfaceRaised) } }
+            .background {
+                if selected {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.reelSurfaceRaised)
+                        .overlay { RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.reelHairline) }
+                        .overlay(alignment: .leading) {
+                            RoundedRectangle(cornerRadius: 2).fill(Color.reelBlue).frame(width: 3, height: 18).padding(.leading, 2)
+                        }
+                }
+            }
             .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(SidebarPressStyle())

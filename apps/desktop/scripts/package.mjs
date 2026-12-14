@@ -3,27 +3,41 @@ import { readFile, writeFile, mkdir, cp, rm } from 'node:fs/promises';
 import { resolve, relative, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { packager } from '@electron/packager';
+import { downloadArtifact } from '@electron/get';
 import { flipFuses, getCurrentFuseWire, FuseVersion, FuseV1Options } from '@electron/fuses';
 import { listPackage, extractFile, statFile } from '@electron/asar';
 import { packageManifest } from './package-manifest.mjs';
 import { applyPackageFlavor } from './package-config.mjs';
 import { root, payloadManifest, manifestsEqual, assertBuildCurrent } from './source-revision.mjs';
 
+const TARGETS = Object.freeze({ 'darwin-arm64': 'darwin-arm64', 'darwin-x64': 'darwin-x64', 'win32-x64': 'win32-x64', 'win32-arm64': 'win32-arm64', 'linux-x64': 'linux-x64', 'linux-arm64': 'linux-arm64' });
 const argument = key => process.argv.find(value => value.startsWith('--' + key + '='))?.slice(key.length + 3);
 const platform = argument('platform') ?? process.platform, arch = argument('arch') ?? process.arch, qa = process.argv.includes('--qa');
-const checksums = JSON.parse(await readFile(resolve(root, 'scripts/electron-checksums.json'))), target = platform + '-' + arch;
-if (!Object.hasOwn(checksums.sha256, target)) throw new Error('Unsupported platform/architecture');
+const checksums = JSON.parse(await readFile(resolve(root, 'scripts/electron-checksums.json'))), target = TARGETS[platform + '-' + arch];
+if (!target || !Object.hasOwn(checksums.sha256, target)) throw new Error('Unsupported platform/architecture');
+const electronVersion = String(checksums.version ?? '');
+if (!/^\d+\.\d+\.\d+$/.test(electronVersion)) throw new Error('Invalid pinned Electron version');
+const expectedRuntimeSha = String(checksums.sha256[target] ?? '');
+if (!/^[a-f0-9]{64}$/.test(expectedRuntimeSha)) throw new Error('Invalid pinned Electron checksum');
 const build = JSON.parse(await readFile(resolve(root, '.cache/build.json'))), stage = resolve(root, '.cache/stage');
 const source = await assertBuildCurrent(build, { stage });
-const zipDir = resolve(root, '.cache/electron'), zipName = `electron-v${checksums.version}-${target}.zip`, zip = resolve(zipDir, zipName);
+const zipDir = resolve(root, '.cache/electron'), zipName = `electron-v${electronVersion}-${target}.zip`, zip = resolve(zipDir, zipName);
 await mkdir(zipDir, { recursive: true });
-try { await readFile(zip); } catch {
-  const response = await fetch(`https://github.com/electron/electron/releases/download/v${checksums.version}/${zipName}`, { signal: AbortSignal.timeout(180000) });
-  if (!response.ok) throw new Error('Electron download failed');
-  await writeFile(zip, new Uint8Array(await response.arrayBuffer()), { flag: 'wx' });
+let zipBytes;
+try { zipBytes = await readFile(zip); } catch {
+  const cached = await downloadArtifact({
+    version: electronVersion,
+    artifactName: 'electron',
+    platform,
+    arch,
+    checksums: { [zipName]: expectedRuntimeSha }
+  });
+  zipBytes = await readFile(cached);
+  if (createHash('sha256').update(zipBytes).digest('hex') !== expectedRuntimeSha) throw new Error('Electron archive checksum mismatch');
+  await cp(cached, zip);
 }
-const runtimeSha256 = createHash('sha256').update(await readFile(zip)).digest('hex');
-if (runtimeSha256 !== checksums.sha256[target]) throw new Error('Electron archive checksum mismatch');
+const runtimeSha256 = createHash('sha256').update(zipBytes).digest('hex');
+if (runtimeSha256 !== expectedRuntimeSha) throw new Error('Electron archive checksum mismatch');
 const flavor = qa ? 'qa' : 'production', input = resolve(root, '.cache/package-input-' + flavor);
 // The release workflow sets REEL_MACOS_SIGN=1 once it has imported a Developer ID certificate. Local and QA
 // packages stay ad hoc signed.

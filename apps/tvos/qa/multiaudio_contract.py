@@ -1,4 +1,5 @@
 """Fixed synthetic multi-audible HLS contract; no generic resource access."""
+import os
 from pathlib import Path
 import re
 from urllib.parse import urlencode
@@ -55,17 +56,22 @@ def media_file(root, physical):
     if not re.fullmatch(r"master-a(?:1|3)-s(?:-1|2)\.m3u8|(?:video|en|es)/(?:index\.m3u8|segment\d{3}\.ts)|captions/(?:index\.m3u8|cue\.vtt)", physical):
         raise ValueError("Unknown synthetic file")
     base = Path(root).resolve(strict=True)
-    path = base / "multiaudio" / physical
-    if path.is_symlink() or not path.resolve(strict=True).is_relative_to(base):
-        raise ValueError("Unsafe synthetic file")
-    for parent in path.parents:
-        if parent == base:
-            break
-        if parent.is_symlink():
-            raise ValueError("Symlinked synthetic directory")
-    if not path.is_file():
+    base_prefix = os.path.normpath(str(base)) + os.sep
+    current = base / "multiaudio"
+    if current.is_symlink() or not current.is_dir():
         raise ValueError("Missing synthetic file")
-    return path
+    parts = physical.split("/")
+    for part in parts[:-1]:
+        current = next((entry for entry in current.iterdir() if entry.name == part), None)
+        if current is None or current.is_symlink() or not current.is_dir():
+            raise ValueError("Unsafe synthetic file")
+    path = next((entry for entry in current.iterdir() if entry.name == parts[-1]), None)
+    if path is None or path.is_symlink():
+        raise ValueError("Unsafe synthetic file")
+    resolved = path.resolve(strict=True)
+    if not os.path.normpath(str(resolved)).startswith(base_prefix) or not resolved.is_file():
+        raise ValueError("Unsafe synthetic file")
+    return resolved
 
 
 def playlist(data, audio, subtitle, relative, *, sequence=1):

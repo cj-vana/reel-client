@@ -12,6 +12,8 @@ extension Color {
     static let tvMuted = Color.reelText.opacity(0.66)
     static let tvTertiary = Color.reelText.opacity(0.46)
     static let tvHairline = Color.white.opacity(0.08)
+    /// Warm gold reserved for rating stars, harmonizing with the neutral obsidian canvas.
+    static let tvStar = Color(red: 0.95, green: 0.80, blue: 0.49)
     /// Placeholder text that stays readable on a text field's dark resting capsule and its white focused one.
     static let tvFieldPlaceholder = Color(white: 0.56)
     /// The lifted card's shadow: an off-black a little deeper than the canvas.
@@ -192,8 +194,8 @@ struct TVMetadataLine: View {
                 if let length { Text(length) }
                 if let stars {
                     HStack(spacing: 8) {
-                        Image(systemName: "star.fill").font(.system(size: size * 0.7))
-                        Text(stars)
+                        Image(systemName: "star.fill").font(.system(size: size * 0.7)).foregroundStyle(Color.tvStar)
+                        Text(stars).foregroundStyle(Color.reelText)
                     }
                     .accessibilityElement(children: .ignore).accessibilityLabel("Rated \(stars) out of 10")
                 }
@@ -207,7 +209,8 @@ struct TVMetadataLine: View {
     private func badge(_ text: String) -> some View {
         Text(text).font(.system(size: size * 0.72, weight: .semibold))
             .padding(.horizontal, 10).padding(.vertical, 3)
-            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.reelText.opacity(0.4), lineWidth: 1.5))
+            .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.reelText.opacity(0.36), lineWidth: 1.5))
     }
 }
 
@@ -368,6 +371,23 @@ extension TVEmpty where Actions == EmptyView {
     }
 }
 
+/// Subtle breathing shimmer for loading grids and rows; stays still when Reduce Motion is enabled.
+private struct TVShimmer: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var glowing = false
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(reduceMotion ? 0.85 : (glowing ? 0.96 : 0.58))
+            .onAppear {
+                guard !reduceMotion else { return }
+                withAnimation(.easeInOut(duration: 1.2).repeatForever(autoreverses: true)) {
+                    glowing = true
+                }
+            }
+    }
+}
+
 /// Placeholder posters or stills in the grid a library page will fill.
 struct TVSkeletonGrid: View {
     var wide = false
@@ -380,7 +400,7 @@ struct TVSkeletonGrid: View {
                     RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.reelSurface).frame(width: 150, height: 22)
                 }
             }
-        }
+        }.modifier(TVShimmer())
     }
 }
 
@@ -394,7 +414,7 @@ struct TVSkeletonRow: View {
                 RoundedRectangle(cornerRadius: TVLayout.artworkRadius, style: .continuous).fill(Color.reelSurfaceRaised)
                     .frame(width: wide ? TVLayout.landscapeWidth : TVLayout.posterWidth, height: wide ? TVLayout.landscapeWidth * 9 / 16 : TVLayout.posterWidth * 1.5)
             }
-        }.accessibilityHidden(true)
+        }.modifier(TVShimmer()).accessibilityHidden(true)
     }
 }
 
@@ -431,6 +451,7 @@ struct TVCard<Focus: ViewModifier>: View {
             Button(action: action) {
                 TVArtwork(item: wide ? item.thumbnailItem : item, backdrop: wide, width: wide ? 800 : 480)
                     .aspectRatio(wide ? 16.0 / 9 : 2.0 / 3, contentMode: .fit)
+                    .overlay(RoundedRectangle(cornerRadius: TVLayout.artworkRadius, style: .continuous).strokeBorder(Color.tvHairline, lineWidth: 1))
                     .overlay(alignment: .bottom) {
                         if item.progress > 0 { TVProgressBar(progress: item.progress).padding(14) }
                     }

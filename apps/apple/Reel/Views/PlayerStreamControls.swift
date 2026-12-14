@@ -82,6 +82,7 @@ struct PlayerStreamControls: View {
                     }
                 }
                 .background(Color.reelSurfaceRaised, in: RoundedRectangle(cornerRadius: 14))
+                .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.reelHairline, lineWidth: 1))
                 if preferences.bitrateLocked {
                     Text("Quality is set by your server.").font(.footnote).foregroundStyle(Color.reelMuted)
                 }
@@ -285,6 +286,7 @@ struct StreamChoiceList: View {
                     }
                 }
                 .background(Color.reelSurfaceRaised, in: RoundedRectangle(cornerRadius: 14))
+                .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.reelHairline, lineWidth: 1))
                 .padding(16)
             }
             // A long list opens on the current choice rather than the top.

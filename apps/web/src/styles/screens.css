@@ -77,7 +77,7 @@
   font-weight: 500;
 }
 .rating { display: inline-flex; align-items: center; gap: 4px; color: var(--text); }
-.rating svg { width: 14px; height: 14px; fill: currentColor; stroke-width: 0; }
+.rating svg { width: 14px; height: 14px; color: var(--star); fill: currentColor; stroke-width: 0; }
 .badge {
   display: inline-flex;
   align-items: center;
@@ -85,6 +85,7 @@
   padding: 0 7px;
   border: 1px solid var(--hairline-strong);
   border-radius: 6px;
+  background: #f4f4f60d;
   color: var(--text);
   font-size: .6875rem;
   font-weight: 700;
@@ -147,9 +148,10 @@
   height: 2px;
   border-radius: 1px;
   background: var(--hairline-strong);
+  transition: background-color var(--fast) var(--ease);
 }
 .feature-choice[aria-pressed="true"] { color: var(--text); opacity: 1; }
-.feature-choice[aria-pressed="true"]::after { background: var(--text); }
+.feature-choice[aria-pressed="true"]::after { background: var(--text); box-shadow: 0 0 8px #f4f4f64d; }
 @media (hover: hover) {
   .feature-choice:hover { opacity: 1; }
 }
@@ -521,7 +523,7 @@ html[data-layout="tv"] .browse-empty .empty-icon { display: none; }
 }
 .browse-item { position: relative; min-width: 0; }
 .browse-item .browse-card { width: 100%; }
-.browse-card .artwork { margin-bottom: 10px; box-shadow: 0 0 0 1px var(--hairline) inset; transition: transform var(--medium) var(--ease); }
+.browse-card .artwork { margin-bottom: 10px; box-shadow: 0 0 0 1px var(--hairline) inset, var(--shadow-card); transition: transform var(--medium) var(--ease), box-shadow var(--medium) var(--ease); }
 .browse-item-copy { display: grid; min-width: 0; }
 .browse-item-copy strong {
   display: -webkit-box;
@@ -559,7 +561,8 @@ html[data-layout="tv"] .browse-empty .empty-icon { display: none; }
   font-weight: 600;
 }
 @media (hover: hover) {
-  .browse-card:hover .artwork { transform: translateY(-4px); }
+  .browse-card:hover .artwork { transform: translateY(-4px); box-shadow: 0 0 0 1px var(--hairline-strong) inset, var(--shadow-card-hover); }
+  .browse-card:hover .artwork img.loaded { transform: scale(1.03); }
 }
 
 .browse-list { display: grid; gap: 6px; }

@@ -275,7 +275,11 @@ const server=createServer(async(req,res)=>{
   assert.equal(url.pathname.startsWith('/jellyfin/'),true);
   const route=url.pathname.slice('/jellyfin/'.length);const data=body?JSON.parse(body):undefined;
   assert.ok(req.headers.authorization?.startsWith('MediaBrowser Client="Reel Roku"'));
-  record={method:req.method,route,query:Object.fromEntries(url.searchParams),bodyKeys:data?Object.keys(data):[],authorizationSha256:createHash('sha256').update(req.headers.authorization).digest('hex')};record.phase=req.headers["x-reel-fixture-phase"]??"effect";ledger.push(record);
+  const allowedMethod=['GET','POST','DELETE'].find(m=>m===req.method)??'OTHER';
+  const phaseHeader=req.headers['x-reel-fixture-phase'];
+  const allowedPhase=['prepare','effect','counterfactual'].find(p=>p===phaseHeader)??'effect';
+  const authDigest=createHash('sha256').update(req.headers.authorization).digest('hex');
+  record={method:allowedMethod,isHistory:route.startsWith('Sessions/Playing'),phase:allowedPhase,bodyKeyCount:data?Object.keys(data).length:0,authorizationSha256:authDigest};ledger.push(record);
   let result;
   if(route==='System/Info/Public')result={ServerName:'Fixture A'};
   else if(route==='Users/AuthenticateByName'){assert.deepEqual(data,{Username:'viewer',Pw:'fixture-password'});result={AccessToken:account.token,User:{Id:account.userId,Name:account.name}}}
@@ -298,8 +302,8 @@ const server=createServer(async(req,res)=>{
    else if(route==='Sessions/Logout'){assert.equal(req.method,'POST');result={}}
    else throw new Error('Unowned fixture route '+route);
   }
-  record.responseCode=200;res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify(result));
- }catch(error){if(record)record.responseCode=500;res.writeHead(500);res.end(JSON.stringify({error:String(error)}))}
+  record.responseCode=200;res.writeHead(200,{'content-type':'application/json; charset=utf-8'});res.end(JSON.stringify(result));
+ }catch(error){if(record)record.responseCode=500;const kind=error instanceof assert.AssertionError?'AssertionError':'FixtureError';res.writeHead(500,{'content-type':'application/json; charset=utf-8'});res.end(JSON.stringify({error:kind}))}
 });
 await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve)});
 const origin='http://127.0.0.1:'+server.address().port;
@@ -359,7 +363,7 @@ try{
    passed.push(value.id);
   }catch(error){throw new Error(value.id+': '+error.message,{cause:error})}
  }
- const report={kind:'synthetic-BrightScript-runtime-and-owned-HTTP-fixture',passed:passed.length,failed:0,skipped:0,testIds:passed,sourcePins:Object.fromEntries(['channel/source/Core.brs','channel/source/EpisodePlayback.brs','channel/source/Operations.brs','channel/components/ReelScene.brs','channel/components/ReelScene.xml','channel/components/ApiTask.xml','tests/RuntimeTests.brs','scripts/test-runtime.mjs','tests/EpisodeSceneTests.brs','scripts/test-episode-scene.mjs','package.json','package-lock.json'].map(p=>[p,sha(p)])),interpreter:'brs 0.45.0',expectedMalformedRegistryParserDiagnostics:malformedReads.map(c=>c.id),fixtureRequests:ledger,fixtureCounts:{lifetime:ledger.length,prepare:ledger.filter(x=>x.phase==='prepare').length,effect:ledger.filter(x=>x.phase==='effect').length,counterfactual:ledger.filter(x=>x.phase==='counterfactual').length},historyFixtureReports:ledger.filter(x=>x.phase==='effect'&&x.route.startsWith('Sessions/Playing')).length,lifetimeHistoryRouteRequests:ledger.filter(x=>x.route.startsWith('Sessions/Playing')).length,defaultEpisodeGroupingCounterfactual:{passed:true,types:grouped.map(x=>x.Type),childCount:grouped[0].ChildCount},unsupportedSeasonsPaginationCounterfactual:{passed:true,httpStatus:unsupportedSeasons.status},nativeRokuOS:false,nativeHTTPAdapter:false,nativeUI:false,nativeDecoder:false,explanation:'The exact shipped Core/Operations BrightScript functions execute in the off-Roku interpreter. API responses come from a real owned ephemeral-loopback Node fixture and are replayed at the transport seam. Outgoing native-operation effects are compared exactly. This does not execute Roku networking, SceneGraph UI, registry or media decoding.'};
+ const report={kind:'synthetic-BrightScript-runtime-and-owned-HTTP-fixture',passed:passed.length,failed:0,skipped:0,testIds:passed,sourcePins:Object.fromEntries(['channel/source/Core.brs','channel/source/EpisodePlayback.brs','channel/source/Operations.brs','channel/components/ReelScene.brs','channel/components/ReelScene.xml','channel/components/ApiTask.xml','tests/RuntimeTests.brs','scripts/test-runtime.mjs','tests/EpisodeSceneTests.brs','scripts/test-episode-scene.mjs','package.json','package-lock.json'].map(p=>[p,sha(p)])),interpreter:'brs 0.45.0',expectedMalformedRegistryParserDiagnostics:malformedReads.map(c=>c.id),fixtureCounts:{lifetime:ledger.length,prepare:ledger.filter(x=>x.phase==='prepare').length,effect:ledger.filter(x=>x.phase==='effect').length,counterfactual:ledger.filter(x=>x.phase==='counterfactual').length},historyFixtureReports:ledger.filter(x=>x.phase==='effect'&&x.isHistory).length,lifetimeHistoryRouteRequests:ledger.filter(x=>x.isHistory).length,defaultEpisodeGroupingCounterfactual:{passed:true,types:grouped.map(x=>x.Type),childCount:grouped[0].ChildCount},unsupportedSeasonsPaginationCounterfactual:{passed:true,httpStatus:unsupportedSeasons.status},nativeRokuOS:false,nativeHTTPAdapter:false,nativeUI:false,nativeDecoder:false,explanation:'The exact shipped Core/Operations BrightScript functions execute in the off-Roku interpreter. API responses come from a real owned ephemeral-loopback Node fixture and are replayed at the transport seam. Outgoing native-operation effects are compared exactly. This does not execute Roku networking, SceneGraph UI, registry or media decoding.'};
  assert.equal(report.historyFixtureReports,3);assert.equal(report.lifetimeHistoryRouteRequests,6);assert.equal(report.fixtureCounts.prepare,report.fixtureCounts.effect);assert.equal(report.fixtureCounts.counterfactual,2);assert.equal(ledger.filter(x=>x.responseCode===500).length,1);assert.ok(ledger.filter(x=>x.phase!=='counterfactual').every(x=>x.responseCode===200));
  await new Promise(resolve=>server.close(resolve));report.ownedFixtureStopped=!server.listening;assert.equal(report.ownedFixtureStopped,true);
  writeFileSync(path.join(root,'evidence/synthetic-results.json'),JSON.stringify(report,null,2)+'\n');

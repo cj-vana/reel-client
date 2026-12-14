@@ -58,6 +58,7 @@ self.addEventListener('fetch', event => {
 });
 
 self.addEventListener('message', event => {
+  if (event.origin !== scope.origin) return;
   if (event.data?.type !== 'REEL_ACTIVATE' || !event.source?.id || !scopedClient(event.source.url) || !event.ports[0]) return;
   event.waitUntil((async () => {
     const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });

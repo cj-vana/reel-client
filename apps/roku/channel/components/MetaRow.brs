@@ -2,7 +2,7 @@
 ' style; badges are a thin outline around smaller regular text, so they read as labels beside the facts
 ' rather than outweigh them, like the rating boxes on Apple TV.
 function metaSpec() as object
-    return {height: 36, gap: 20, textSize: 26, textColor: "0xF4F4F6A3", badgeHeight: 28, badgePadding: 8, badgeFont: 20, badgeFontUri: "font:SystemFontFile", badgeTint: "0xF4F4F6A3", badgeTextColor: "0xF4F4F6A3", starSize: 22, starGap: 8, starTint: "0xF4F4F6A3"}
+    return {height: 36, gap: 20, textSize: 26, textColor: "0xF4F4F6A3", badgeHeight: 28, badgePadding: 8, badgeFont: 20, badgeFontUri: "font:SystemFontFile", badgeTint: "0xF4F4F6B8", badgeTextColor: "0xF4F4F6D9", starSize: 22, starGap: 8, starTint: "0xF2CC7EFF"}
 end function
 
 sub rebuild()

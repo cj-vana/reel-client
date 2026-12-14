@@ -31,7 +31,8 @@ async function worker({ base = 'https://reel.example/app/', corrupt = false, win
   });
   async function fire(type: string, input: object = {}) {
     let pending: Promise<unknown> | undefined, response: Promise<Response> | undefined;
-    handlers.get(type)!({ ...input, waitUntil(value: Promise<unknown>) { pending = value; }, respondWith(value: Promise<Response>) { response = value; } });
+    const defaults = type === 'message' ? { origin: new URL(base).origin } : {};
+    handlers.get(type)!({ ...defaults, ...input, waitUntil(value: Promise<unknown>) { pending = value; }, respondWith(value: Promise<Response>) { response = value; } });
     await pending; return response ? await response : undefined;
   }
   return { fire, requests, cachesData, cacheStorage, get claims() { return claims; }, get skips() { return skips; }, prefix: 'reel-shell-v1:' + encodeURIComponent(base) + ':' };
@@ -108,6 +109,7 @@ test('activation requires an owned document and refuses another open Reel window
   await run.fire('message', { data: { type: 'REEL_ACTIVATE', expiresAt: Date.now() + 4000 }, source: { id: 'one', url: 'https://reel.example/app/' }, ports: [{ postMessage(value: unknown) { replies.push(value); } }] });
   assert.equal((replies[0] as any).accepted, false); assert.equal(run.skips, 0);
   await run.fire('message', { data: { type: 'REEL_ACTIVATE', expiresAt: Date.now() + 4000 }, source: { id: 'one', url: 'https://reel.example/api' }, ports: [] }); assert.equal(run.skips, 0);
+  await run.fire('message', { origin: 'https://other.example', data: { type: 'REEL_ACTIVATE', expiresAt: Date.now() + 4000 }, source: { id: 'one', url: 'https://reel.example/app/' }, ports: [{ postMessage(value: unknown) { replies.push(value); } }] }); assert.equal(run.skips, 0);
 });
 test('explicit activation from the only app window permits the waiting worker', async () => {
   const run = await worker({ windows: [{ id: 'one', url: 'https://reel.example/app/' }] }); let accepted = false;

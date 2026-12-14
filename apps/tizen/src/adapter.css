@@ -18,7 +18,7 @@
   border: 1px solid var(--hairline-strong, #ffffff26);
   border-radius: 20px;
   background: var(--raised, #17171a);
-  box-shadow: 0 20px 70px #0c0c0ecc;
+  box-shadow: inset 0 1px 0 #ffffff1a, 0 20px 70px #0c0c0ecc;
 }
 .tizen-exit-panel h2 { margin: 10px 0 18px; font-size: 1.8rem; line-height: 1.1; letter-spacing: -.03em; }
 .tizen-exit-panel p { color: var(--text-2, #f4f4f6a3); font-size: .9rem; line-height: 1.6; }
@@ -38,7 +38,7 @@
   color: var(--text, #f4f4f6);
   font-size: .85rem;
   line-height: 1.5;
-  box-shadow: 0 12px 40px #0c0c0ecc;
+  box-shadow: inset 0 1px 0 #ffffff1a, 0 12px 40px #0c0c0ecc;
   pointer-events: none;
   transform: translateX(-50%);
 }

@@ -87,6 +87,7 @@ html:not([data-layout="tv"]) .player-header {
 .player-header-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; }
 .player-header .icon-button {
   background: var(--translucent);
+  box-shadow: var(--glass-rim);
   -webkit-backdrop-filter: blur(20px);
   backdrop-filter: blur(20px);
 }
@@ -134,6 +135,7 @@ html:not([data-layout="tv"]) .player-header {
   padding: 4px;
   border-radius: var(--radius-pill);
   background: #17171ad9;
+  box-shadow: var(--glass-rim), 0 12px 32px #05050680;
   -webkit-backdrop-filter: blur(20px);
   backdrop-filter: blur(20px);
 }
@@ -185,6 +187,7 @@ html:not([data-layout="tv"]) .player-header {
   background: var(--primary);
   color: var(--on-primary);
   font-size: .9375rem;
+  box-shadow: 0 12px 32px #05050699;
 }
 /* Shown for a few seconds after an intro is skipped on its own, with a way back to it. */
 .player-intro-notice {
@@ -261,10 +264,12 @@ html:not([data-layout="tv"]) .player-header {
   flex-direction: column;
   width: min(420px, calc(100% - 32px));
   overflow: hidden;
-  border: 1px solid var(--hairline);
+  border: 1px solid var(--hairline-strong);
   border-radius: 20px;
-  background: #17171af7;
-  box-shadow: 0 24px 80px #050506b3;
+  background: #17171aeb;
+  -webkit-backdrop-filter: blur(28px) saturate(160%);
+  backdrop-filter: blur(28px) saturate(160%);
+  box-shadow: var(--glass-rim), 0 24px 80px #050506b3;
 }
 .player-format > header {
   display: flex;
@@ -438,5 +443,6 @@ html:not([data-layout="tv"]) .player-header {
 }
 @media (prefers-reduced-transparency: reduce) {
   .player-header .icon-button,
-  #up-next { background: var(--raised-2); -webkit-backdrop-filter: none; backdrop-filter: none; }
+  #up-next,
+  .player-format { background: var(--raised-2); -webkit-backdrop-filter: none; backdrop-filter: none; }
 }

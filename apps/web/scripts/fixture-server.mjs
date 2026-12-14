@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
-import { randomUUID } from 'node:crypto';
-import { readFile, stat } from 'node:fs/promises';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fixtureAddedDate, sortFixtureItems, filterFixtureItems, fixtureGenres, fixtureLibraries } from './fixture-library.mjs';
@@ -185,7 +185,7 @@ const server = createServer(async (request, response) => {
       const title = names[n];
       for (const [extension, type] of [['jpg', 'image/jpeg'], ['png', 'image/png']]) {
         const optional = resolve(media, 'artwork', `${backdrop ? 'backdrop' : 'poster'}-${n}.${extension}`);
-        try { await stat(optional); send(await readFile(optional), 200, type); return; } catch { /* Try the next optional format, then the self-contained artwork below. */ }
+        try { send(await readFile(optional), 200, type); return; } catch { /* Try the next optional format, then the self-contained artwork below. */ }
       }
       const w = backdrop ? 1440 : 600, h = backdrop ? 810 : 900;
       const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><defs><linearGradient id="a" x2="1" y2="1"><stop stop-color="${colors[n]}"/><stop offset="1" stop-color="#0b1823"/></linearGradient></defs><rect width="100%" height="100%" fill="url(#a)"/><circle cx="${w * .72}" cy="${h * .32}" r="${h * .22}" fill="#bad8dc" opacity=".18"/><path d="M0 ${h * .8} ${w * .35} ${h * .32} ${w * .8} ${h}H0z" fill="#152c39"/><path d="M${w * .35} ${h} ${w * .7} ${h * .42} ${w} ${h * .8}V${h}z" fill="#0c202d"/>${!backdrop ? `<text x="40" y="${h * .77}" fill="#eaf4f7" font-family="Arial,sans-serif" font-size="42" font-weight="700">${title.split(' ').slice(0, 3).join(' ')}</text><text x="40" y="${h * .84}" fill="#b3d2df" font-family="Arial,sans-serif" font-size="15" letter-spacing="4">REEL TEST LIBRARY</text>` : ''}</svg>`;
@@ -214,7 +214,7 @@ const server = createServer(async (request, response) => {
     }
     if (path.endsWith('/PlaybackInfo')) {
       state.reports.push({ path, user, body });
-      const id = path.split('/')[2]; send({ MediaSources: [{ ...source(id), Id: body.MediaSourceId ?? id + '-source', SupportsDirectPlay: !!body.EnableDirectPlay && body.MaxStreamingBitrate > 2_000_000, TranscodingUrl: `/Videos/${id}/master.m3u8` }], PlaySessionId: 'session-' + Math.random().toString(16).slice(2) }); return;
+      const id = path.split('/')[2]; send({ MediaSources: [{ ...source(id), Id: body.MediaSourceId ?? id + '-source', SupportsDirectPlay: !!body.EnableDirectPlay && body.MaxStreamingBitrate > 2_000_000, TranscodingUrl: `/Videos/${id}/master.m3u8` }], PlaySessionId: 'session-' + randomBytes(8).toString('hex') }); return;
     }
     if (path.startsWith('/Sessions/Playing')) { state.reports.push({ path, user, body }); state.positions.set(user + '|' + body.ItemId, body.PositionTicks ?? 0); send(); return; }
     if (path.startsWith('/UserFavoriteItems/')) { state.favorites.set(user + '|' + path.split('/').at(-1), request.method === 'POST'); send(); return; }

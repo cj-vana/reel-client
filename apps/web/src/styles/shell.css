@@ -79,10 +79,24 @@
   font-weight: 600;
   text-align: left;
   white-space: nowrap;
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease), border-color var(--fast) var(--ease);
 }
 .nav-item svg { width: 20px; height: 20px; }
-/* The current row: a neutral fill, full-strength text, and the accent on its icon only. */
+/* The current row: a neutral fill, full-strength text, and the accent on its icon and subtle leading notch. */
 .nav-item.active { background: var(--raised-2); color: var(--text); }
+@media (min-width: 768px) {
+  html:not([data-layout="tv"]) body:not(.signed-out) .nav-item.active { box-shadow: inset 0 0 0 1px var(--hairline); }
+  html:not([data-layout="tv"]):not([data-rail="collapsed"]) body:not(.signed-out) .nav-item.active:not(.rail-search)::before {
+    content: "";
+    position: absolute;
+    top: 10px;
+    bottom: 10px;
+    left: 0;
+    width: 3px;
+    border-radius: 0 2px 2px 0;
+    background: var(--accent);
+  }
+}
 .nav-item.active svg { color: var(--accent); }
 @media (hover: hover) {
   .nav-item:hover:not(.active),

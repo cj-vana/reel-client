@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -59,7 +60,11 @@ class MultiAudioHandler(fixture_server.Handler):
             return True
         try:
             sequence, audio, subtitle, relative, physical = contract.media_route(path)
-            data = contract.media_file(media, physical).read_bytes()
+            target = os.path.normpath(str(contract.media_file(media, physical)))
+            if not target.startswith(os.path.normpath(str(media)) + os.sep):
+                raise ValueError("Unsafe synthetic file")
+            with open(target, "rb") as handle:
+                data = handle.read()
             if relative.endswith(".m3u8"):
                 data = contract.playlist(data, audio, subtitle, relative, sequence=sequence)
         except (ValueError, OSError):
