@@ -325,3 +325,228 @@ function RKRestoreArea(state as object) as string
     if state.actionsVisible = true then return "actions"
     return "nav"
 end function
+
+function RKBitrateText(bps as dynamic) as string
+    value = RKNumber(bps)
+    if value <= 0 then return ""
+    if value >= 1000000
+        tenths = int(value / 100000.0 + 0.5)
+        return str(int(tenths / 10)).trim() + "." + str(tenths mod 10).trim() + " Mbps"
+    end if
+    kbps = int(value / 1000.0 + 0.5)
+    if kbps < 1 then kbps = 1
+    return str(kbps).trim() + " kbps"
+end function
+
+function RKVideoCodecLabel(codec as dynamic) as string
+    name = lcase(RKString(codec).trim())
+    if name = "" then return ""
+    if name = "h264" or name = "avc" or name = "avc1" then return "H.264"
+    if name = "hevc" or name = "h265" or name = "hev1" or name = "hvc1" then return "HEVC (H.265)"
+    if name = "av1" or name = "av01" then return "AV1"
+    if name = "vp9" then return "VP9"
+    if name = "vp8" then return "VP8"
+    if name = "mpeg2video" then return "MPEG-2"
+    if name = "mpeg4" then return "MPEG-4"
+    return ucase(name)
+end function
+
+function RKAudioCodecLabel(codec as dynamic) as string
+    name = lcase(RKString(codec).trim())
+    if name = "" then return ""
+    if name = "aac" then return "AAC"
+    if name = "ac3" then return "Dolby Digital (AC-3)"
+    if name = "eac3" then return "Dolby Digital Plus (E-AC-3)"
+    if name = "truehd" then return "Dolby TrueHD"
+    if name = "dts" or name = "dca" then return "DTS"
+    if name = "flac" then return "FLAC"
+    if name = "opus" then return "Opus"
+    if name = "mp3" then return "MP3"
+    if left(name, 3) = "pcm" then return "PCM"
+    return ucase(name)
+end function
+
+function RKResolutionLabel(width as dynamic, height as dynamic) as string
+    w = int(RKNumber(width))
+    h = int(RKNumber(height))
+    if w <= 0 and h <= 0 then return ""
+    dims = ""
+    if w > 0 and h > 0 then dims = str(w).trim() + "x" + str(h).trim()
+    tag = ""
+    if w >= 3800 or h >= 2100
+        tag = "4K"
+    else if w >= 1900 or h >= 1060
+        tag = "1080p"
+    else if w >= 1260 or h >= 700
+        tag = "720p"
+    else if h >= 470
+        tag = "480p"
+    end if
+    if tag <> "" and dims <> "" then return tag + " (" + dims + ")"
+    if tag <> "" then return tag
+    return dims
+end function
+
+function RKDynamicRangeLabel(videoRangeType as dynamic, videoRange as dynamic) as string
+    rangeType = lcase(RKString(videoRangeType).trim())
+    range = lcase(RKString(videoRange).trim())
+    if rangeType = "doviwithhdr10plus" then return "Dolby Vision / HDR10+"
+    if rangeType = "doviwithhdr10" then return "Dolby Vision / HDR10"
+    if rangeType = "doviwithhlg" then return "Dolby Vision / HLG"
+    if left(rangeType, 4) = "dovi" then return "Dolby Vision"
+    if rangeType = "hdr10plus" then return "HDR10+"
+    if rangeType = "hdr10" then return "HDR10"
+    if rangeType = "hlg" then return "HLG"
+    if left(rangeType, 3) = "hdr" or range = "hdr" then return "HDR"
+    return "SDR"
+end function
+
+function RKFrameRateText(rate as dynamic) as string
+    fps = RKNumber(rate)
+    if fps <= 0 or fps > 240 then return ""
+    hundredths = int(fps * 100 + 0.5)
+    if hundredths mod 100 = 0 then return str(int(hundredths / 100)).trim() + " fps"
+    whole = int(hundredths / 100)
+    fraction = hundredths mod 100
+    return str(whole).trim() + "." + right("00" + str(fraction).trim(), 2) + " fps"
+end function
+
+' Formats a clean Stream info summary for Details or live playback.
+function RKStreamInfo(item as dynamic, plan = invalid as dynamic, bitrateCap = 20000000 as double, selectedAudio = invalid as dynamic, selectedSubtitle = invalid as dynamic) as object
+    dot = " " + chr(183) + " "
+    snap = invalid
+    if RKObject(plan)
+        if RKObject(plan.sourceMeta) then snap = plan.sourceMeta
+    end if
+    itemSnap = invalid
+    if RKObject(item)
+        if RKArray(item.MediaSources)
+            if item.MediaSources.count() > 0 then itemSnap = RKSourceSnapshot(item.MediaSources[0], selectedAudio, selectedSubtitle)
+        end if
+    end if
+    if snap = invalid
+        snap = itemSnap
+    else if itemSnap <> invalid and snap.video = invalid and snap.audio = invalid
+        snap = itemSnap
+    end if
+    if snap = invalid
+        return {available: false, method: "Unavailable", video: "", resolution: "", dynamicRange: "", audio: "", bitrate: "", container: "", summary: "Stream details are not available for this title.", rows: ["No stream details were reported by the server."]}
+    end if
+
+    effectiveCap = RKValidBitrate(bitrateCap)
+    if RKObject(plan) and RKNumber(plan.bitrate) > 0 then effectiveCap = RKValidBitrate(plan.bitrate)
+
+    ' Playback method: Direct Play vs Transcode.
+    methodText = "Transcode"
+    if RKObject(plan) and RKString(plan.method) <> ""
+        streamFormat = ucase(RKString(plan.format))
+        if plan.method = "DirectPlay"
+            methodText = "Direct Play"
+            if streamFormat <> "" then methodText += dot + streamFormat
+        else
+            methodText = "Transcode"
+            if streamFormat <> "" then methodText += dot + streamFormat
+            methodText += " (limit " + RKBitrateText(effectiveCap) + ")"
+        end if
+    else
+        if selectedAudio <> invalid or selectedSubtitle <> invalid
+            methodText = "Transcode (custom track)"
+        else if snap.supportsDirectPlay = true
+            if snap.bitrate > 0 and snap.bitrate > effectiveCap
+                methodText = "Transcode (above quality limit)"
+            else
+                methodText = "Direct Play"
+            end if
+        else
+            methodText = "Transcode"
+        end if
+    end if
+
+    videoText = ""
+    resolutionText = ""
+    rangeText = ""
+    if RKObject(snap.video)
+        vParts = []
+        vCodec = RKVideoCodecLabel(snap.video.codec)
+        if vCodec <> "" then vParts.push(vCodec)
+        if RKNumber(snap.video.bitDepth) >= 10 then vParts.push(str(int(snap.video.bitDepth)).trim() + "-bit")
+        if RKString(snap.video.profile) <> "" and vParts.count() < 2 then vParts.push(snap.video.profile)
+        videoText = vParts.join(dot)
+
+        rParts = []
+        res = RKResolutionLabel(snap.video.width, snap.video.height)
+        if res <> "" then rParts.push(res)
+        fps = RKFrameRateText(snap.video.frameRate)
+        if fps <> "" then rParts.push(fps)
+        resolutionText = rParts.join(dot)
+
+        rangeText = RKDynamicRangeLabel(snap.video.videoRangeType, snap.video.videoRange)
+    end if
+
+    audioText = ""
+    if RKObject(snap.audio)
+        aParts = []
+        aCodec = RKAudioCodecLabel(snap.audio.codec)
+        if aCodec <> "" then aParts.push(aCodec)
+        channels = RKNumber(snap.audio.channels)
+        if channels >= 8
+            aParts.push("7.1")
+        else if channels >= 6
+            aParts.push("5.1")
+        else if channels = 2
+            aParts.push("Stereo")
+        else if channels = 1
+            aParts.push("Mono")
+        end if
+        if instr(1, lcase(RKString(snap.audio.displayTitle) + " " + RKString(snap.audio.profile)), "atmos") > 0 then aParts.push("Atmos")
+        if RKString(snap.audio.language) <> "" then aParts.push(ucase(snap.audio.language))
+        audioText = aParts.join(dot)
+        if audioText = "" then audioText = RKString(snap.audio.displayTitle)
+    end if
+
+    totalBitrate = RKNumber(snap.bitrate)
+    if totalBitrate <= 0
+        if RKObject(snap.video) then totalBitrate += RKNumber(snap.video.bitrate)
+        if RKObject(snap.audio) then totalBitrate += RKNumber(snap.audio.bitrate)
+    end if
+    bitrateText = RKBitrateText(totalBitrate)
+    containerText = ucase(RKString(snap.container))
+
+    rows = ["Playback: " + methodText]
+    if videoText <> "" then rows.push("Video: " + videoText)
+    if resolutionText <> "" then rows.push("Resolution: " + resolutionText)
+    if rangeText <> "" then rows.push("Dynamic range: " + rangeText)
+    if audioText <> "" then rows.push("Audio: " + audioText)
+    rateParts = []
+    if bitrateText <> "" then rateParts.push(bitrateText)
+    if containerText <> "" then rateParts.push("Container: " + containerText)
+    if rateParts.count() > 0 then rows.push("Bitrate: " + rateParts.join(dot))
+    if selectedSubtitle <> invalid and RKNumber(selectedSubtitle, 0) = -1
+        rows.push("Subtitles: Off")
+    else if RKString(snap.selectedSubtitle) <> ""
+        rows.push("Subtitles: " + snap.selectedSubtitle)
+    else if snap.subtitleCount = 1
+        rows.push("Subtitles: 1 track available")
+    else if snap.subtitleCount > 1
+        rows.push("Subtitles: " + str(snap.subtitleCount).trim() + " tracks available")
+    else
+        rows.push("Subtitles: None")
+    end if
+
+    summaryParts = [methodText]
+    if resolutionText <> "" then summaryParts.push(resolutionText)
+    if rangeText <> "" and rangeText <> "SDR" then summaryParts.push(rangeText)
+    if videoText <> "" then summaryParts.push(videoText)
+    return {available: true, method: methodText, video: videoText, resolution: resolutionText, dynamicRange: rangeText, audio: audioText, bitrate: bitrateText, container: containerText, summary: summaryParts.join(dot), rows: rows}
+end function
+
+function RKLocalServerLabel(account as dynamic) as string
+    if not RKObject(account) then return "Local network address: Not set"
+    localUrl = RKString(account.localServer)
+    if localUrl = "" then return "Local network address: Not set"
+    active = RKString(account.activeServer)
+    dot = " " + chr(183) + " "
+    if active = localUrl then return "Local network address: " + localUrl + dot + "Active"
+    if active <> "" and active = RKString(account.server) then return "Local network address: " + localUrl + dot + "Using remote"
+    return "Local network address: " + localUrl
+end function

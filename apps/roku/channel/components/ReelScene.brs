@@ -60,6 +60,8 @@ sub init()
     m.view = "connections"
     m.stack = []
     m.pageRows = []
+    m.items = []
+    m.total = 0
     m.collectionStart = 0
     m.seasonItemsFull = []
     m.actionNames = []
@@ -69,6 +71,11 @@ sub init()
     m.bitrate = 20000000
     m.heroItem = invalid
     m.playWhenLoaded = -1
+    m.autoSkippedIntro = false
+    m.localServerIndex = -1
+    m.pendingLocalServer = ""
+    m.lastSurpriseId = ""
+    m.lastRandomEpisodeId = ""
     m.busy = false
     m.closing = false
     m.plan = invalid
@@ -351,6 +358,11 @@ sub onResult(event as object)
     end if
     result = packet.result
     kind = r.kind
+    resolvedServer = RKString(r.resolvedServer)
+    if resolvedServer <> "" and m.active >= 0 and r.generation = m.generation and r.accountKey = RKAccountKey(m.account)
+        m.account["activeServer"] = resolvedServer
+        m.accounts[m.active]["activeServer"] = resolvedServer
+    end if
     if kind = "report"
         m.reportBusy = false
         if result.ok and r.generation = m.generation and r.accountKey = RKAccountKey(m.account)
@@ -407,8 +419,11 @@ sub onResult(event as object)
             setStatus(result.error, true)
             message("Could not play", result.error, ["Retry", "Cancel"], "playbackError")
         else if kind = "auth"
+            showConnections()
             setStatus(result.error, true)
             message("Could not sign in", result.error, ["Try again", "Cancel"], "authError")
+        else if kind = "surprise" or kind = "randomEpisode"
+            setStatus(result.error, true)
         else
             m.playWhenLoaded = -1
             showMessage(RKErrorTitle(kind, result.expired = true), result.error, ["Retry", "Manage servers"], ["retry", "connections"])
@@ -462,7 +477,7 @@ sub onResult(event as object)
         m.accounts = updated.accounts
         index = updated.selected
         m.draft = invalid
-        activate(index)
+        activate(index, false)
         saveMetadata()
     else if kind = "home"
         m.pageRows = result.rows
@@ -507,21 +522,40 @@ sub onResult(event as object)
             showRows(m.pageRows)
             restoreReloadFocus()
         end if
+    else if kind = "surprise"
+        m.lastSurpriseId = RKString(result.item.Id)
+        pushPage()
+        openDetails(result.item, -1.0#)
+    else if kind = "randomEpisode"
+        m.lastRandomEpisodeId = RKString(result.item.Id)
+        pushPage()
+        m.detail = result.item
+        m.requestedItemId = result.item.Id
+        m.trackAudio = invalid
+        m.trackSubtitle = invalid
+        showDetails()
+        beginPlayback(0, false)
     else if kind = "playback"
         playNative(result)
     end if
 end sub
 
-sub activate(index as integer)
+sub activate(index as integer, probeLocal = true as boolean)
     closeEpisodePanel()
     m.playerEpoch += 1
     m.seasonItemsFull = []
     m.generation += 1
     m.active = index
     m.account = m.accounts[index]
-    m.bitrate = RKNumber(m.account.bitrate, 20000000)
+    if probeLocal
+        m.account["activeServer"] = ""
+        m.accounts[index]["activeServer"] = ""
+    end if
+    m.bitrate = RKValidBitrate(m.account.bitrate)
     m.stack = []
     m.pageRows = []
+    m.items = []
+    m.total = 0
     m.rows.content = invalid
     updateAccountLabel()
     if RKString(m.account.token) = "" then beginSignIn(m.account) else navigate("home")
@@ -551,6 +585,8 @@ sub navigate(view as string, filter = "All" as string)
     m.pendingFront = invalid
     m.playWhenLoaded = -1
     m.pageRows = []
+    m.items = []
+    m.total = 0
     m.rows.content = invalid
     m.rows.visible = false
     m.actions.visible = false
@@ -651,7 +687,7 @@ sub showRows(rows as object, takeFocus = true as boolean, emptyMessage = "Nothin
                 url = ""
                 route = RKArtworkRoute(item, shape, spec.maxWidth)
                 if route <> ""
-                    scoped = RKScopedURL(m.account.server, route)
+                    scoped = RKScopedURL(RKAccountServer(m.account), route)
                     if scoped.ok then url = scoped.url
                 end if
                 card.hdPosterUrl = url
@@ -730,7 +766,20 @@ sub showSettings()
     if m.account.history = true then privateViewing = "Private viewing: Off"
     automatic = "Play next episode automatically: On"
     if m.account.autoNext = false then automatic = "Play next episode automatically: Off"
-    showActions([privateViewing, automatic, "Streaming quality: " + RKQualityLabel(m.bitrate), "Manage servers", "Sign out or remove this server"], ["history", "autoNext", "quality", "connections", "connectionOptions"])
+    labels = [privateViewing, automatic, "Streaming quality: " + RKQualityLabel(m.bitrate), RKLocalServerLabel(m.account)]
+    names = ["history", "autoNext", "quality", "localServer"]
+    skippedCount = RKNormalizeSkipIntroShows(m.account.skipIntroShows).count()
+    if skippedCount > 0
+        noun = " shows"
+        if skippedCount = 1 then noun = " show"
+        labels.push("Always skip intro: " + str(skippedCount).trim() + noun)
+        names.push("skipIntroSettings")
+    end if
+    labels.push("Manage servers")
+    names.push("connections")
+    labels.push("Sign out or remove this server")
+    names.push("connectionOptions")
+    showActions(labels, names)
 end sub
 
 sub loadLibrary()
@@ -754,7 +803,7 @@ sub pushPage()
     buttonFocus = -1
     if m.buttons.visible and m.buttons.hasFocus() then buttonFocus = m.buttons.focusIndex
     m.reloadFocus = invalid
-    m.stack.push({buttonFocus: buttonFocus, view: m.view, pageRows: m.pageRows, options: ParseJson(FormatJson(m.options)), detail: m.detail, title: m.top.findNode("title").text, meta: m.top.findNode("meta").text, genres: m.top.findNode("genres").text, description: m.top.findNode("description").text, layout: m.layoutMode, focus: focus, actionLabels: m.actionLabels, actionNames: m.actionNames, actionsVisible: m.actions.visible, audio: m.trackAudio, subtitle: m.trackSubtitle, requestedItemId: m.requestedItemId, episodeSeason: m.episodeSeason, collectionStart: m.collectionStart, seasonItemsFull: m.seasonItemsFull})
+    m.stack.push({buttonFocus: buttonFocus, view: m.view, pageRows: m.pageRows, items: m.items, total: m.total, options: ParseJson(FormatJson(m.options)), detail: m.detail, title: m.top.findNode("title").text, meta: m.top.findNode("meta").text, genres: m.top.findNode("genres").text, description: m.top.findNode("description").text, layout: m.layoutMode, focus: focus, actionLabels: m.actionLabels, actionNames: m.actionNames, actionsVisible: m.actions.visible, audio: m.trackAudio, subtitle: m.trackSubtitle, requestedItemId: m.requestedItemId, episodeSeason: m.episodeSeason, collectionStart: m.collectionStart, seasonItemsFull: m.seasonItemsFull})
 end sub
 
 sub backPage()
@@ -769,6 +818,8 @@ sub backPage()
     state = m.stack.pop()
     m.view = state.view
     m.pageRows = state.pageRows
+    m.items = state.items
+    m.total = state.total
     m.options = state.options
     m.detail = state.detail
     m.trackAudio = state.audio
@@ -846,19 +897,25 @@ sub onRowSelected()
     m.autoNextCancelled = true
     if m.busy then return
     selectedPosition = m.rows.rowItemSelected
-    node = m.rows.content.getChild(selectedPosition[0]).getChild(selectedPosition[1])
+    if selectedPosition = invalid or selectedPosition.count() < 2 or m.rows.content = invalid then return
+    rowNode = m.rows.content.getChild(selectedPosition[0])
+    if rowNode = invalid then return
+    node = rowNode.getChild(selectedPosition[1])
+    if node = invalid then return
     item = node.reelItem
     if RKString(item.reelAction) = "browse"
         pushPage()
         m.view = "library"
         m.options = {filter: item.filter, sort: "Recently added", start: 0, search: ""}
+        syncTabs()
+        updateAccountLabel()
         loadLibrary()
         return
     end if
     if RKString(item.reelAction) = "more" or RKString(item.reelAction) = "previous"
         delta = 60
         if item.reelAction = "previous" then delta = -60
-        if m.view = "seasons"
+        if m.view = "seasons" or (m.view = "details" and RKObject(m.detail) and RKString(m.detail.Type) = "Series")
             m.collectionStart += delta
             showSeasonPage()
         else if m.view = "episodes"
@@ -894,14 +951,17 @@ end sub
 sub onRowFocused()
     if m.rows.content = invalid or not m.rows.visible then return
     position = m.rows.rowItemFocused
+    if position = invalid or position.count() < 2 then return
     row = position[0]
     column = position[1]
     if row < 0 or row >= m.rowShapes.count() then return
+    rowNode = m.rows.content.getChild(row)
+    if rowNode = invalid then return
     if m.lastRow >= 0 and row <> m.lastRow
         key = str(row).trim()
         remembered = invalid
         if m.rowMemory.doesExist(key) then remembered = m.rowMemory[key]
-        count = m.rows.content.getChild(row).getChildCount()
+        count = rowNode.getChildCount()
         target = RKLandingColumn(m.lastColumn, m.rowShapes[m.lastRow], m.rowShapes[row], count, remembered)
         if target <> column
             m.lastRow = row
@@ -980,10 +1040,11 @@ sub applyBackdrop(route as string)
     m.backdropRoute = route
     url = ""
     if route <> "" and m.active >= 0
-        scoped = RKScopedURL(m.account.server, route)
+        scoped = RKScopedURL(RKAccountServer(m.account), route)
         if scoped.ok then url = scoped.url
     end if
     if url = ""
+        m.backdropFade.control = "stop"
         m.backdropFront.uri = ""
         m.backdropBack.uri = ""
         m.backdropFront.opacity = 0
@@ -994,23 +1055,17 @@ sub applyBackdrop(route as string)
     agent.addHeader("Authorization", RKAuthorization(m.account, m.device))
     m.backdropBack.setHttpAgent(agent)
     m.backdropFront.setHttpAgent(agent)
+    m.backdropFade.control = "stop"
     m.backdropBack.uri = m.backdropFront.uri
     m.backdropFront.opacity = 0
     m.backdropFront.uri = url
     m.backdropFade.control = "start"
 end sub
 
-' A movie or episode sets its title block low over the artwork, as the other TV clients do. A series
-' keeps it high, leaving room for the seasons row under its buttons.
-sub showDetails()
-    item = m.detail
-    isSeries = RKString(item.Type) = "Series"
-    if isSeries then applyLayout("details") else applyLayout("feature")
-    itemHeader(item, RKString(item.Overview, "No description available."))
-    showBackdrop(RKBackdropRoute(item), true)
+function detailButtons(item as object) as object
     labels = []
     names = []
-    if isSeries
+    if RKString(item.Type) = "Series"
         ' A series leads with its next-up episode ("Resume S1 E2"). Episodes follows, or leads without
         ' one, and opens the episode list of the season to watch next.
         upNext = item.reelNextUp
@@ -1022,6 +1077,12 @@ sub showDetails()
         end if
         labels.push("Episodes")
         names.push("seasonEpisodes")
+        labels.push("Random episode")
+        names.push("randomEpisode")
+        skipLabel = "Always skip intro: Off"
+        if RKShouldAutoSkipIntro(m.account, item.Id) then skipLabel = "Always skip intro: On"
+        labels.push(skipLabel)
+        names.push("toggleSkipIntro")
     else
         resume = RKResume(item)
         if resume > 0
@@ -1035,14 +1096,39 @@ sub showDetails()
         end if
         labels.push("Audio and subtitles")
         names.push("tracks")
+        labels.push("Stream info")
+        names.push("streamInfo")
     end if
-    m.buttonNames = names
-    m.buttons.labels = labels
+    return {labels: labels, names: names}
+end function
+
+' A movie or episode sets its title block low over the artwork, as the other TV clients do. A series
+' keeps it high, leaving room for the seasons row under its buttons.
+sub showDetails()
+    item = m.detail
+    isSeries = RKString(item.Type) = "Series"
+    if isSeries then applyLayout("details") else applyLayout("feature")
+    itemHeader(item, RKString(item.Overview, "No description available."))
+    showBackdrop(RKBackdropRoute(item), true)
+    spec = detailButtons(item)
+    m.buttonNames = spec.names
+    m.buttons.labels = spec.labels
     m.buttons.focusIndex = 0
     m.buttons.visible = true
     m.actions.visible = false
     m.rows.visible = false
     claimFocus("buttons")
+end sub
+
+sub refreshDetailsButtons()
+    if not RKObject(m.detail) or not m.buttons.visible then return
+    keep = m.buttons.focusIndex
+    spec = detailButtons(m.detail)
+    m.buttonNames = spec.names
+    m.buttons.labels = spec.labels
+    if keep >= spec.names.count() then keep = spec.names.count() - 1
+    if keep < 0 then keep = 0
+    m.buttons.focusIndex = keep
 end sub
 
 sub onButton()
@@ -1056,7 +1142,9 @@ end sub
 sub onAction()
     if not m.video.visible then m.autoNextCancelled = true
     if m.busy then return
-    runAction(m.actionNames[m.actions.itemSelected])
+    index = m.actions.itemSelected
+    if index < 0 or index >= m.actionNames.count() then return
+    runAction(m.actionNames[index])
 end sub
 
 sub runAction(name as string)
@@ -1090,6 +1178,15 @@ sub runAction(name as string)
     else if name = "seasonEpisodes"
         season = RKNextUpSeason(m.seasonItemsFull, m.detail.reelNextUp)
         if season <> invalid then openSeason(season)
+    else if name = "randomEpisode"
+        if RKObject(m.detail) and RKString(m.detail.Id) <> "" then request("randomEpisode", {seriesId: m.detail.Id, excludeId: m.lastRandomEpisodeId})
+    else if name = "toggleSkipIntro"
+        if RKObject(m.detail) and RKString(m.detail.Id) <> ""
+            toggleShowSkipIntro(RKString(m.detail.Id))
+            refreshDetailsButtons()
+        end if
+    else if name = "streamInfo"
+        showStreamInfo()
     else if name = "nextUp"
         episode = m.detail.reelNextUp
         if not RKObject(episode) then return
@@ -1112,7 +1209,13 @@ sub runAction(name as string)
     else if name = "resume"
         beginPlayback(RKResume(m.detail), false)
     else if name = "tracks"
-        message("Audio and subtitles", "Choose what to change for this title.", ["Audio", "Subtitles", "Cancel"], "tracks")
+        if RKObject(m.detail) and RKString(m.detail.Type) = "Episode" and RKString(m.detail.SeriesId) <> ""
+            skipChoice = "Always skip intro for this show: Off"
+            if RKShouldAutoSkipIntro(m.account, m.detail.SeriesId) then skipChoice = "Always skip intro for this show: On"
+            message("Audio and subtitles", "Choose what to change for this title.", ["Audio", "Subtitles", skipChoice, "Cancel"], "tracks")
+        else
+            message("Audio and subtitles", "Choose what to change for this title.", ["Audio", "Subtitles", "Cancel"], "tracks")
+        end if
     else if name = "audio" or name = "subtitles"
         trackDialog(name)
     else if name = "history"
@@ -1140,6 +1243,13 @@ sub runAction(name as string)
             labels.push(preset.label)
         end for
         message("Streaming quality", "Choose a maximum bitrate. Jellyfin may transcode to fit the connection.", labels, "quality")
+    else if name = "localServer"
+        beginLocalServer(m.active)
+    else if name = "skipIntroSettings"
+        count = RKNormalizeSkipIntroShows(m.account.skipIntroShows).count()
+        noun = " shows"
+        if count = 1 then noun = " show"
+        message("Always skip intro", "Reel remembers " + str(count).trim() + noun + " to skip intros automatically when intro markers are provided by Jellyfin.", ["Clear saved shows", "Cancel"], "clearSkipIntro")
     else if name = "connectionOptions"
         m.connectionIndex = m.active
         message("Connection", "Sign out ends the session. Remove also deletes this saved connection label.", connectionChoices(m.connectionIndex), "connectionChoice")
@@ -1152,7 +1262,7 @@ function connectionChoices(index as integer) as object
     if index >= 0 and index < m.accounts.count()
         if RKString(m.accounts[index].token) <> "" then first = "Open"
     end if
-    return [first, "Sign out", "Remove connection", "Cancel"]
+    return [first, "Local network address", "Sign out", "Remove connection", "Cancel"]
 end function
 
 ' Opens a title's details page; playFrom >= 0 starts playback from there once the details arrive.
@@ -1160,6 +1270,8 @@ sub openDetails(item as object, playFrom as double)
     m.requestedItemId = item.Id
     m.view = "details"
     m.playWhenLoaded = playFrom
+    m.collectionStart = 0
+    m.seasonItemsFull = []
     request("details", {itemId: item.Id})
 end sub
 
@@ -1187,8 +1299,32 @@ sub retryPage()
 end sub
 
 sub beginSignIn(metadata as object)
-    m.draft = {server: RKString(metadata.server), username: RKString(metadata.username)}
+    m.draft = {server: RKString(metadata.server), localServer: RKString(metadata.localServer), username: RKString(metadata.username)}
     keyboard("Jellyfin server", m.draft.server, "server")
+end sub
+
+sub beginLocalServer(index as integer)
+    if index < 0 or index >= m.accounts.count() then return
+    m.localServerIndex = index
+    keyboard("Local network address", RKString(m.accounts[index].localServer), "localServer")
+end sub
+
+sub applyLocalServer(url as string)
+    if m.localServerIndex < 0 or m.localServerIndex >= m.accounts.count() then return
+    m.accounts[m.localServerIndex]["localServer"] = url
+    m.accounts[m.localServerIndex]["activeServer"] = ""
+    if m.localServerIndex = m.active
+        m.account["localServer"] = url
+        m.account["activeServer"] = ""
+    end if
+    saveMetadata()
+    if url <> ""
+        setStatus("Local network address saved. Reel will try it first.")
+    else
+        setStatus("Local network address cleared.")
+    end if
+    if m.view = "settings" then showSettings()
+    if m.view = "connections" then showConnections()
 end sub
 
 sub keyboard(title as string, value as string, purpose as string)
@@ -1199,6 +1335,10 @@ sub keyboard(title as string, value as string, purpose as string)
     if purpose = "search"
         d.buttons = ["Search", "Cancel"]
         d.textEditBox.hintText = "Movies, series and episodes"
+    else if purpose = "localServer"
+        d.buttons = ["Save", "Cancel"]
+        d.textEditBox.hintText = "Optional, e.g. https://jellyfin.local:8920"
+        d.message = ["Tried first on your local network, with automatic fallback to your main server. Leave blank to clear."]
     else
         d.buttons = ["Continue", "Cancel"]
         d.message = ["Passwords and sign-in tokens stay in memory for this app session."]
@@ -1241,9 +1381,27 @@ sub onKeyboard(event as object)
         end if
         m.draft.username = value.trim()
         keyboard("Password", "", "password")
+    else if purpose = "localServer"
+        trimmed = value.trim()
+        if trimmed = ""
+            applyLocalServer("")
+            return
+        end if
+        base = RKNormalizeLocalServer(trimmed)
+        if not base.ok
+            m.pendingLocalServer = trimmed
+            message("Check the local address", base.error, ["Edit", "Cancel"], "localServerError")
+            return
+        end if
+        if base.insecure
+            m.pendingLocalServer = base.url
+            message("Trust this local network?", "HTTP sends sign-in details and video without encryption. Continue only on a local network you trust. HTTPS is recommended.", ["Continue on this network", "Cancel"], "trustLocalHTTP")
+        else
+            applyLocalServer(base.url)
+        end if
     else if purpose = "password"
         header("Connecting", "Making room for your library.", "Sign-in is for this app session. No password or token is saved to the registry.")
-        request("auth", {account: {server: m.draft.server, token: "", userId: "", history: false}, username: m.draft.username, password: value})
+        request("auth", {account: {server: m.draft.server, localServer: RKString(m.draft.localServer), activeServer: "", token: "", userId: "", history: false}, username: m.draft.username, password: value, preferLocal: true})
         value = ""
     else if purpose = "search"
         if value.trim() = ""
@@ -1272,14 +1430,25 @@ sub onMessage(event as object)
     if m.top.dialog <> invalid then m.top.dialog.close = true
     if purpose = "trustHTTP" and index = 0
         keyboard("Username", m.draft.username, "username")
+    else if purpose = "trustLocalHTTP" and index = 0
+        applyLocalServer(m.pendingLocalServer)
+    else if purpose = "localServerError" and index = 0
+        keyboard("Local network address", m.pendingLocalServer, "localServer")
     else if purpose = "serverError" and index = 0
         keyboard("Jellyfin server", m.draft.server, "server")
     else if purpose = "authError"
         if index = 0 then keyboard("Username", m.draft.username, "username") else showConnections()
     else if purpose = "connectionChoice"
         if index = 0 then activate(m.connectionIndex)
-        if index = 1 then removeConnection(false)
-        if index = 2 then removeConnection(true)
+        if index = 1 then beginLocalServer(m.connectionIndex)
+        if index = 2 then removeConnection(false)
+        if index = 3 then removeConnection(true)
+    else if purpose = "clearSkipIntro" and index = 0
+        m.account["skipIntroShows"] = []
+        if m.active >= 0 then m.accounts[m.active]["skipIntroShows"] = []
+        saveMetadata()
+        setStatus("Cleared saved intro skip shows.")
+        showSettings()
     else if purpose = "history" and index = 0
         m.account.history = true
         m.accounts[m.active] = m.account
@@ -1296,33 +1465,52 @@ sub onMessage(event as object)
         end if
     else if purpose = "pageOptions"
         if m.view = "home"
-            if index = 0 then retryPage()
+            if index = 0
+                m.account["activeServer"] = ""
+                if m.active >= 0 then m.accounts[m.active]["activeServer"] = ""
+                retryPage()
+            end if
         else if m.view = "search"
             if index = 0 then keyboard("Search", m.options.search, "search")
-            if index = 1 then retryPage()
+            if index = 1
+                m.account["activeServer"] = ""
+                if m.active >= 0 then m.accounts[m.active]["activeServer"] = ""
+                retryPage()
+            end if
         else if m.view = "library"
             if index = 0 then message("Filter", "Choose the titles to show.", ["All", "Movies", "Series", "Episodes"], "filter")
             if index = 1 then message("Sort", "Choose the order for this library.", ["Name", "Recently added", "Year"], "sort")
-            if index = 2
+            if index = 2 then request("surprise", {options: m.options, excludeId: m.lastSurpriseId})
+            if index = 3
                 m.options.start = 0
+                m.account["activeServer"] = ""
+                if m.active >= 0 then m.accounts[m.active]["activeServer"] = ""
                 retryPage()
             end if
         end if
     else if purpose = "filter"
         values = ["All", "Movies", "Series", "Episodes"]
-        m.options.filter = values[index]
-        m.options.start = 0
-        loadLibrary()
+        if index >= 0 and index < values.count()
+            m.options.filter = values[index]
+            m.options.start = 0
+            syncTabs()
+            loadLibrary()
+        end if
     else if purpose = "sort"
         values = ["Name", "Recently added", "Year"]
-        m.options.sort = values[index]
-        m.options.start = 0
-        loadLibrary()
+        if index >= 0 and index < values.count()
+            m.options.sort = values[index]
+            m.options.start = 0
+            loadLibrary()
+        end if
     else if purpose = "tracks"
         if index = 0 then trackDialog("audio")
         if index = 1 then trackDialog("subtitles")
+        if index = 2 and RKObject(m.detail) and RKString(m.detail.Type) = "Episode" and RKString(m.detail.SeriesId) <> ""
+            toggleShowSkipIntro(RKString(m.detail.SeriesId))
+        end if
     else if purpose = "audio" or purpose = "subtitles"
-        if index < m.trackChoices.count()
+        if index >= 0 and index < m.trackChoices.count()
             if purpose = "audio" then m.trackAudio = m.trackChoices[index] else m.trackSubtitle = m.trackChoices[index]
             setStatus("Track choice applies when you play this title.")
         end if
@@ -1452,6 +1640,7 @@ sub playNative(plan as object)
     if not RKCanStartPlayback(m.closing, m.video.visible) then return
     m.autoNextCancelled = false
     m.finishedNaturally = false
+    m.autoSkippedIntro = false
     m.keepEpisodePanel = false
     m.playerItem = ParseJson(FormatJson(m.detail))
     m.playerPrevious = invalid
@@ -1490,7 +1679,74 @@ sub onVideoPosition()
     if m.closing then return
     m.lastPosition = m.video.position
     if m.plan <> invalid then m.lastAbsolutePosition = m.lastPosition + m.plan.offset
+    maybeAutoSkipIntro()
     updatePlayerActions()
+end sub
+
+sub maybeAutoSkipIntro()
+    if not m.video.visible or m.closing or m.plan = invalid or not RKObject(m.playerItem) then return
+    target = RKAutoSkipIntroTarget(m.playAccount, m.introSegments, m.playerItem, m.lastAbsolutePosition, m.plan.offset, m.video.duration, m.autoSkippedIntro = true)
+    if target >= 0
+        m.autoSkippedIntro = true
+        m.video.seek = target
+    end if
+end sub
+
+sub toggleShowSkipIntro(seriesId as string)
+    target = RKString(seriesId).trim()
+    if target = "" then return
+    enabled = not RKShouldAutoSkipIntro(m.account, target)
+    RKSetAutoSkipIntro(m.account, target, enabled)
+    if m.active >= 0 and m.active < m.accounts.count()
+        m.accounts[m.active] = m.account
+    end if
+    if RKObject(m.playAccount) and RKAccountKey(m.playAccount) = RKAccountKey(m.account)
+        RKSetAutoSkipIntro(m.playAccount, target, enabled)
+    end if
+    saveMetadata()
+    if enabled
+        setStatus("Always skip intro is on for this show.")
+        maybeAutoSkipIntro()
+    else
+        setStatus("Always skip intro is off for this show.")
+    end if
+end sub
+
+sub showPlayerOptions()
+    if not m.video.visible or m.closing or not RKObject(m.playerItem) then return
+    labels = ["Stream info"]
+    actions = [{kind: "stream-info"}]
+    if RKString(m.playerItem.Type) = "Episode" and RKString(m.playerItem.SeriesId) <> ""
+        skipLabel = "Always skip intro for this show: Off"
+        if RKShouldAutoSkipIntro(m.account, m.playerItem.SeriesId) then skipLabel = "Always skip intro for this show: On"
+        labels.push(skipLabel)
+        actions.push({kind: "toggle-skip-intro"})
+    end if
+    labels.push("Close")
+    actions.push({kind: "cancel"})
+    showEpisodePanel("Playback options", RKDisplayTitle(m.playerItem), labels, actions, "player-options")
+end sub
+
+sub showStreamInfo()
+    targetItem = m.detail
+    activePlan = invalid
+    if m.video.visible and RKObject(m.playerItem)
+        targetItem = m.playerItem
+        activePlan = m.plan
+    end if
+    if not RKObject(targetItem) then return
+    info = RKStreamInfo(targetItem, activePlan, m.bitrate, m.trackAudio, m.trackSubtitle)
+    labels = []
+    actions = []
+    for each line in info.rows
+        labels.push(line)
+        actions.push({kind: "noop"})
+    end for
+    labels.push("Close")
+    actions.push({kind: "close-info"})
+    subtitle = RKDisplayTitle(targetItem)
+    if info.summary <> "" then subtitle += " " + chr(183) + " " + info.summary
+    showEpisodePanel("Stream info", subtitle, labels, actions, "stream-info")
 end sub
 
 sub onVideoState()
@@ -1510,8 +1766,6 @@ sub onVideoState()
         sendReport("progress")
     else if state = "error" or state = "finished"
         closePlayer(RKPlayerEndReason(state, m.pendingEpisodeId))
-    else if state = "stopped" and m.closing
-        stoppedPlayer()
     end if
 end sub
 
@@ -1543,7 +1797,7 @@ sub closePlayer(reason as string)
     if m.closing then return
     m.nextEpisodeTimer.control = "stop"
     m.autoNextRemaining = 0
-    m.keepEpisodePanel = reason = "finished" and m.episodePanel.visible and m.episodePanelMode <> "countdown" and m.pendingEpisodeId = ""
+    m.keepEpisodePanel = reason = "finished" and m.episodePanel.visible and m.episodePanelMode <> "countdown" and m.episodePanelMode <> "stream-info" and m.episodePanelMode <> "player-options" and m.pendingEpisodeId = ""
     if m.keepEpisodePanel then m.autoNextCancelled = true else m.episodePanel.visible = false
     if reason <> "episode"
         m.pendingEpisode = invalid
@@ -1618,6 +1872,9 @@ function onKeyEvent(key as string, press as boolean) as boolean
         if key = "back"
             closePlayer("back")
             return true
+        else if key = "options" and not m.closing
+            showPlayerOptions()
+            return true
         end if
         return false
     end if
@@ -1630,7 +1887,7 @@ function onKeyEvent(key as string, press as boolean) as boolean
             area = "buttons"
         else if m.rows.hasFocus()
             area = "rows"
-            rowIndex = m.rows.rowItemFocused[0]
+            if m.rows.rowItemFocused <> invalid and m.rows.rowItemFocused.count() > 0 then rowIndex = m.rows.rowItemFocused[0]
         end if
         route = RKFocusRoute(key, area, {rowIndex: rowIndex, actionIndex: m.actions.itemFocused, navVisible: true, buttonsVisible: m.buttons.visible, rowsVisible: m.rows.visible, actionsVisible: m.actions.visible})
         if route <> ""
@@ -1657,7 +1914,7 @@ function onKeyEvent(key as string, press as boolean) as boolean
     end if
     if key = "options" and not m.busy
         if m.view = "home" then message("Home", "Refresh the shelves from your server.", ["Refresh", "Cancel"], "pageOptions")
-        if m.view = "library" then message("Library", "Shape your collection.", ["Filter", "Sort", "Refresh", "Cancel"], "pageOptions")
+        if m.view = "library" then message("Library", "Shape your collection.", ["Filter", "Sort", "Surprise me", "Refresh", "Cancel"], "pageOptions")
         if m.view = "search" then message("Search", "Find another title or refresh these results.", ["New search", "Refresh", "Cancel"], "pageOptions")
         return true
     end if
@@ -1764,6 +2021,7 @@ sub onPlayerResult(source as dynamic, result as object)
     if kind = "playerIntro"
         if m.closing or not m.video.visible then return
         if result.ok then m.introSegments = result.segments
+        maybeAutoSkipIntro()
         updatePlayerActions()
         return
     end if
@@ -1839,7 +2097,12 @@ sub onEpisodeChoice()
     index = m.episodeChoices.itemSelected
     if index < 0 or index >= m.episodeChoiceActions.count() then return
     choice = m.episodeChoiceActions[index]
-    if choice.kind = "cancel" then closeEpisodePanel()
+    if choice.kind = "cancel" or choice.kind = "close-info" then closeEpisodePanel()
+    if choice.kind = "stream-info" then showStreamInfo()
+    if choice.kind = "toggle-skip-intro" and RKObject(m.playerItem)
+        toggleShowSkipIntro(RKString(m.playerItem.SeriesId))
+        showPlayerOptions()
+    end if
     if choice.kind = "season" then showPlayerEpisodes(choice.item, 0)
     if choice.kind = "seasons" or choice.kind = "retry-seasons" then showPlayerSeasons()
     if choice.kind = "page" then showPlayerEpisodes(m.pickerSeason, choice.start)
@@ -1925,6 +2188,8 @@ sub onNextEpisodeTimer()
     if m.autoNextRemaining = 0
         queueEpisode(m.playerNext)
     else
-        setText("episodePanelMessage", RKString(m.playerNext.Name, "Next episode") + " starts in " + str(m.autoNextRemaining).trim() + " seconds.")
+        unit = " seconds."
+        if m.autoNextRemaining = 1 then unit = " second."
+        setText("episodePanelMessage", RKString(m.playerNext.Name, "Next episode") + " starts in " + str(m.autoNextRemaining).trim() + unit)
     end if
 end sub

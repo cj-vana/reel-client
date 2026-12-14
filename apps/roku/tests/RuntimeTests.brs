@@ -25,14 +25,32 @@ function dispatch(specimen as object) as dynamic
     p = specimen.args
     op = specimen.op
     if op = "normalize" then return RKNormalizeServer(p.value)
+    if op = "normalizeLocal" then return RKNormalizeLocalServer(p.value)
+    if op = "serverCandidates" then return RKServerCandidates(p.account, p.preferLocal = true)
+    if op = "accountServer" then return RKAccountServer(p.account)
+    if op = "fallbackAllowed" then return RKFallbackAllowed(p.response)
     if op = "scope" then return RKScopedURL(p.server, p.path)
     if op = "encode" then return RKEncode(p.value)
+    if op = "rkString" then return RKString(p.value, p.fallback)
+    if op = "rkQuery" then return RKQuery(p.values)
+    if op = "tickString" then return RKTickString(p.seconds)
     if op = "auth" then return RKAuthResponse(p.server, p.username, p.auth, p.info)
     if op = "metadata" then return RKMetadata(p.accounts, p.device)
     if op = "restore" then return RKRestore(p.value)
     if op = "items" then return RKItems(p.value)
     if op = "append" then return RKAppendItems(p.existing, p.page)
     if op = "query" then return RKLibraryQuery(p.account, p.options)
+    if op = "surpriseQuery" then return RKSurpriseQuery(p.account, p.options)
+    if op = "randomEpisodeQuery" then return RKRandomEpisodeQuery(p.account, p.seriesId)
+    if op = "randomPick" then return RKRandomPick(p.items, RKNumber(p.roll, -1.0#), RKString(p.excludeId))
+    if op = "normalizeSkipShows" then return RKNormalizeSkipIntroShows(p.value)
+    if op = "shouldAutoSkip" then return RKShouldAutoSkipIntro(p.account, p.seriesId)
+    if op = "setAutoSkip"
+        acc = RKCopyAccount(p.account)
+        RKSetAutoSkipIntro(acc, p.seriesId, p.enabled = true)
+        return acc.skipIntroShows
+    end if
+    if op = "autoSkipTarget" then return RKAutoSkipIntroTarget(p.account, p.items, p.item, p.position, p.offset, p.duration, p.alreadySkipped = true)
     if op = "resume" then return RKResume(p.item)
     if op = "episodeNeighbors" then return RKEpisodeNeighbors(p.items, p.item)
     if op = "introTarget" then return RKIntroTarget(p.items, p.item, p.position, p.offset, p.duration)
@@ -57,7 +75,11 @@ function dispatch(specimen as object) as dynamic
     if op = "canRelease" then return RKCanReleasePlayer(p.closing, p.state)
     if op = "reconcileRecovery" then return RKReconcileRecovery(p.saved, p.current, p.activeKey)
     if op = "recoveryFlow" then return recoveryFlow(p)
-    if op = "perform" then return perform(p)
+    if op = "perform"
+        res = perform(p)
+        if RKString(p.resolvedServer) <> "" and RKObject(res) then res["resolvedServer"] = p.resolvedServer
+        return res
+    end if
     return RKError("Unknown test operation.")
 end function
 
@@ -169,6 +191,15 @@ function formatCase(p as object) as dynamic
     if fn = "qualityLabel" then return RKQualityLabel(p.bitrate)
     if fn = "errorTitle" then return RKErrorTitle(p.kind, p.expired)
     if fn = "shape" then return RKShapeSpec(p.shape)
+    if fn = "bitrateText" then return RKBitrateText(p.bps)
+    if fn = "videoCodec" then return RKVideoCodecLabel(p.codec)
+    if fn = "audioCodec" then return RKAudioCodecLabel(p.codec)
+    if fn = "resolution" then return RKResolutionLabel(p.width, p.height)
+    if fn = "dynamicRange" then return RKDynamicRangeLabel(p.rangeType, p.range)
+    if fn = "frameRate" then return RKFrameRateText(p.rate)
+    if fn = "streamInfo" then return RKStreamInfo(p.item, p.plan, RKNumber(p.bitrateCap, 20000000), p.audio, p.subtitle)
+    if fn = "localServerLabel" then return RKLocalServerLabel(p.account)
+    if fn = "displayTitle" then return RKDisplayTitle(p.item)
     return invalid
 end function
 

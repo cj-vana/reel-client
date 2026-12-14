@@ -1,5 +1,61 @@
 function fetch(r as object, route as string, query = invalid as dynamic, method = "GET" as string, body = invalid as dynamic) as object
-    return m.transport.send(RKRequest(r.account, r.device, route, query, method, body))
+    preferLocal = r.preferLocal = true and RKString(r.resolvedServer) = ""
+    candidates = RKServerCandidates(r.account, preferLocal)
+    if candidates.count() = 0 then return m.transport.send(RKRequest(r.account, r.device, route, query, method, body))
+    last = RKError("Could not reach the server. Check the connection and try again.")
+    for i = 0 to candidates.count() - 1
+        envelope = RKRequest(r.account, r.device, route, query, method, body, candidates[i])
+        if envelope.ok and i < candidates.count() - 1 then envelope["timeoutMs"] = 3000
+        response = m.transport.send(envelope)
+        if response.ok
+            r["resolvedServer"] = candidates[i]
+            r.account["activeServer"] = candidates[i]
+            return response
+        end if
+        last = response
+        if not RKFallbackAllowed(response) then return response
+    end for
+    return last
+end function
+
+function fetchBatch(r as object, endpoints as object) as object
+    preferLocal = r.preferLocal = true and RKString(r.resolvedServer) = ""
+    candidates = RKServerCandidates(r.account, preferLocal)
+    if candidates.count() = 0
+        envelopes = []
+        for each endpoint in endpoints
+            envelopes.push(RKRequest(r.account, r.device, endpoint.route, endpoint.query))
+        end for
+        return m.transport.batch(envelopes)
+    end if
+    last = []
+    for c = 0 to candidates.count() - 1
+        envelopes = []
+        for each endpoint in endpoints
+            envelope = RKRequest(r.account, r.device, endpoint.route, endpoint.query, "GET", invalid, candidates[c])
+            if envelope.ok and c < candidates.count() - 1 then envelope["timeoutMs"] = 3000
+            envelopes.push(envelope)
+        end for
+        responses = m.transport.batch(envelopes)
+        last = responses
+        anyOk = false
+        allFallback = responses.count() > 0
+        for each response in responses
+            if response.ok
+                anyOk = true
+                allFallback = false
+            else if not RKFallbackAllowed(response)
+                allFallback = false
+            end if
+        end for
+        if anyOk
+            r["resolvedServer"] = candidates[c]
+            r.account["activeServer"] = candidates[c]
+            return responses
+        end if
+        if not allFallback then return responses
+    end for
+    return last
 end function
 
 function page(r as object, route as string, query as object) as object
@@ -25,7 +81,12 @@ function perform(r as object) as object
         auth = fetch(r, "Users/AuthenticateByName", invalid, "POST", {Username: r.username, Pw: r.password})
         r.password = ""
         if not auth.ok then return auth
-        return RKAuthResponse(r.account.server, r.username, auth.data, info.data)
+        signedIn = RKAuthResponse(r.account.server, r.username, auth.data, info.data)
+        if signedIn.ok
+            signedIn.account["localServer"] = RKString(r.account.localServer)
+            signedIn.account["activeServer"] = RKString(r.resolvedServer, RKAccountServer(r.account))
+        end if
+        return signedIn
     else if kind = "home"
         rows = []
         failures = []
@@ -36,11 +97,7 @@ function perform(r as object) as object
             {title: "New episodes", shape: "wide", browse: "Episodes", route: "Items/Latest", query: {userId: r.account.userId, limit: 18, includeItemTypes: "Episode", groupItems: false, fields: "Overview,Genres", enableUserData: true}},
             {title: "Recently added series", browse: "Series", route: "Items/Latest", query: {userId: r.account.userId, limit: 18, includeItemTypes: "Series", fields: "Overview,Genres", enableUserData: true}}
         ]
-        envelopes = []
-        for each endpoint in endpoints
-            envelopes.push(RKRequest(r.account, r.device, endpoint.route, endpoint.query))
-        end for
-        responses = m.transport.batch(envelopes)
+        responses = fetchBatch(r, endpoints)
         for i = 0 to endpoints.count() - 1
             endpoint = endpoints[i]
             response = responses[i]
@@ -62,6 +119,22 @@ function perform(r as object) as object
         return {ok: true, rows: rows, failures: failures}
     else if kind = "library" or kind = "search"
         return page(r, "Items", RKLibraryQuery(r.account, r.options))
+    else if kind = "surprise"
+        response = page(r, "Items", RKSurpriseQuery(r.account, r.options))
+        if not response.ok then return response
+        picked = RKRandomPick(response.items, RKNumber(r.roll, -1.0#), RKString(r.excludeId))
+        if picked = invalid then return RKError("No titles are available for Surprise me.")
+        return {ok: true, item: picked}
+    else if kind = "randomEpisode"
+        response = page(r, "Items", RKRandomEpisodeQuery(r.account, r.seriesId))
+        if not response.ok then return response
+        episodes = []
+        for each episode in response.items
+            if RKEpisodeItem(episode, r.seriesId) then episodes.push(episode)
+        end for
+        picked = RKRandomPick(episodes, RKNumber(r.roll, -1.0#), RKString(r.excludeId))
+        if picked = invalid then return RKError("No episodes are available for this series.")
+        return {ok: true, item: picked}
     else if kind = "details" or kind = "playerDetail"
         response = fetch(r, "Items/" + RKEncode(r.itemId), {userId: r.account.userId, fields: "Overview,Genres,MediaSources", enableUserData: true})
         if not response.ok then return response
@@ -101,7 +174,23 @@ function perform(r as object) as object
         if not response.ok then return response
         return RKPlaybackPlan(r.account, r.item, response.data, r.options, r.device)
     else if kind = "report"
-        return m.transport.send(RKReport(r.account, r.plan, r.event, r.position, r.paused, r.device))
+        candidates = RKServerCandidates(r.account, false)
+        if candidates.count() <= 1 then return m.transport.send(RKReport(r.account, r.plan, r.event, r.position, r.paused, r.device))
+        last = RKError("Could not reach the server. Check the connection and try again.")
+        for i = 0 to candidates.count() - 1
+            envelope = RKReport(r.account, r.plan, r.event, r.position, r.paused, r.device, candidates[i])
+            if not envelope.ok then return envelope
+            if i < candidates.count() - 1 then envelope["timeoutMs"] = 3000
+            response = m.transport.send(envelope)
+            if response.ok
+                r["resolvedServer"] = candidates[i]
+                r.account["activeServer"] = candidates[i]
+                return response
+            end if
+            last = response
+            if not RKFallbackAllowed(response) then return response
+        end for
+        return last
     else if kind = "cleanup"
         if RKAccountKey(r.account) <> r.plan.accountKey then return RKError("Cleanup connection mismatch.")
         if RKString(r.plan.sessionId) = "" then return RKError("Cleanup requires its playback session.")

@@ -11,7 +11,7 @@ sub execute()
     else
         result = perform(r)
     end if
-    m.top.result = {request: {kind: r.kind, accountKey: r.accountKey, generation: r.generation, nonce: r.nonce, job: r.job}, result: result}
+    m.top.result = {request: {kind: r.kind, accountKey: r.accountKey, generation: r.generation, nonce: r.nonce, job: r.job, resolvedServer: RKString(r.resolvedServer)}, result: result}
 end sub
 
 function startTransfer(envelope as object, port as object) as object
@@ -35,12 +35,13 @@ function startTransfer(envelope as object, port as object) as object
         if envelope.body <> invalid then body = FormatJson(envelope.body)
         started = xfer.asyncPostFromString(body)
     end if
-    if not started then return RKError("The request could not start. Check the server address and connection.")
+    if not started then return {ok: false, error: "The request could not start. Check the server address and connection.", transportError: true}
     return {ok: true, xfer: xfer}
 end function
 
 function transferResponse(event as object) as object
     code = event.getResponseCode()
+    if code <= 0 then return {ok: false, error: "Could not reach the server. Check the connection and try again.", transportError: true}
     if code = 401 or code = 403 then return {ok: false, error: "Your sign-in expired or this account lacks permission. Sign in again from Manage servers.", expired: true}
     if code < 200 or code >= 300 then return RKError("The server could not complete this request. Check the connection and try again.")
     text = event.getString()
@@ -57,9 +58,14 @@ function transferMany(envelopes as object) as object
     results = []
     clock = CreateObject("roTimespan")
     clock.mark()
+    timeoutMs = 15000
     for each envelope in envelopes
         index = results.count()
         results.push(invalid)
+        if RKObject(envelope)
+            hint = int(RKNumber(envelope.timeoutMs))
+            if hint >= 1000 and hint < timeoutMs then timeoutMs = hint
+        end if
         started = startTransfer(envelope, port)
         if started.ok
             pending[started.xfer.getIdentity().toStr()] = {xfer: started.xfer, index: index}
@@ -67,7 +73,7 @@ function transferMany(envelopes as object) as object
             results[index] = started
         end if
     end for
-    while pending.count() > 0 and clock.totalMilliseconds() < 15000
+    while pending.count() > 0 and clock.totalMilliseconds() < timeoutMs
         event = wait(250, port)
         if type(event) = "roUrlEvent"
             key = event.getSourceIdentity().toStr()
@@ -79,7 +85,7 @@ function transferMany(envelopes as object) as object
     end while
     for each key in pending
         pending[key].xfer.asyncCancel()
-        results[pending[key].index] = RKError("The server took too long. Check your connection and try again.")
+        results[pending[key].index] = {ok: false, error: "The server took too long. Check your connection and try again.", transportError: true}
     end for
     return results
 end function

@@ -1,6 +1,8 @@
 ' Shared logic: used by the SceneGraph channel and the non-Roku interpreter tests.
 function RKString(value as dynamic, fallback = "" as string) as string
-    if type(value) = "String" or type(value) = "roString" then return value
+    if type(value) = "String" or type(value) = "roString"
+        if value <> "" then return value
+    end if
     return fallback
 end function
 
@@ -82,7 +84,7 @@ function RKNormalizeServer(input as dynamic) as object
     if scheme = "http" and not RKLocalHost(host) then return RKError("Remote connections require HTTPS. Local HTTP needs a trusted network.")
     if not CreateObject("roRegex", "^[/a-zA-Z0-9._~-]*$", "").isMatch(path) then return RKError("Use a server base path without encoded characters, queries or fragments.")
     if instr(1, path, "..") > 0 or instr(1, path, "//") > 0 then return RKError("The server base path is not valid.")
-    while right(path, 1) = "/" and len(path) > 0
+    while len(path) > 0 and mid(path, len(path), 1) = "/"
         path = left(path, len(path) - 1)
     end while
     if port = "443" and scheme = "https" then authority = host
@@ -137,10 +139,12 @@ function RKQuery(values as object) as string
     for each key in values
         value = values[key]
         if value <> invalid
-            text = RKString(value)
-            if type(value) = "Boolean" or type(value) = "roBoolean"
+            t = type(value)
+            if t = "Boolean" or t = "roBoolean"
                 if value then text = "true" else text = "false"
-            else if text = ""
+            else if t = "String" or t = "roString"
+                text = value
+            else
                 text = str(value).trim()
             end if
             parts.push(RKEncode(key) + "=" + RKEncode(text))
@@ -163,6 +167,122 @@ function RKAccountKey(account as object) as string
     return RKString(account.server) + "|" + RKString(account.userId)
 end function
 
+function RKNormalizeLocalServer(input as dynamic) as object
+    value = RKString(input).trim()
+    if value = "" then return {ok: true, url: "", insecure: false}
+    return RKNormalizeServer(value)
+end function
+
+function RKServerCandidates(account as dynamic, preferLocal = false as boolean) as object
+    candidates = []
+    if not RKObject(account) then return candidates
+    remote = RKNormalizeServer(account.server)
+    remoteUrl = ""
+    if remote.ok then remoteUrl = remote.url
+    localUrl = ""
+    localInsecure = false
+    if RKString(account.localServer) <> ""
+        local = RKNormalizeLocalServer(account.localServer)
+        if local.ok and local.url <> ""
+            localUrl = local.url
+            localInsecure = local.insecure
+        end if
+    end if
+    active = RKString(account.activeServer)
+    if localUrl <> "" and remoteUrl <> "" and localUrl <> remoteUrl
+        ' Use remote directly once a session fell back to it, unless probing LAN-first again.
+        ' Never silently downgrade from an HTTPS remote connection to a plaintext HTTP local address.
+        if not preferLocal and active = remoteUrl
+            candidates.push(remoteUrl)
+            if not localInsecure then candidates.push(localUrl)
+        else
+            candidates.push(localUrl)
+            candidates.push(remoteUrl)
+        end if
+    else if localUrl <> ""
+        candidates.push(localUrl)
+    else if remoteUrl <> ""
+        candidates.push(remoteUrl)
+    end if
+    return candidates
+end function
+
+function RKAccountServer(account as dynamic) as string
+    if not RKObject(account) then return ""
+    if RKString(account.localServer) = "" then return RKString(account.server)
+    remote = RKNormalizeServer(account.server)
+    local = RKNormalizeLocalServer(account.localServer)
+    remoteUrl = ""
+    if remote.ok then remoteUrl = remote.url
+    localUrl = ""
+    if local.ok and local.url <> "" then localUrl = local.url
+    active = RKString(account.activeServer)
+    if active <> ""
+        if active = localUrl or active = remoteUrl then return active
+    end if
+    if localUrl <> "" then return localUrl
+    if remoteUrl <> "" then return remoteUrl
+    return RKString(account.server)
+end function
+
+function RKFallbackAllowed(response as dynamic) as boolean
+    if not RKObject(response) then return false
+    return response.ok <> true and response.expired <> true and response.transportError = true
+end function
+
+function RKNormalizeSkipIntroShows(value as dynamic) as object
+    result = []
+    if not RKArray(value) then return result
+    seen = {}
+    for each entry in value
+        if result.count() < 200
+            id = RKString(entry).trim()
+            if id <> "" and len(id) <= 128 and not seen.doesExist(id)
+                seen[id] = true
+                result.push(id)
+            end if
+        end if
+    end for
+    return result
+end function
+
+function RKShouldAutoSkipIntro(account as dynamic, seriesId as dynamic) as boolean
+    if not RKObject(account) then return false
+    target = RKString(seriesId).trim()
+    if target = "" or not RKArray(account.skipIntroShows) then return false
+    for each entry in account.skipIntroShows
+        if RKString(entry) = target then return true
+    end for
+    return false
+end function
+
+function RKSetAutoSkipIntro(account as object, seriesId as string, enabled as boolean) as object
+    target = RKString(seriesId).trim()
+    shows = RKNormalizeSkipIntroShows(account.skipIntroShows)
+    if target = "" or len(target) > 128
+        account["skipIntroShows"] = shows
+        return shows
+    end if
+    updated = []
+    for each entry in shows
+        if entry <> target then updated.push(entry)
+    end for
+    if enabled
+        while updated.count() >= 200
+            updated.shift()
+        end while
+        updated.push(target)
+    end if
+    account["skipIntroShows"] = updated
+    return updated
+end function
+
+function RKValidBitrate(value as dynamic) as double
+    bitrate = RKNumber(value, 20000000)
+    if bitrate < 2000000 or bitrate > 20000000 then return 20000000.0#
+    return bitrate
+end function
+
 function RKCanWrite(account as object, method as string, route as string) as boolean
     if method = "GET" or method = "HEAD" then return true
     path = lcase(route.split("?")[0])
@@ -175,13 +295,15 @@ function RKCanWrite(account as object, method as string, route as string) as boo
     return false
 end function
 
-function RKRequest(account as object, device as string, route as string, query = invalid as dynamic, method = "GET" as string, body = invalid as dynamic) as object
+function RKRequest(account as object, device as string, route as string, query = invalid as dynamic, method = "GET" as string, body = invalid as dynamic, serverOverride = "" as string) as object
     if not RKCanWrite(account, method, route) then return RKError("Private playback prevents this server change.")
     if lcase(route) = "videos/activeencodings"
         if not RKObject(query) then return RKError("Cleanup requires its playback session.")
         if RKString(query.playSessionId) = "" or RKString(query.deviceId) = "" then return RKError("Cleanup requires its playback session.")
     end if
-    url = RKScopedURL(RKString(account.server), route)
+    targetServer = serverOverride
+    if targetServer = "" then targetServer = RKAccountServer(account)
+    url = RKScopedURL(targetServer, route)
     if not url.ok then return url
     if query <> invalid
         encoded = RKQuery(query)
@@ -191,7 +313,7 @@ function RKRequest(account as object, device as string, route as string, query =
             url.url += separator + encoded
         end if
     end if
-    return {ok: true, url: url.url, method: method, body: body, headers: {Authorization: RKAuthorization(account, device), Accept: "application/json"}, accountKey: RKAccountKey(account)}
+    return {ok: true, url: url.url, server: targetServer, method: method, body: body, headers: {Authorization: RKAuthorization(account, device), Accept: "application/json"}, accountKey: RKAccountKey(account)}
 end function
 
 function RKAuthResponse(server as string, username as string, auth as dynamic, info as dynamic) as object
@@ -201,7 +323,7 @@ function RKAuthResponse(server as string, username as string, auth as dynamic, i
     name = "Jellyfin"
     if RKObject(info) then name = RKString(info.ServerName, name)
     ' A new account sends watch progress until Private viewing is turned on; a saved account keeps its own choice.
-    return {ok: true, account: {server: server, username: username, userId: auth.User.Id, name: auth.User.Name, serverName: name, token: auth.AccessToken, history: true}}
+    return {ok: true, account: {server: server, localServer: "", activeServer: "", username: username, userId: auth.User.Id, name: auth.User.Name, serverName: name, token: auth.AccessToken, history: true, autoNext: true, bitrate: 20000000, skipIntroShows: []}}
 end function
 
 function RKMetadata(accounts as object, device as string) as object
@@ -209,7 +331,14 @@ function RKMetadata(accounts as object, device as string) as object
     for each account in accounts
         base = RKNormalizeServer(account.server)
         if base.ok
-            result.push({server: base.url, username: RKString(account.username), name: RKString(account.name), serverName: RKString(account.serverName), userId: RKString(account.userId), history: account.history = true, autoNext: account.autoNext <> false, bitrate: RKNumber(account.bitrate, 20000000)})
+            local = RKNormalizeLocalServer(account.localServer)
+            localUrl = ""
+            if local.ok then localUrl = local.url
+            entry = {server: base.url, username: RKString(account.username), name: RKString(account.name), serverName: RKString(account.serverName), userId: RKString(account.userId), history: account.history = true, autoNext: account.autoNext <> false, bitrate: RKValidBitrate(account.bitrate)}
+            if localUrl <> "" then entry["localServer"] = localUrl
+            shows = RKNormalizeSkipIntroShows(account.skipIntroShows)
+            if shows.count() > 0 then entry["skipIntroShows"] = shows
+            result.push(entry)
         end if
     end for
     return {version: 1, device: device, accounts: result}
@@ -229,7 +358,10 @@ function RKRestore(input as dynamic) as object
                     key = base.url + "|" + account.userId
                     if not seen.doesExist(key)
                         seen[key] = true
-                        result.accounts.push({server: base.url, username: RKString(account.username), name: RKString(account.name), serverName: RKString(account.serverName), userId: account.userId, token: "", history: account.history = true, autoNext: account.autoNext <> false, bitrate: RKNumber(account.bitrate, 20000000)})
+                        local = RKNormalizeLocalServer(account.localServer)
+                        localUrl = ""
+                        if local.ok then localUrl = local.url
+                        result.accounts.push({server: base.url, localServer: localUrl, activeServer: "", username: RKString(account.username), name: RKString(account.name), serverName: RKString(account.serverName), userId: account.userId, token: "", history: account.history = true, autoNext: account.autoNext <> false, bitrate: RKValidBitrate(account.bitrate), skipIntroShows: RKNormalizeSkipIntroShows(account.skipIntroShows)})
                     end if
                 end if
             end if
@@ -292,6 +424,45 @@ function RKLibraryQuery(account as object, options as object) as object
     return query
 end function
 
+function RKSurpriseQuery(account as object, options as object) as object
+    query = RKLibraryQuery(account, options)
+    query["startIndex"] = 0
+    query["limit"] = 20
+    query["sortBy"] = "Random"
+    query["sortOrder"] = "Ascending"
+    return query
+end function
+
+function RKRandomEpisodeQuery(account as object, seriesId as string) as object
+    return {userId: account.userId, parentId: seriesId, recursive: true, includeItemTypes: "Episode", isMissing: false, sortBy: "Random", limit: 20, fields: "Overview,Genres,MediaSources", enableUserData: true}
+end function
+
+function RKRandomPick(items as dynamic, roll = -1.0# as double, excludeId = "" as string) as dynamic
+    if not RKArray(items) then return invalid
+    all = []
+    filtered = []
+    for each item in items
+        if RKObject(item)
+            id = RKString(item.Id)
+            if id <> "" and RKString(item.reelAction) = ""
+                all.push(item)
+                if excludeId = "" or id <> excludeId then filtered.push(item)
+            end if
+        end if
+    end for
+    pool = filtered
+    if pool.count() = 0 then pool = all
+    if pool.count() = 0 then return invalid
+    if roll >= 0.0# and roll < 1.0#
+        index = int(roll * pool.count())
+    else
+        index = rnd(pool.count()) - 1
+    end if
+    if index < 0 then index = 0
+    if index >= pool.count() then index = pool.count() - 1
+    return pool[index]
+end function
+
 function RKResume(item as object) as double
     seconds = 0.0
     if RKObject(item.UserData) then seconds = RKNumber(item.UserData.PlaybackPositionTicks) / 10000000.0
@@ -312,6 +483,7 @@ function RKTickString(value as dynamic) as string
     seconds = RKSafeStart(value)
     whole = int(seconds)
     fraction = int((seconds - whole) * 10000000.0)
+    if whole = 0 then return str(fraction).trim()
     return str(whole).trim() + right("0000000" + str(fraction).trim(), 7)
 end function
 
@@ -363,6 +535,39 @@ function RKStripCredentials(resource as string) as string
     return result
 end function
 
+function RKSourceSnapshot(source as dynamic, selectedAudio = invalid as dynamic, selectedSubtitle = invalid as dynamic) as object
+    snapshot = {container: "", bitrate: 0.0#, supportsDirectPlay: false, video: invalid, audio: invalid, subtitleCount: 0, selectedSubtitle: invalid}
+    if not RKObject(source) then return snapshot
+    snapshot["container"] = RKString(source.Container)
+    snapshot["bitrate"] = RKNumber(source.Bitrate)
+    snapshot["supportsDirectPlay"] = source.SupportsDirectPlay = true
+    if not RKArray(source.MediaStreams) then return snapshot
+    fallbackAudio = invalid
+    for each stream in source.MediaStreams
+        if RKObject(stream)
+            kind = RKString(stream.Type)
+            if kind = "Video" and snapshot.video = invalid
+                snapshot["video"] = {codec: RKString(stream.Codec), profile: RKString(stream.Profile), width: RKNumber(stream.Width), height: RKNumber(stream.Height), bitDepth: RKNumber(stream.BitDepth), bitrate: RKNumber(stream.BitRate), videoRange: RKString(stream.VideoRange), videoRangeType: RKString(stream.VideoRangeType), frameRate: RKNumber(stream.AverageFrameRate, RKNumber(stream.RealFrameRate)), displayTitle: RKString(stream.DisplayTitle)}
+            else if kind = "Audio"
+                entry = {index: stream.Index, codec: RKString(stream.Codec), profile: RKString(stream.Profile), channels: RKNumber(stream.Channels), bitrate: RKNumber(stream.BitRate), language: RKString(stream.Language), displayTitle: RKString(stream.DisplayTitle)}
+                if selectedAudio <> invalid and stream.Index <> invalid and RKNumber(stream.Index, -999) = RKNumber(selectedAudio, -998)
+                    snapshot["audio"] = entry
+                else if fallbackAudio = invalid or (stream.IsDefault = true and snapshot.audio = invalid)
+                    if fallbackAudio = invalid then fallbackAudio = entry
+                    if stream.IsDefault = true then fallbackAudio = entry
+                end if
+            else if kind = "Subtitle"
+                snapshot["subtitleCount"] = snapshot.subtitleCount + 1
+                if selectedSubtitle <> invalid and stream.Index <> invalid and RKNumber(stream.Index, -999) = RKNumber(selectedSubtitle, -998)
+                    snapshot["selectedSubtitle"] = RKString(stream.DisplayTitle, RKString(stream.Language, "Subtitle"))
+                end if
+            end if
+        end if
+    end for
+    if snapshot.audio = invalid then snapshot["audio"] = fallbackAudio
+    return snapshot
+end function
+
 function RKPlaybackPlan(account as object, item as object, info as dynamic, options as object, device as string) as object
     if not RKObject(info) then return RKError("Jellyfin did not prepare this video.")
     if RKString(info.PlaySessionId) = "" then return RKError("The server did not return a playback session.")
@@ -386,9 +591,10 @@ function RKPlaybackPlan(account as object, item as object, info as dynamic, opti
                     route = RKPlaybackRoute(source.TranscodingUrl, offset, info.PlaySessionId)
                 end if
                 if route <> ""
-                    url = RKScopedURL(account.server, route)
+                    targetServer = RKAccountServer(account)
+                    url = RKScopedURL(targetServer, route)
                     if not url.ok then return url
-                    return {ok: true, url: url.url, format: format, method: method, sourceId: source.Id, sessionId: info.PlaySessionId, accountKey: RKAccountKey(account), itemId: item.Id, playStart: playStart, offset: offset, title: RKString(item.Name, "Video"), history: account.history = true}
+                    return {ok: true, url: url.url, server: targetServer, format: format, method: method, sourceId: source.Id, sessionId: info.PlaySessionId, accountKey: RKAccountKey(account), itemId: item.Id, playStart: playStart, offset: offset, title: RKString(item.Name, "Video"), history: account.history = true, bitrate: RKNumber(options.bitrate, 20000000), sourceMeta: RKSourceSnapshot(source, options.audio, options.subtitle)}
                 end if
             end if
         end if
@@ -396,7 +602,7 @@ function RKPlaybackPlan(account as object, item as object, info as dynamic, opti
     return RKError("No compatible MP4 or HLS stream was available.")
 end function
 
-function RKReport(account as object, plan as object, event as string, position as dynamic, paused as boolean, device as string) as object
+function RKReport(account as object, plan as object, event as string, position as dynamic, paused as boolean, device as string, serverOverride = "" as string) as object
     if account.history <> true or RKAccountKey(account) <> RKString(plan.accountKey) then return RKError("Private playback does not report history.")
     route = "Sessions/Playing"
     if event = "progress" then route += "/Progress"
@@ -404,7 +610,7 @@ function RKReport(account as object, plan as object, event as string, position a
     if event <> "start" and event <> "progress" and event <> "stopped" then return RKError("Unknown playback event.")
     seconds = RKNumber(position) + RKNumber(plan.offset)
     if seconds < 0 then seconds = 0
-    return RKRequest(account, device, route, invalid, "POST", {ItemId: plan.itemId, MediaSourceId: plan.sourceId, PlaySessionId: plan.sessionId, PositionTicks: seconds * 10000000.0, IsPaused: paused, CanSeek: true, PlayMethod: plan.method})
+    return RKRequest(account, device, route, invalid, "POST", {ItemId: plan.itemId, MediaSourceId: plan.sourceId, PlaySessionId: plan.sessionId, PositionTicks: seconds * 10000000.0, IsPaused: paused, CanSeek: true, PlayMethod: plan.method}, serverOverride)
 end function
 
 function RKResultMatches(envelope as object, currentKey as string, generation as integer, nonce as integer) as boolean
@@ -412,7 +618,12 @@ function RKResultMatches(envelope as object, currentKey as string, generation as
 end function
 
 function RKCopyAccount(account as object) as object
-    return {server: RKString(account.server), userId: RKString(account.userId), username: RKString(account.username), name: RKString(account.name), serverName: RKString(account.serverName), token: RKString(account.token), history: account.history = true, autoNext: account.autoNext <> false, bitrate: RKNumber(account.bitrate, 20000000)}
+    localUrl = ""
+    if RKString(account.localServer) <> ""
+        local = RKNormalizeLocalServer(account.localServer)
+        if local.ok then localUrl = local.url
+    end if
+    return {server: RKString(account.server), localServer: localUrl, activeServer: RKString(account.activeServer), userId: RKString(account.userId), username: RKString(account.username), name: RKString(account.name), serverName: RKString(account.serverName), token: RKString(account.token), history: account.history = true, autoNext: account.autoNext <> false, bitrate: RKValidBitrate(account.bitrate), skipIntroShows: RKNormalizeSkipIntroShows(account.skipIntroShows)}
 end function
 
 function RKUpsertAccount(accounts as object, incoming as object) as object
@@ -425,7 +636,9 @@ function RKUpsertAccount(accounts as object, incoming as object) as object
             nextAccount = RKCopyAccount(incoming)
             nextAccount.history = old.history = true
             nextAccount["autoNext"] = old.autoNext <> false
-            nextAccount.bitrate = RKNumber(old.bitrate, 20000000)
+            nextAccount.bitrate = RKValidBitrate(old.bitrate)
+            if RKString(nextAccount.localServer) = "" then nextAccount["localServer"] = RKString(old.localServer)
+            if nextAccount.skipIntroShows.count() = 0 then nextAccount["skipIntroShows"] = RKNormalizeSkipIntroShows(old.skipIntroShows)
         end if
         copied.push(nextAccount)
     end for
@@ -500,16 +713,44 @@ function RKRegistryDecode(read as object) as object
             else
                 for each key in account
                     field = lcase(key)
-                    if field <> "server" and field <> "username" and field <> "name" and field <> "servername" and field <> "userid" and field <> "history" and field <> "bitrate" and field <> "autonext" then valid = false
+                    if field <> "server" and field <> "localserver" and field <> "username" and field <> "name" and field <> "servername" and field <> "userid" and field <> "history" and field <> "bitrate" and field <> "autonext" and field <> "skipintroshows" then valid = false
                 end for
                 base = RKNormalizeServer(RKString(account.server))
                 if not base.ok or RKString(account.userId) = "" then valid = false
                 for each key in ["server", "username", "name", "serverName", "userId"]
                     if type(account[key]) <> "String" and type(account[key]) <> "roString" then valid = false
                 end for
+                if account.localServer <> invalid
+                    if type(account.localServer) <> "String" and type(account.localServer) <> "roString"
+                        valid = false
+                    else if account.localServer <> ""
+                        if not RKNormalizeServer(account.localServer).ok then valid = false
+                    end if
+                end if
                 if type(account.history) <> "Boolean" and type(account.history) <> "roBoolean" then valid = false
                 if account.autoNext <> invalid
                     if type(account.autoNext) <> "Boolean" and type(account.autoNext) <> "roBoolean" then valid = false
+                end if
+                if account.skipIntroShows <> invalid
+                    if not RKArray(account.skipIntroShows)
+                        valid = false
+                    else if account.skipIntroShows.count() > 200
+                        valid = false
+                    else
+                        showSeen = {}
+                        for each showId in account.skipIntroShows
+                            if type(showId) <> "String" and type(showId) <> "roString"
+                                valid = false
+                            else
+                                trimmedShow = showId.trim()
+                                if trimmedShow = "" or len(trimmedShow) > 128 or showSeen.doesExist(trimmedShow)
+                                    valid = false
+                                else
+                                    showSeen[trimmedShow] = true
+                                end if
+                            end if
+                        end for
+                    end if
                 end if
                 bitrate = RKNumber(account.bitrate, -1)
                 if bitrate < 2000000 or bitrate > 20000000 then valid = false

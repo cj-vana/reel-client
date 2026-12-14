@@ -72,6 +72,14 @@ function RKIntroTarget(items as dynamic, item as object, position as dynamic, of
     return -1.0#
 end function
 
+function RKAutoSkipIntroTarget(account as dynamic, items as dynamic, item as object, position as dynamic, offset as dynamic, streamDuration = invalid as dynamic, alreadySkipped = false as boolean) as double
+    if alreadySkipped then return -1.0#
+    if not RKObject(item) then return -1.0#
+    if RKString(item.Type) <> "Episode" then return -1.0#
+    if not RKShouldAutoSkipIntro(account, item.SeriesId) then return -1.0#
+    return RKIntroTarget(items, item, position, offset, streamDuration)
+end function
+
 function RKPlayerRequestMatches(source as dynamic, accountKey as string, generation as integer, epoch as integer) as boolean
     if not RKObject(source) then return false
     return RKString(source.accountKey) = accountKey and source.generation = generation and source.playerEpoch = epoch
