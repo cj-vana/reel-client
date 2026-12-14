@@ -245,6 +245,7 @@ struct PlayerView: View {
     @Environment(PlaybackController.self) private var playback
     @Environment(ServerPreferences.self) private var preferences
     @Environment(SyncPlayClient.self) private var syncPlay
+    @Environment(SeerrStore.self) private var seerr: SeerrStore?
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
@@ -509,6 +510,7 @@ struct PlayerView: View {
         }
         .preferredColorScheme(.dark)
         .presentationBackground(Color.reelBackground)
+        .environment(seerr)
     }
 
     private var optionsSheet: some View {
@@ -523,6 +525,7 @@ struct PlayerView: View {
         .preferredColorScheme(.dark)
         // Opaque at every height, so the picture never shows through below the content.
         .presentationBackground(Color.reelBackground)
+        .environment(seerr)
     }
 
     private func handleItemTask() async {

@@ -8,6 +8,8 @@ struct MainView: View {
     @Environment(RemoteSessions.self) private var remoteSessions
     @Environment(SyncPlayClient.self) private var syncPlay
     @State private var playback = PlaybackController()
+    @State private var seerr = SeerrStore()
+    @State private var seerrRestoredAccountID: String?
     @State private var selectedTab = RootTab.home
     @State private var activePinnedShelfID: String?
     @State private var finishedOfflineTarget: (accountID: String, itemID: String)?
@@ -71,8 +73,25 @@ struct MainView: View {
         .environment(\.foldCrease, crease)
         .environment(\.screenInsets, screenInsets)
         .environment(playback)
+        .environment(seerr)
         .fullScreenCover(isPresented: Binding(get: { playback.activeItem != nil }, set: { if !$0 { playback.stop(); playback.activeItem = nil } })) {
-            if let item = playback.activeItem { PlayerView(item: item).tint(Color.reelBlue).environment(playback).environment(session).environment(downloads).environment(mediaHub).environment(remoteSessions).environment(syncPlay).environment(preferences) }
+            if let item = playback.activeItem { PlayerView(item: item).tint(Color.reelBlue).environment(playback).environment(session).environment(downloads).environment(mediaHub).environment(remoteSessions).environment(syncPlay).environment(preferences).environment(seerr) }
+        }
+        .onChange(of: session.account?.id, initial: true) { _, accountID in
+            if let accountID {
+                if seerrRestoredAccountID != accountID {
+                    seerrRestoredAccountID = accountID
+                    SeerrArtworkCache.shared.clear()
+                    seerr.restore(accountID: accountID)
+                }
+            } else {
+                seerrRestoredAccountID = nil
+                SeerrArtworkCache.shared.clear()
+                seerr.clear()
+            }
+        }
+        .task(id: "\(session.account?.id ?? "")|\(seerr.revision)") {
+            await seerr.refreshPendingCount()
         }
         .task {
             session.beforeRemove = { account in
@@ -121,7 +140,13 @@ struct MainView: View {
             }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active, let api = session.api { Task { await playback.retryReports(api: api); session.libraryRevision += 1 } }
+            if phase == .active, let api = session.api {
+                Task {
+                    await playback.retryReports(api: api)
+                    await seerr.refreshPendingCount()
+                    session.libraryRevision += 1
+                }
+            }
         }
     }
 
@@ -236,6 +261,10 @@ private struct PinnedShelfHostView: View {
 }
 
 private struct MoreView: View {
+    @Environment(SeerrStore.self) private var seerr: SeerrStore?
+
+    private var pendingCount: Int { seerr?.pendingCount ?? 0 }
+
     var body: some View {
         List {
             Section("Explore") {
@@ -246,8 +275,9 @@ private struct MoreView: View {
                     destination("Live TV", subtitle: "Channels, guide and recordings", icon: "tv")
                 }.accessibilityLabel("Live TV").accessibilityIdentifier("Live TV")
                 NavigationLink { RequestsView() } label: {
-                    destination("Requests", subtitle: "Find something new to watch", icon: "sparkle.magnifyingglass")
+                    destination("Requests", subtitle: "Find something new to watch", icon: "sparkle.magnifyingglass", badgeCount: pendingCount)
                 }.accessibilityLabel("Requests").accessibilityIdentifier("Requests")
+                    .accessibilityValue(pendingCount > 0 ? "\(pendingCount) pending" : "")
             }.listRowBackground(Color.clear)
             Section("Your Reel") {
                 NavigationLink { RemoteSessionsView() } label: {
@@ -262,7 +292,7 @@ private struct MoreView: View {
         .reelCanvas().navigationTitle("More").navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .topBarTrailing) { ServerSwitcher() } }
     }
-    private func destination(_ title: String, subtitle: String, icon: String) -> some View {
+    private func destination(_ title: String, subtitle: String, icon: String, badgeCount: Int = 0) -> some View {
         HStack(spacing: 18) {
             Image(systemName: icon).font(.system(size: 22, weight: .regular)).foregroundStyle(Color.reelMuted)
                 .frame(width: 30)
@@ -270,6 +300,16 @@ private struct MoreView: View {
                 Text(title).font(.body.weight(.medium)).foregroundStyle(Color.reelText)
                 Text(subtitle).font(.subheadline).foregroundStyle(Color.reelMuted).fixedSize(horizontal: false, vertical: true)
             }.frame(maxWidth: .infinity, alignment: .leading)
+            if badgeCount > 0 {
+                Text(badgeCount > 99 ? "99+" : "\(badgeCount)")
+                    .font(.caption2.weight(.bold))
+                    .monospacedDigit()
+                    .foregroundStyle(Color.reelBackground)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.reelBlue, in: Capsule())
+                    .accessibilityIdentifier("seerrPendingBadge")
+            }
         }.padding(.vertical, 14).frame(maxWidth: .infinity, minHeight: 76, alignment: .leading).contentShape(Rectangle())
     }
 }

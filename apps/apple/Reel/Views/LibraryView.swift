@@ -27,6 +27,7 @@ struct LibraryView: View {
     private let openingSort: LibrarySort
     @Environment(Session.self) private var session
     @Environment(PlaybackController.self) private var playback
+    @Environment(SeerrStore.self) private var seerr: SeerrStore?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -75,6 +76,8 @@ struct LibraryView: View {
     @State private var lastSurpriseID: String?
     @State private var inspectedItem: MediaItem?
     @State private var splitAvailable = false
+    @State private var seerrResults: [SeerrTitle] = []
+    @State private var seerrSearching = false
     private let homePreferences = HomePreferencesStore.shared
     private var items: [MediaItem] { page.items }
     private var request: LibraryQuery {
@@ -244,6 +247,7 @@ struct LibraryView: View {
             await load(reset: true)
         }
         .task(id: session.libraryRevision) { await loadParent() }
+        .task(id: seerrSearchIdentity) { await loadSeerrSearch() }
         .onDisappear { cancelRefresh(); indexHideTask?.cancel(); optionsRequestID = UUID() }
         .confirmationDialog("Reset saved browse choices?", isPresented: Binding(get: { resetIntent != nil }, set: { if !$0 { resetIntent = nil } }), titleVisibility: .visible) {
             if let intent = resetIntent {
@@ -294,8 +298,11 @@ struct LibraryView: View {
                             libraryControls(margin: margin).id(ScrollAnchor.top)
                             refreshFailureView(margin: margin)
                             if items.isEmpty {
-                                emptyState(width: width, margin: margin, spread: spread).fixedSize(horizontal: false, vertical: true)
-                                    .frame(minHeight: max(240, height * 0.4))
+                                VStack(alignment: .leading, spacing: 20) {
+                                    emptyState(width: width, margin: margin, spread: spread).fixedSize(horizontal: false, vertical: true)
+                                        .frame(minHeight: max(240, height * 0.4))
+                                    seerrSearchCarousel(margin: margin)
+                                }
                             } else {
                                 listingContent(availableWidth: width, margin: margin, spread: spread, scroll: scroll, splitActive: splitActive)
                             }
@@ -317,9 +324,12 @@ struct LibraryView: View {
                             Color.clear.frame(height: 1).id(ScrollAnchor.top)
                             refreshFailureView(margin: margin)
                             if items.isEmpty {
-                                emptyState(width: width, margin: margin, page: spread?.leadingWidth, spread: spread)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .frame(minHeight: max(240, height * 0.4))
+                                VStack(alignment: .leading, spacing: 20) {
+                                    emptyState(width: width, margin: margin, page: spread?.leadingWidth, spread: spread)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .frame(minHeight: max(240, height * 0.4))
+                                    seerrSearchCarousel(margin: margin)
+                                }
                             } else {
                                 listingContent(availableWidth: width, margin: margin, spread: spread, scroll: scroll, splitActive: splitActive)
                             }
@@ -768,7 +778,95 @@ struct LibraryView: View {
                 } label: { Label("Back to top", systemImage: "arrow.up.to.line") }
                     .buttonStyle(QuietButton()).padding(.bottom, 12).accessibilityIdentifier("libraryBackToTop")
             }
+            seerrSearchCarousel(margin: margin).padding(.top, 16)
             Color.clear.frame(height: 24)
+        }
+    }
+
+    private var seerrSearchIdentity: String {
+        "\(mode == .search ? "s" : "l")|\(query.trimmingCharacters(in: .whitespacesAndNewlines))|\(seerr?.revision ?? 0)|\(session.revision)"
+    }
+
+    private func loadSeerrSearch() async {
+        guard mode == .search,
+              let seerr,
+              seerr.isConnected,
+              let api = seerr.api else {
+            seerrResults = []
+            seerrSearching = false
+            return
+        }
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            seerrResults = []
+            seerrSearching = false
+            return
+        }
+        do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+        seerrSearching = true
+        defer { seerrSearching = false }
+        if let result = try? await api.browse(query: trimmed, page: 1) {
+            guard !Task.isCancelled else { return }
+            seerrResults = Array(result.results.filter { $0.kind != nil }.prefix(14))
+        } else if !Task.isCancelled {
+            seerrResults = []
+        }
+    }
+
+    @ViewBuilder private func seerrSearchCarousel(margin: CGFloat) -> some View {
+        if mode == .search,
+           let seerr,
+           let api = seerr.api,
+           let user = seerr.connection?.user,
+           !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           (!seerrResults.isEmpty || seerrSearching) {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 8) {
+                    Image(systemName: "sparkle.magnifyingglass")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.reelBlue)
+                    Text("Discover & Request on Seerr")
+                        .font(.title3.weight(.bold))
+                        .tracking(-0.3)
+                        .foregroundStyle(Color.reelText)
+                    Spacer()
+                    if seerrSearching {
+                        ProgressView().controlSize(.small)
+                    }
+                }
+                .padding(.horizontal, margin)
+
+                if !seerrResults.isEmpty {
+                    ScrollView(.horizontal) {
+                        LazyHStack(alignment: .top, spacing: 14) {
+                            ForEach(seerrResults, id: \.listingID) { title in
+                                NavigationLink {
+                                    SeerrDetailView(
+                                        initial: title,
+                                        api: api,
+                                        user: user,
+                                        accountID: session.account?.id ?? ""
+                                    )
+                                } label: {
+                                    SeerrPosterCard(
+                                        title: title,
+                                        accountID: session.account?.id ?? "",
+                                        width: 132
+                                    )
+                                }
+                                .buttonStyle(ReelCardButtonStyle())
+                                .accessibilityIdentifier("searchSeerr-\(title.listingID)")
+                            }
+                        }
+                        .scrollTargetLayout()
+                    }
+                    .contentMargins(.horizontal, margin, for: .scrollContent)
+                    .scrollTargetBehavior(.viewAligned)
+                    .scrollIndicators(.hidden)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("librarySeerrCarousel")
         }
     }
 
