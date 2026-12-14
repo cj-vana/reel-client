@@ -18,6 +18,7 @@ struct MainView: View {
     /// Every fold band the screen reports, in global coordinates.
     @State private var divisions: [CGRect] = []
     @State private var screenInsets = EdgeInsets()
+    @State private var hingePartlyOpen = false
     @State private var windowWidth: CGFloat = 0
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -26,14 +27,15 @@ struct MainView: View {
     @Environment(\.simulatedFoldDivisions) private var simulatedFoldDivisions
     #endif
 
-    /// The fold that Home and Details lay their pages around. Inactive regions count too: a flat,
-    /// fully open device still has its crease, and FoldSpread ignores any band that does not leave
-    /// two pages on screen.
+    /// The fold that every screen lays its two pages around while the phone is held part way open,
+    /// like a book. Opened flat the screen is one surface and gets the ordinary wide layout, so no
+    /// crease is published then, although the device still reports one. FoldSpread also ignores any
+    /// band that does not leave two pages on screen.
     private var crease: CGRect? {
         #if DEBUG
         if let simulatedFoldDivisions { return simulatedFoldDivisions.first }
         #endif
-        return divisions.first
+        return hingePartlyOpen ? divisions.first : nil
     }
 
     /// Reel's own sidebar, on a regular-width window wide enough for it. An open foldable keeps the
@@ -70,13 +72,16 @@ struct MainView: View {
             withTransaction(transaction) { windowWidth = width }
         }
         .background { Color.reelBackground.ignoresSafeArea() }
-        .environment(\.foldCrease, crease)
+        .modifier(FollowHinge(partlyOpen: $hingePartlyOpen))
         .environment(\.screenInsets, screenInsets)
         .environment(playback)
         .environment(seerr)
         .fullScreenCover(isPresented: Binding(get: { playback.activeItem != nil }, set: { if !$0 { playback.stop(); playback.activeItem = nil } })) {
             if let item = playback.activeItem { PlayerView(item: item).tint(Color.reelBlue).environment(playback).environment(session).environment(downloads).environment(mediaHub).environment(remoteSessions).environment(syncPlay).environment(preferences).environment(seerr) }
         }
+        // After the player's cover, so the player and its sheets read the fold too.
+        .environment(\.foldCrease, crease)
+        .environment(\.onFoldable, foldable)
         .onChange(of: session.account?.id, initial: true) { _, accountID in
             if let accountID {
                 if seerrRestoredAccountID != accountID {
@@ -156,7 +161,7 @@ struct MainView: View {
             Tab(value: RootTab.home) { NavigationStack { HomeView() }.modifier(style) } label: { tabLabel("Home", systemImage: "house", tab: .home) }
             Tab(value: RootTab.library) { NavigationStack { LibraryView(mode: .library) }.modifier(style) } label: { tabLabel("Library", systemImage: "square.grid.2x2", tab: .library) }
             Tab(value: RootTab.search, role: .search) { NavigationStack { LibraryView(mode: .search) }.modifier(style) } label: { tabLabel("Search", systemImage: "magnifyingglass", tab: .search) }
-            Tab(value: RootTab.downloads) { NavigationStack { DownloadsView(openLibrary: { selectedTab = .library }) }.modifier(style) } label: { tabLabel("Downloads", systemImage: "arrow.down.circle", tab: .downloads) }
+            Tab(value: RootTab.downloads) { NavigationStack { DownloadsView(openLibrary: { selectedTab = .library }) }.modifier(LeadingPage()).modifier(style) } label: { tabLabel("Downloads", systemImage: "arrow.down.circle", tab: .downloads) }
             // Reel's iPad sidebar lists More's screens as rows of their own. The tab bar keeps More,
             // and only five tabs, so iOS adds no overflow tab of its own.
             if hidesTabBar {
@@ -174,7 +179,7 @@ struct MainView: View {
                     }.modifier(style)
                 } label: { tabLabel("Pinned", systemImage: "pin", tab: .pinned) }
             } else {
-                Tab(value: RootTab.more) { NavigationStack { MoreView() }.modifier(style) } label: { tabLabel("More", systemImage: "ellipsis.circle", tab: .more) }
+                Tab(value: RootTab.more) { NavigationStack { MoreView() }.modifier(LeadingPage()).modifier(style) } label: { tabLabel("More", systemImage: "ellipsis.circle", tab: .more) }
             }
         }
         // The system sidebar's selected row takes the tint as its fill, so it stays neutral there.

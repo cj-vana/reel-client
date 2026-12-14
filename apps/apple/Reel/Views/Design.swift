@@ -246,9 +246,11 @@ enum AdaptiveLayout {
 }
 
 extension EnvironmentValues {
-    /// The fold of a book-style foldable in global coordinates, published by MainView. Nil on
-    /// devices without one.
+    /// The fold of a book-style foldable in global coordinates, published by MainView while the
+    /// phone is held part way open. Nil when it is opened flat, folded, or has no fold.
     @Entry var foldCrease: CGRect?
+    /// True on the inner screen of a foldable, whatever its posture. Published by MainView.
+    @Entry var onFoldable = false
     /// The screen's safe-area insets at the root, published by MainView. A foldable's side strip,
     /// which holds the status bar and the tab bar, shows up here even where a pushed screen reports
     /// a narrower inset. Art runs under the strip; words and controls keep clear of it.
@@ -261,6 +263,8 @@ struct FoldSpread: Equatable {
     /// Each page has to hold a readable column, so a crease near an edge makes no spread. This
     /// also leaves the folded outer screen, 466 points wide, with a single page.
     static let pageMinimum: CGFloat = 300
+    /// The clear space kept on each side of the crease by anything that scrolls sideways in a page.
+    static let gutter: CGFloat = 16
 
     /// The crease band, in the view's coordinates.
     let crease: CGRect
@@ -279,8 +283,24 @@ struct FoldSpread: Equatable {
     var trailingStart: CGFloat { crease.maxX }
 }
 
-/// Columns for a grid of posters or rows. On an open foldable each page holds its own columns and
-/// the wider gap between the two pages spans the crease, so no poster or title sits on the fold.
+/// Follows a foldable's hinge and records whether it is part way open.
+struct FollowHinge: ViewModifier {
+    @Binding var partlyOpen: Bool
+    func body(content: Content) -> some View {
+        if #available(iOS 27.1, *) {
+            content.onHingeChange { _, context in
+                let now = context.hinge?.status == .partiallyOpen
+                if now != partlyOpen { partlyOpen = now }
+            }
+        } else {
+            content
+        }
+    }
+}
+
+/// Columns for a grid of posters or rows. On a half-open foldable each page holds its own columns
+/// and the gap between the two pages sits on the crease, the same distance either side of it, so
+/// no poster or title is on the fold.
 struct PosterGrid: Equatable {
     /// Columns in a row, across both pages when there are two.
     let count: Int
@@ -289,6 +309,9 @@ struct PosterGrid: Equatable {
     /// On a spread: the columns on the left page, and the gap that carries the row over the crease.
     let pageColumns: Int?
     let pageGap: CGFloat?
+    /// On a spread: how far past the margin the first column starts, so the left page's columns
+    /// end beside the crease.
+    var leadingInset: CGFloat = 0
     /// The narrowest poster on a page of an open foldable.
     static let spreadMinimum: CGFloat = 132
 
@@ -297,29 +320,34 @@ struct PosterGrid: Equatable {
     ///   - minimum: the narrowest a column may be before one fewer is used.
     ///   - single: one column a page (a list), instead of as many as fit.
     ///   - spread: the two pages, in the grid's own coordinates, when the screen is an open foldable.
+    ///   - rowMinimum: with `single`, the narrowest a row may be for two columns of rows to be used
+    ///     on one wide page. Nil keeps rows to one column.
     static func resolve(availableWidth: CGFloat, margin: CGFloat, minimum: CGFloat, spacing: CGFloat,
-                        single: Bool, spread: FoldSpread?) -> PosterGrid {
+                        single: Bool, spread: FoldSpread?, rowMinimum: CGFloat? = nil) -> PosterGrid {
         if let spread {
-            // Half a gutter is kept on each side of the crease, so the pages read as one grid.
-            let left = spread.leadingWidth - margin - spacing / 2
-            let right = availableWidth - spread.trailingStart - margin - spacing / 2
+            // The same clear space is kept on each side of the crease as everywhere else.
+            let left = spread.leadingWidth - margin - FoldSpread.gutter
+            let right = availableWidth - spread.trailingStart - margin - FoldSpread.gutter
             // A page is narrower than a phone screen, so posters may be a little smaller here: two
             // to a page read better than one poster filling it.
             let pageMinimum = single ? minimum : min(minimum, Self.spreadMinimum)
             if min(left, right) >= pageMinimum {
                 // The pages can differ in width (a side strip takes part of one). Both hold the same
-                // number of columns at the narrower page's width, so the spread reads as two matching
-                // pages; the wider page keeps its spare room beside the crease.
+                // number of columns at the narrower page's width and sit against the crease, so the
+                // gap between them is centred on it; the wider page keeps its spare room at its
+                // outer edge.
                 let page = min(left, right)
                 let columns = single ? 1 : max(1, Int((page + spacing) / (pageMinimum + spacing)))
                 let width = (page - CGFloat(columns - 1) * spacing) / CGFloat(columns)
-                let leftEnd = margin + CGFloat(columns) * width + CGFloat(columns - 1) * spacing
                 return PosterGrid(count: columns * 2, width: width, pageColumns: columns,
-                                  pageGap: spread.trailingStart + spacing / 2 - leftEnd)
+                                  pageGap: spread.crease.width + 2 * FoldSpread.gutter, leadingInset: left - page)
             }
         }
         let content = availableWidth - 2 * margin
-        let count = single ? 1 : max(2, Int((content + spacing) / (minimum + spacing)))
+        // Rows go two across once each column can be `rowMinimum` wide, so a wide screen is not left
+        // half empty beside one column of rows.
+        let rows = rowMinimum.map { content + spacing >= 2 * ($0 + spacing) ? 2 : 1 } ?? 1
+        let count = single ? rows : max(2, Int((content + spacing) / (minimum + spacing)))
         return PosterGrid(count: count, width: max(80, (content - CGFloat(count - 1) * spacing) / CGFloat(count)),
                           pageColumns: nil, pageGap: nil)
     }
@@ -367,6 +395,59 @@ struct ReadableColumn: ViewModifier {
         if let spread { return .leftPage(trailing: width - spread.leadingWidth + margin) }
         guard width > maxWidth + 4 * margin else { return nil }
         return .column(maxWidth + 2 * margin)
+    }
+}
+
+/// For the root of a sheet. On a phone held like a book a sheet's panel can lie on the crease;
+/// its content, bar and buttons included, then stops short of it.
+struct ClearOfCrease: ViewModifier {
+    /// Narrower than this and the left part of a sheet cannot hold a readable column.
+    static let minimumColumn: CGFloat = 260
+    @Environment(\.foldCrease) private var foldCrease
+    @State private var frame = CGRect.zero
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.trailing, Self.trailingInset(frame: frame, crease: foldCrease))
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
+    }
+
+    /// How far the content stops short of the sheet's trailing edge. `frame` is the sheet's own
+    /// frame and `crease` the fold, both in global coordinates.
+    static func trailingInset(frame: CGRect, crease: CGRect?) -> CGFloat {
+        // The system already keeps a sheet to the left page of a half-open foldable, but its panel
+        // can reach a little way onto the crease; a sheet that spans both pages is cut back the same way.
+        guard let crease, crease.height > crease.width, crease.minX > frame.minX,
+              frame.maxX > crease.minX - FoldSpread.gutter,
+              crease.minX - frame.minX - FoldSpread.gutter >= minimumColumn else { return 0 }
+        return frame.maxX - crease.minX + FoldSpread.gutter
+    }
+}
+
+extension View {
+    /// See `ClearOfCrease`.
+    func clearOfCrease() -> some View { modifier(ClearOfCrease()) }
+}
+
+/// Keeps a whole navigation stack, its bar included, on the left page of a phone held like a
+/// book. For the screens with no two-page layout of their own: everything they show and push
+/// stays clear of the crease, laid out as on a phone.
+struct LeadingPage: ViewModifier {
+    @Environment(\.foldCrease) private var foldCrease
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @State private var frame = CGRect.zero
+
+    func body(content: Content) -> some View {
+        let page = FoldSpread(crease: foldCrease, in: frame).map { $0.leadingWidth - FoldSpread.gutter }
+        content
+            .environment(\.horizontalSizeClass, page == nil ? horizontalSizeClass : .compact)
+            // The stack still insets its content (not its bar) by the strip beside a foldable's
+            // screen, so rows end short of the page's edge by the strip's width.
+            .frame(maxWidth: page ?? .infinity)
+            // Measured outside the page's own frame, so the measurement never follows the layout it decides.
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background { Color.reelBackground.ignoresSafeArea() }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
     }
 }
 
