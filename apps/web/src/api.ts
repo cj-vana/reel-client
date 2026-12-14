@@ -135,6 +135,27 @@ export class JellyfinAPI {
   item(id: string, signal?: AbortSignal): Promise<MediaItem> {
     return this.request('Items/' + encodeURIComponent(id), { query: { userId: this.account?.userId, fields: 'Overview,Genres,MediaSources,People,Chapters,Trickplay,ProviderIds', enableUserData: true }, signal });
   }
+  async findByTmdb(tmdbId: number, kind: 'movie' | 'tv', signal?: AbortSignal): Promise<MediaItem | undefined> {
+    if (!Number.isSafeInteger(tmdbId) || tmdbId <= 0) return undefined;
+    const page = await this.page('Items', {
+      anyProviderIdEquals: `tmdb.${tmdbId}`,
+      includeItemTypes: kind === 'movie' ? 'Movie' : 'Series',
+      recursive: true,
+      limit: 1,
+      fields: 'Overview,Genres,MediaSources,People,Chapters,Trickplay,ProviderIds'
+    }, signal);
+    return Array.isArray(page?.Items) ? page.Items[0] : undefined;
+  }
+  async resolveSeerrMedia(mediaInfo: { jellyfinMediaId?: string; jellyfinMediaId4k?: string } | undefined, tmdbId: number, kind: 'movie' | 'tv', signal?: AbortSignal): Promise<MediaItem | undefined> {
+    for (const candidate of [mediaInfo?.jellyfinMediaId, mediaInfo?.jellyfinMediaId4k]) {
+      const trimmed = typeof candidate === 'string' ? candidate.trim() : '';
+      if (trimmed && /^[0-9A-Za-z_-]{1,256}$/.test(trimmed)) {
+        const direct = await this.item(trimmed, signal).catch(() => undefined);
+        if (direct && typeof direct.Id === 'string') return direct;
+      }
+    }
+    return this.findByTmdb(tmdbId, kind, signal).catch(() => undefined);
+  }
   personItems(personId: string, signal?: AbortSignal): Promise<ItemPage> {
     return this.page('Items', { personIds: personId, recursive: true, includeItemTypes: 'Movie,Series,Episode', sortBy: 'ProductionYear,SortName', sortOrder: 'Descending', fields: 'Overview,Genres,ProductionYear', limit: 100 }, signal);
   }

@@ -26,18 +26,67 @@ import { TrickplayPreviewController, timelineMarkerGeometry } from './player-tri
 import { applySubtitleStyle, formatSubtitleOffset, loadSubtitleStyle, saveSubtitleStyle, SUBTITLE_LANGUAGES, SubtitleTimingController, type SubtitlePosition, type SubtitleSize } from './player-subtitles.ts';
 import { ABLoopController, DIALOGUE_MODE_LABELS, DialogueEnhancer, formatStatsRows, frameStepSeconds, ShowIntroMemory, type DialogueMode, type ShowIntroPreference } from './player-pro.ts';
 import { resolveBestEndpoint, ServerEndpointStore } from './server-endpoints.ts';
-import { seerrCanCancel, SeerrClient, seerrDisplayTitle, seerrMediaStatusLabel, seerrPosterUrl, seerrRequestStatusLabel, SeerrStore, seerrYear, type SeerrMediaKind, type SeerrRequest, type SeerrTitle } from './seerr.ts';
+import {
+  SEERR_ISSUE_TYPE_LABELS,
+  SEERR_NETWORKS,
+  SEERR_STUDIOS,
+  seerrActiveDownloads,
+  seerrCanApproveOrDecline,
+  seerrCanCancel,
+  seerrCanCreateIssues,
+  seerrCanManageIssues,
+  seerrCanManageRequests,
+  seerrCanRequest4k,
+  seerrCanRequestAdvanced,
+  seerrCanRetry,
+  seerrCanViewIssues,
+  seerrCertification,
+  SeerrClient,
+  seerrDisplayTitle,
+  seerrDownloadProgress,
+  seerrIssueScopeLabel,
+  seerrIssueTypeLabel,
+  seerrMediaBadgeLabel,
+  seerrMediaStatusLabel,
+  seerrOfficialTrailers,
+  seerrPosterUrl,
+  seerrPreferredJellyfinId,
+  seerrReleaseCountdown,
+  seerrRequestStatusLabel,
+  seerrRuntimeText,
+  SeerrStore,
+  seerrSuggestedUrl,
+  seerrUnavailableSeasons,
+  seerrUserName,
+  seerrYear,
+  seerrYouTubeThumbUrl,
+  seerrYouTubeWatchUrl,
+  type SeerrCollectionDetail,
+  type SeerrCombinedRatings,
+  type SeerrConfig,
+  type SeerrDiscoverFilter,
+  type SeerrDiscoverSort,
+  type SeerrGenreSliderItem,
+  type SeerrIssue,
+  type SeerrIssueType,
+  type SeerrMediaInfo,
+  type SeerrMediaKind,
+  type SeerrRequest,
+  type SeerrServiceDetail,
+  type SeerrServiceServer,
+  type SeerrTitle
+} from './seerr.ts';
 import { currentEpgForChannel, IptvStore, parseM3U, parseXMLTV, validateStreamUrl, type EpgProgram, type IptvChannel, type IptvPlaylistConfig } from './iptv.ts';
 import { ExternalSourceStore, fetchPlexEntries, fetchWebDAVEntries, type ExternalMediaEntry, type ExternalSourceConfig } from './sources.ts';
 import { TraktClient, TraktStore, type TraktWatchlistItem } from './trakt.ts';
-import { DEFAULT_HOME_ROWS, HomeCustomizationStore, type PinnedSmartFilter } from './home-customize.ts';
+import { ALL_HOME_ROWS, HomeCustomizationStore, SEERR_HOME_ROW, type PinnedSmartFilter } from './home-customize.ts';
 import { addressRoute, routeAddress, ScreenHistory } from './web-history.ts';
 import { playbackQualities, playbackSources, playbackTracks, validPlaybackSelection, selectPlaybackSource, type PlaybackSelection } from './playback-settings.ts';
 import { installPlayerPresentation, togglePlayerFullscreen, exitPlayerFullscreen, installPageCacheRecovery, restoreAfterNavigation, scrollFormatPanel, statusContainer, playerActivationAllowed, playbackTime, watchPlayerPosture, remoteMediaAction, HeldSeek } from './player-presentation.ts';
 import { runtimeConfig, runtimeLayout, requestPlatformBack } from './runtime.ts';
 import { browserStorage, Connections, deviceId } from './storage.ts';
 import { DesktopLifecycle, DesktopSession, desktopAccount, desktopBridge, desktopError, uncertainDesktopError } from './desktop.ts';
-import { type ItemPage, type MediaItem, type RemoteSubtitleInfo, episodeCode, resumeSeconds, subtitle, TICKS, duration } from './types.ts';
+import { type ItemPage, type MediaItem, type RemoteSubtitleInfo, episodeCode, resumeSeconds, subtitle, TICKS, duration, tmdbId } from './types.ts';
 
 async function boot(): Promise<void> {
 const config = runtimeConfig(window.REEL_CONFIG);
@@ -100,11 +149,63 @@ let subtitleSearchBusy = false;
 let subtitleSearchMessage = '';
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 let photoReturnFocus: HTMLElement | null = null;
+type SeerrHubTab = 'trending' | 'movies' | 'tv' | 'upcoming' | 'watchlist' | 'genres' | 'hubs' | 'my-requests' | 'manage' | 'issues';
+let seerrTab: SeerrHubTab = 'trending';
+let seerrAuthTab: 'apiKey' | 'jellyfin' | 'local' = 'apiKey';
 let seerrQuery = '';
 let seerrResults: SeerrTitle[] = [];
+let seerrPage = 1;
+let seerrTotalPages = 1;
+let seerrFilter: SeerrDiscoverFilter = { sortBy: 'popularity.desc', hideAvailable: false };
+let seerrMovieGenres: SeerrGenreSliderItem[] = [];
+let seerrTvGenres: SeerrGenreSliderItem[] = [];
+let seerrSelectedGenre: { kind: SeerrMediaKind; id: number; name: string } | undefined;
+let seerrSelectedHub: { kind: SeerrMediaKind; id: number; name: string } | undefined;
 let seerrRequests: SeerrRequest[] = [];
+let seerrManageRequests: SeerrRequest[] = [];
+let seerrManageFilter = 'pending';
+let seerrPendingCount = 0;
+let seerrIssues: SeerrIssue[] = [];
+let seerrIssueFilter = 'open';
 let seerrError = '';
 let seerrLoading = false;
+let seerrLoadingMore = false;
+let seerrDetailItem: SeerrTitle | undefined;
+let seerrDetailKind: SeerrMediaKind = 'movie';
+let seerrDetailRatings: SeerrCombinedRatings | undefined;
+let seerrDetailRecs: SeerrTitle[] = [];
+let seerrDetailSimilar: SeerrTitle[] = [];
+let seerrDetailJellyfin: MediaItem | undefined;
+let seerrDetailIs4k = false;
+let seerrDetailSeasons = new Set<number>();
+let seerrDetailServers: SeerrServiceServer[] = [];
+let seerrDetailServerId: number | undefined;
+let seerrDetailService: SeerrServiceDetail | undefined;
+let seerrDetailProfileId: number | undefined;
+let seerrDetailRootFolder = '';
+let seerrDetailTags = new Set<number>();
+let seerrDetailShowIssue = false;
+let seerrPersonCredits: SeerrTitle[] = [];
+let seerrCollectionDetail: SeerrCollectionDetail | undefined;
+let detailSeerrItem: SeerrTitle | undefined;
+let detailSeerrRatings: SeerrCombinedRatings | undefined;
+let detailSeerrCollection: SeerrCollectionDetail | undefined;
+const seerrTitleCache = new Map<string, SeerrTitle>();
+let seerrIssueModalReturn: HTMLElement | null = null;
+function resetSeerrState(): void {
+  seerrTab = 'trending'; seerrQuery = ''; seerrResults = []; seerrPage = 1; seerrTotalPages = 1;
+  seerrFilter = { sortBy: 'popularity.desc', hideAvailable: false };
+  seerrMovieGenres = []; seerrTvGenres = []; seerrSelectedGenre = undefined; seerrSelectedHub = undefined;
+  seerrRequests = []; seerrManageRequests = []; seerrPendingCount = 0; seerrIssues = [];
+  seerrError = ''; seerrLoading = false; seerrLoadingMore = false;
+  seerrDetailItem = undefined; seerrDetailRatings = undefined; seerrDetailRecs = []; seerrDetailSimilar = [];
+  seerrDetailJellyfin = undefined; seerrDetailIs4k = false; seerrDetailSeasons = new Set();
+  seerrDetailServers = []; seerrDetailServerId = undefined; seerrDetailService = undefined;
+  seerrDetailProfileId = undefined; seerrDetailRootFolder = ''; seerrDetailTags = new Set();
+  seerrDetailShowIssue = false; seerrPersonCredits = [];
+  seerrCollectionDetail = undefined; detailSeerrItem = undefined; detailSeerrRatings = undefined;
+  detailSeerrCollection = undefined; seerrTitleCache.clear();
+}
 let traktWatchlist: TraktWatchlistItem[] = [];
 let traktWatchlistLoaded = false;
 let iptvChannels: IptvChannel[] = [];
@@ -194,7 +295,7 @@ const pendingMutations = new Set<string>();
 const mutationKey = (kind: string, id: string) => `${connections.revision}|${connections.activeId}|${id}|${kind}`;
 
 type HomeFocus = { id: string; action: string; shelf: string; offset: number };
-type Route = { homeFocus?: HomeFocus; name: string; item?: string; parent?: string; query?: string; filter?: string; sort?: string; library?: string; parentType?: string; intent?: 'newest-episodes'; scrollY?: number; focusId?: string; focusItem?: string; playerFocus?: 'episode-play'; focus?: BrowseFocus; clearFilters?: boolean; season?: string; personName?: string; sourceId?: string; sourcePath?: string; pinnedId?: string };
+type Route = { homeFocus?: HomeFocus; name: string; item?: string; seerrKind?: SeerrMediaKind; parent?: string; query?: string; filter?: string; sort?: string; library?: string; parentType?: string; intent?: 'newest-episodes'; scrollY?: number; focusId?: string; focusItem?: string; playerFocus?: 'episode-play'; focus?: BrowseFocus; clearFilters?: boolean; season?: string; personName?: string; sourceId?: string; sourcePath?: string; pinnedId?: string };
 let route: Route = { name: connections.active ? 'Home' : 'Connections' };
 const backStack: Route[] = [];
 // In a plain browser each screen has an address, so the browser's Back and Forward, a reload and a copied link
@@ -588,6 +689,26 @@ function renderProTools(): void {
       ${subResultsHtml}
     </section>` : ''}
     ${externalHtml}
+    ${account && seerrStore.get(account.id) && item && (item.Type === 'Movie' || item.Type === 'Episode') ? (() => {
+      const sCfg = seerrStore.get(account.id)!;
+      const sClient = new SeerrClient(sCfg.server, sCfg.apiKey, config.previewMode);
+      const blocked = protectedPreview || sClient.protected;
+      const scopeLabel = item.Type === 'Episode' ? `${item.SeriesName || 'Series'}${episodeCode(item) ? ' · ' + episodeCode(item) : ''}` : item.Name;
+      return `<section class="pro-section"><h3>Report issue to Seerr</h3>
+        <p class="field-note">${escape(scopeLabel)}</p>
+        <div class="pro-seerr-issue-form">
+          <label>Issue type<select id="pro-seerr-issue-type" aria-label="Issue type"${blocked ? ' disabled' : ''}>
+            <option value="1">Video</option>
+            <option value="2">Audio</option>
+            <option value="3">Subtitles</option>
+            <option value="4">Other</option>
+          </select></label>
+          <input id="pro-seerr-issue-msg" type="text" placeholder="Describe the playback issue…" maxlength="400"${blocked ? ' disabled' : ''} />
+          <button type="button" class="button quiet" data-action="pro-seerr-report-issue"${blocked ? ' disabled title="Issue reporting is off in view-only mode"' : ''}>${icon('flag')}<span>Report issue</span></button>
+        </div>
+        ${blocked ? '<p class="field-note">Reporting issues is off in view-only mode.</p>' : ''}
+      </section>`;
+    })() : ''}
     ${layout !== 'tv' ? `<section class="pro-section"><button type="button" class="button quiet" data-action="open-shortcuts">${icon('keyboard')}<span>Keyboard shortcuts (?)</span></button></section>` : ''}`;
 }
 function stepFrame(direction: -1 | 1): void {
@@ -930,7 +1051,11 @@ function rail(): void {
   const searchFirst = layout !== 'tv' && !mobileNavigation.matches;
   const iconOnly = layout !== 'tv' && !mobileNavigation.matches && document.documentElement.dataset.rail === 'collapsed';
   const tooltip = (name: string) => iconOnly ? ` title="${escape(name)}"` : '';
-  const routeButton = ([name, symbol]: string[]) => `<button class="nav-item ${route.name === name ? 'active' : ''}${searchFirst && name === 'Search' ? ' rail-search' : ''}" data-action="nav" data-route="${escape(name)}" aria-label="${escape(name)}"${tooltip(name)} ${locked ? 'disabled' : ''}${route.name === name ? ' aria-current="page"' : ''}>${icon(symbol)}<span>${escape(name)}</span></button>`;
+  const isSeerrRoute = ['SeerrDetail', 'SeerrPerson', 'SeerrCollection'].includes(route.name);
+  const routeButton = ([name, symbol]: string[]) => {
+    const active = route.name === name || (name === 'Requests' && isSeerrRoute);
+    return `<button class="nav-item ${active ? 'active' : ''}${searchFirst && name === 'Search' ? ' rail-search' : ''}" data-action="nav" data-route="${escape(name)}" aria-label="${escape(name)}"${tooltip(name)} ${locked ? 'disabled' : ''}${active ? ' aria-current="page"' : ''}>${icon(symbol)}<span>${escape(name)}</span></button>`;
+  };
   const primary = navigation.slice(0, 4);
   const ordered = searchFirst ? [primary[2], primary[0], primary[1], primary[3]] : [primary[0], primary[1], primary[3]];
   const trailing = searchFirst ? '' : `<div class="nav-group mobile-primary mobile-trailing">${routeButton(primary[2])}</div>`;
@@ -940,7 +1065,7 @@ function rail(): void {
   const collapsed = document.documentElement.dataset.rail === 'collapsed';
   const toggle = layout === 'tv' || !account ? '' : `<button class="icon-button rail-toggle" data-action="toggle-rail" aria-label="${collapsed ? 'Expand sidebar' : 'Collapse sidebar'}" title="${collapsed ? 'Expand sidebar' : 'Collapse sidebar'}" aria-expanded="${!collapsed}">${icon('sidebar')}<span>${collapsed ? 'Expand sidebar' : 'Collapse sidebar'}</span></button>`;
   if (layout === 'tv') document.querySelector('#rail')!.innerHTML = tvTabBar(!!locked);
-  else document.querySelector('#rail')!.innerHTML = `<div class="rail-head"><button class="brand" data-action="nav" data-route="Home" aria-label="Reel home"${tooltip('Reel home')} ${locked ? 'disabled' : ''}><img src="./brand/mark.svg" alt="" /><span>Reel</span></button>${toggle}</div>${account ? `<nav aria-label="Main navigation"><div class="nav-group mobile-primary">${ordered.map(routeButton).join('')}</div><button class="nav-item mobile-more-toggle ${navigation.slice(4).some(([name]) => name === route.name) || ['Settings', 'Connections'].includes(route.name) ? 'active' : ''}" data-action="toggle-more" aria-label="More" aria-controls="mobile-more-menu" aria-expanded="false" aria-haspopup="dialog" ${locked ? 'disabled' : ''}><span class="more-glyph" aria-hidden="true">${icon('more')}</span><span>More</span></button>${trailing}<div id="mobile-more-menu" class="mobile-more-menu" aria-label="More destinations"><header class="mobile-more-header"><h2>More</h2>${button('close-more', 'Close more destinations', 'close', 'icon-button')}</header><div class="nav-group"><span class="nav-group-label">Explore</span>${navigation.slice(4, 8).map(routeButton).join('')}</div><div class="nav-group nav-utility">${navigation.slice(8).map(routeButton).join('')}</div>${pinnedGroup}${utilities}</div></nav>` : utilities}`;
+  else document.querySelector('#rail')!.innerHTML = `<div class="rail-head"><button class="brand" data-action="nav" data-route="Home" aria-label="Reel home"${tooltip('Reel home')} ${locked ? 'disabled' : ''}><img src="./brand/mark.svg" alt="" /><span>Reel</span></button>${toggle}</div>${account ? `<nav aria-label="Main navigation"><div class="nav-group mobile-primary">${ordered.map(routeButton).join('')}</div><button class="nav-item mobile-more-toggle ${navigation.slice(4).some(([name]) => name === route.name) || isSeerrRoute || ['Settings', 'Connections'].includes(route.name) ? 'active' : ''}" data-action="toggle-more" aria-label="More" aria-controls="mobile-more-menu" aria-expanded="false" aria-haspopup="dialog" ${locked ? 'disabled' : ''}><span class="more-glyph" aria-hidden="true">${icon('more')}</span><span>More</span></button>${trailing}<div id="mobile-more-menu" class="mobile-more-menu" aria-label="More destinations"><header class="mobile-more-header"><h2>More</h2>${button('close-more', 'Close more destinations', 'close', 'icon-button')}</header><div class="nav-group"><span class="nav-group-label">Explore</span>${navigation.slice(4, 8).map(routeButton).join('')}</div><div class="nav-group nav-utility">${navigation.slice(8).map(routeButton).join('')}</div>${pinnedGroup}${utilities}</div></nav>` : utilities}`;
   syncMobileNavigation();
   if (focusedLabel) {
     const target = [...document.querySelectorAll<HTMLButtonElement>('#rail button[aria-label]')].find(control => control.getAttribute('aria-label') === focusedLabel);
@@ -958,7 +1083,7 @@ function tvTabBar(locked: boolean): string {
   const account = connections.active;
   const category = route.name === 'Library' && !route.parent ? route.filter : undefined;
   const section = route.name === 'Library' && !route.parent ? category === 'Movies' ? 'Movies' : category === 'Series' ? 'Series' : 'Library'
-    : navigation.slice(4).some(([name]) => name === route.name) ? 'More' : route.name;
+    : navigation.slice(4).some(([name]) => name === route.name) || ['SeerrDetail', 'SeerrPerson', 'SeerrCollection'].includes(route.name) ? 'More' : route.name;
   if (['Home', 'Movies', 'Series', 'Library', 'Search', 'Favorites', 'More', 'Settings', 'Connections'].includes(section)) tvSection = section;
   const disabled = locked ? ' disabled' : '';
   const tab = (key: string, attributes: string, label = key, cls = 'nav-item') => `<button class="${cls}${tvSection === key ? ' active tv-current' : ''}" ${attributes} aria-label="${escape(label)}"${section === key && key !== 'More' ? ' aria-current="page"' : ''}${disabled}><span>${escape(label)}</span></button>`;
@@ -1132,7 +1257,7 @@ async function navigate(next: Route, push = true, preserveDetail = false): Promi
     ? content.querySelector<HTMLDetailsElement>('#browse-filter-panel')?.open ?? browseFiltersExpanded : false;
   if (searchTimer) { clearTimeout(searchTimer); searchTimer = undefined; }
   const earlier = backStack.length;
-  if (push && (route.name !== next.name || route.item !== next.item || route.parent !== next.parent)) {
+  if (push && (route.name !== next.name || route.item !== next.item || route.seerrKind !== next.seerrKind || route.parent !== next.parent)) {
     const homeControl = layout === 'tv' && route.name === 'Home' && document.activeElement instanceof HTMLElement && content.contains(document.activeElement)
       ? document.activeElement.closest<HTMLElement>('[data-action][data-id]') : null;
     const homeShelf = homeControl?.closest<HTMLElement>('.shelf');
@@ -1146,7 +1271,7 @@ async function navigate(next: Route, push = true, preserveDetail = false): Promi
     route = { ...route, scrollY: window.scrollY, ...detailReturn, ...(layout === 'tv' && route.name === 'Home' ? { homeFocus } : {}), ...(browser.state ? { focus: captureBrowseFocus(content) } : {}) };
     backStack.push(route);
   }
-  browser.close(); watchedActions.cancel(); closeBrowseReset(); searchDraft++;
+  browser.close(); watchedActions.cancel(); closeBrowseReset(); closeSeerrIssueModal(false); searchDraft++;
   if (next.name !== 'Connections') replaceSavedPending = false;
   route = next;
   homeEpisodeState = undefined;
@@ -1164,6 +1289,9 @@ async function navigate(next: Route, push = true, preserveDetail = false): Promi
   if (offline) void refreshDownloads();
   if (route.name === 'Downloads') { renderDownloads(); window.scrollTo(0, route.scrollY ?? 0); return; }
   if (route.name === 'Requests') { await requestsScreen(generation, signal); window.scrollTo(0, route.scrollY ?? 0); settleTVFocus(); return; }
+  if (route.name === 'SeerrDetail') { await seerrDetailScreen(Number(route.item), route.seerrKind ?? 'movie', generation, signal); window.scrollTo(0, route.scrollY ?? 0); settleTVFocus(); return; }
+  if (route.name === 'SeerrPerson') { await seerrPersonScreen(Number(route.item), generation, signal); window.scrollTo(0, route.scrollY ?? 0); settleTVFocus(); return; }
+  if (route.name === 'SeerrCollection') { await seerrCollectionScreen(Number(route.item), generation, signal); window.scrollTo(0, route.scrollY ?? 0); settleTVFocus(); return; }
   if (route.name === 'Source') { await sourceScreen(generation, signal); window.scrollTo(0, route.scrollY ?? 0); settleTVFocus(); return; }
   loading();
   window.scrollTo(0, 0);
@@ -1388,14 +1516,16 @@ function renderHomeBase(base: MediaItem[][], state: HomeEpisodeState, baseFailur
   // Phones have no sidebar, so Home carries the mark over its artwork, as on iPhone. Wider layouts hide it.
   const hero = `<section class="hero"><div class="home-brand" aria-hidden="true"><img src="./brand/mark.svg" alt="" /><span>Reel</span></div><div class="hero-stage">${homeHero(featured)}</div>${selector}</section>`;
   const notice = baseFailure ? '<div class="inline-notice">Some rows could not load. ' + button('retry', 'Retry', undefined, 'text-button') + '</div>' : '';
+  const seerrCfg = connections.active ? seerrStore.get(connections.active.id) : undefined;
   const rowMap: Record<string, string> = {
     continue: shelf('Continue watching', 'Your place, saved', resume, true),
     upNext: shelf('Up next', 'The next episode', next, true, '', false),
     movies: shelf('Recently added movies', 'Movie night', movies),
     episodes: homeEpisodeSlot(state),
-    series: shelf('Recently added series', 'Find your next series', shows)
+    series: shelf('Recently added series', 'Find your next series', shows),
+    seerrTrending: seerrCfg ? `<section class="shelf" data-seerr-home-shelf hidden><header><h2>Trending on Seerr</h2>${button('nav', 'Explore Requests', undefined, 'text-button', 'data-route="Requests"')}</header><div class="shelf-track" data-seerr-home-track></div></section>` : ''
   };
-  const customOrder = homeCustom.getRows();
+  const customOrder = homeCustom.getRows(Boolean(seerrCfg));
   const pinnedFilters = connections.active ? homeCustom.getPinned(connections.active.id) : [];
   const pinnedSlots = pinnedFilters.map(filter => `<section class="shelf" data-pinned-shelf="${escape(filter.id)}" hidden><header><h2>${escape(filter.name)}</h2>${button('open-pinned', 'See all', undefined, 'text-button', `data-id="${escape(filter.id)}"`)}</header><div class="shelf-track" data-pinned-track></div></section>`).join('');
   const rows = customOrder.filter(row => !row.hidden).map(row => rowMap[row.id] ?? '').join('') + pinnedSlots;
@@ -1408,12 +1538,28 @@ function renderHomeBase(base: MediaItem[][], state: HomeEpisodeState, baseFailur
   } else show(`${hero}${categories}${notice}${rows}<footer class="page-footer"><span>Reel</span><span>Your library, ready to play.</span>${button('customize-home', 'Customize Home', undefined, 'text-button')}</footer>`);
   renderHomeEpisodes(state);
   if (pinnedFilters.length) void loadPinnedHomeShelves(pinnedFilters, state.generation, state.signal);
+  if (seerrCfg && customOrder.some(r => r.id === SEERR_HOME_ROW.id && !r.hidden)) void loadSeerrHomeShelf(seerrCfg, state.generation, state.signal);
   if (layout === 'tv' && (document.activeElement === document.body || document.activeElement === content) && !restoreHomeReturnFocus()) {
     const waiting = route.homeFocus?.shelf === 'New episodes' && state.status === 'loading'
       ? content.querySelector<HTMLElement>('[data-action="refresh-episodes"]') : null;
     if (waiting) { state.returnFocusAnchor = waiting; waiting.focus({ preventScroll: true }); }
     else content.querySelector<HTMLButtonElement>('.hero [data-action="play"], .hero [data-action="detail"]')?.focus({ preventScroll: true });
   }
+}
+
+async function loadSeerrHomeShelf(cfg: SeerrConfig, generation: number, signal: AbortSignal): Promise<void> {
+  try {
+    const client = new SeerrClient(cfg.server, cfg.apiKey, config.previewMode);
+    const data = await client.discover('', 1, signal);
+    if (isClosing() || signal.aborted || generation !== routeGeneration || route.name !== 'Home') return;
+    const list = data.results.slice(0, 14);
+    if (!list.length) return;
+    const slot = content.querySelector<HTMLElement>('[data-seerr-home-shelf]');
+    const track = slot?.querySelector<HTMLElement>('[data-seerr-home-track]');
+    if (!slot || !track) return;
+    track.innerHTML = list.map(item => seerrPosterCardHTML(item, client, { showCta: false })).join('');
+    slot.hidden = false;
+  } catch { /* Seerr Home shelf degrades quietly when Seerr is unreachable. */ }
 }
 
 async function loadPinnedHomeShelves(filters: PinnedSmartFilter[], generation: number, signal: AbortSignal): Promise<void> {
@@ -1510,16 +1656,32 @@ function renderBrowse(): void {
   syncFilterSheet();
   window.scrollTo(scroll.x, scroll.y);
   if (restoreBrowseFocus(content, captured) === 'removed') toast('That title is no longer in this view.');
-  if (state.entry.scope.kind === 'search' && state.entry.query.trim() && !state.page.items.length && !state.loading && !state.error) {
-    void populateSearchSeerrPrompt(state.entry.query.trim(), routeGeneration, routeController.signal);
+  if (state.entry.scope.kind === 'search' && state.entry.query.trim() && !state.loading && !state.error) {
+    const query = state.entry.query.trim();
+    const hasLibraryResults = state.page.items.length > 0;
+    const seerrCfg = connections.active ? seerrStore.get(connections.active.id) : undefined;
+    if (!hasLibraryResults) {
+      void populateSearchSeerrPrompt(query, routeGeneration, routeController.signal, false);
+    } else if (seerrCfg) {
+      const pageEl = content.querySelector<HTMLElement>('.browse-page');
+      if (pageEl && !pageEl.querySelector('#search-seerr-prompt')) {
+        const slot = document.createElement('div');
+        slot.id = 'search-seerr-prompt';
+        slot.className = 'search-seerr-prompt search-seerr-below';
+        pageEl.append(slot);
+      }
+      void populateSearchSeerrPrompt(query, routeGeneration, routeController.signal, true);
+    }
   }
 }
-async function populateSearchSeerrPrompt(query: string, generation: number, signal: AbortSignal): Promise<void> {
+async function populateSearchSeerrPrompt(query: string, generation: number, signal: AbortSignal, hasLibraryMatches = false): Promise<void> {
   const slot = content.querySelector<HTMLElement>('#search-seerr-prompt');
   if (!slot || !connections.active) return;
   const seerrCfg = seerrStore.get(connections.active.id);
   if (!seerrCfg) {
-    slot.innerHTML = `<div class="seerr-inline-card"><p>Not in your library? Connect Jellyseerr or Overseerr to request titles.</p>${button('nav', 'Set up Requests', 'request', 'button quiet', 'data-route="Requests"')}</div>`;
+    if (!hasLibraryMatches) {
+      slot.innerHTML = `<div class="seerr-inline-card"><p>Not in your library? Connect Jellyseerr or Overseerr to request titles.</p>${button('nav', 'Set up Requests', 'request', 'button quiet', 'data-route="Requests"')}</div>`;
+    }
     return;
   }
   slot.innerHTML = '<p class="field-note" role="status">Checking Seerr for titles to request…</p>';
@@ -1530,12 +1692,17 @@ async function populateSearchSeerrPrompt(query: string, generation: number, sign
     const matches = data.results.slice(0, 6);
     if (!matches.length) { slot.innerHTML = ''; return; }
     const protectedNote = client.protected ? '<p class="field-note">Requests are off in view-only mode.</p>' : '';
-    slot.innerHTML = `<div class="seerr-inline-card"><h3>Request on Seerr</h3>${protectedNote}<div class="seerr-inline-grid">${matches.map(item => {
-      const kind = item.mediaType === 'tv' ? 'tv' : 'movie';
+    const heading = hasLibraryMatches ? 'Also on Seerr' : 'Request on Seerr';
+    slot.innerHTML = `<div class="seerr-inline-card"><h3>${escape(heading)}</h3>${protectedNote}<div class="seerr-inline-grid">${matches.map(item => {
+      const kind: SeerrMediaKind = item.mediaType === 'tv' ? 'tv' : 'movie';
       const status = seerrMediaStatusLabel(item.mediaInfo?.status);
       const already = (item.mediaInfo?.status ?? 1) >= 2 && (item.mediaInfo?.status ?? 1) <= 5;
+      const jfId = seerrPreferredJellyfinId(item.mediaInfo);
       const poster = seerrPosterUrl(item.posterPath);
-      return `<article class="seerr-mini-card">${poster ? `<img src="${escape(poster)}" alt="" loading="lazy" />` : `<span class="seerr-mini-art">${icon('request')}</span>`}<div><strong>${escape(seerrDisplayTitle(item))}</strong><small>${escape([seerrYear(item), kind === 'tv' ? 'Series' : 'Movie', status].filter(Boolean).join(' · '))}</small></div><button type="button" class="button quiet" data-action="seerr-request" data-id="${item.id}" data-kind="${kind}"${client.protected || already ? ' disabled' : ''}>${already ? escape(status) : 'Request'}</button></article>`;
+      const actionBtn = jfId
+        ? `<button type="button" class="button quiet" data-action="detail" data-id="${escape(jfId)}">${icon('play')}<span>Watch</span></button>`
+        : `<button type="button" class="button quiet" data-action="seerr-request" data-id="${item.id}" data-kind="${kind}"${client.protected || already ? ' disabled' : ''}>${already ? escape(status) : 'Request'}</button>`;
+      return `<article class="seerr-mini-card"><button type="button" class="seerr-mini-main" data-action="seerr-open-detail" data-id="${item.id}" data-kind="${kind}">${poster ? `<img src="${escape(poster)}" alt="" loading="lazy" />` : `<span class="seerr-mini-art">${icon('request')}</span>`}<div><strong>${escape(seerrDisplayTitle(item))}</strong><small>${escape([seerrYear(item), kind === 'tv' ? 'Series' : 'Movie', status].filter(Boolean).join(' · '))}</small></div></button>${actionBtn}</article>`;
     }).join('')}</div></div>`;
   } catch {
     if (slot.isConnected && generation === routeGeneration) slot.innerHTML = '';
@@ -1651,8 +1818,116 @@ async function details(id: string, generation: number, signal: AbortSignal): Pro
   if (isClosing() || signal.aborted || generation !== routeGeneration) return;
   detail = item; selectedMediaSource = item.MediaSources?.[0]?.Id ?? ''; selectedAudio = ''; selectedSubtitle = ''; trackMenuOpen = false;
   seasonLoading = false; seasons = loadedSeasons; selectedSeason = initialSeason; episodes = loadedEpisodes; similarItems = []; nextUp = loadedNextUp;
+  detailSeerrItem = undefined; detailSeerrRatings = undefined; detailSeerrCollection = undefined;
   remember(loadedNextUp ? [item, loadedNextUp] : [item]); renderDetail();
   if (layout !== 'tv' && (item.Type === 'Movie' || item.Type === 'Series')) void loadSimilar(item.Id, generation, signal);
+  if (connections.active && (item.Type === 'Movie' || item.Type === 'Series')) void loadDetailSeerrBridge(item, generation, signal);
+}
+
+async function loadDetailSeerrBridge(item: MediaItem, generation: number, signal: AbortSignal): Promise<void> {
+  const account = connections.active;
+  if (!account) return;
+  const cfg = seerrStore.get(account.id);
+  const tid = tmdbId(item);
+  if (!cfg || !tid) return;
+  const kind: SeerrMediaKind = item.Type === 'Series' ? 'tv' : 'movie';
+  const client = new SeerrClient(cfg.server, cfg.apiKey, config.previewMode);
+  const [detailRes, ratingsRes] = await Promise.allSettled([
+    client.detail(tid, kind, signal),
+    client.ratings(tid, kind, signal)
+  ]);
+  if (isClosing() || signal.aborted || generation !== routeGeneration || detail?.Id !== item.Id) return;
+  detailSeerrItem = detailRes.status === 'fulfilled' ? detailRes.value : undefined;
+  detailSeerrRatings = ratingsRes.status === 'fulfilled' ? ratingsRes.value : undefined;
+  if (kind === 'movie' && detailSeerrItem?.collection?.id) {
+    const col = await client.collection(detailSeerrItem.collection.id, signal).catch(() => undefined);
+    if (isClosing() || signal.aborted || generation !== routeGeneration || detail?.Id !== item.Id) return;
+    detailSeerrCollection = col;
+  }
+  renderDetailSeerrBridge();
+}
+
+function missingSeriesSeasonsFromSeerr(seerrShow: SeerrTitle | undefined, ownedSeasons: MediaItem[]): number[] {
+  if (!seerrShow || !Array.isArray(seerrShow.seasons)) return [];
+  const owned = new Set(ownedSeasons.map(s => s.IndexNumber).filter((n): n is number => typeof n === 'number' && n > 0));
+  const unavailable = seerrUnavailableSeasons(seerrShow, false);
+  const missing: number[] = [];
+  for (const s of seerrShow.seasons) {
+    if (s.seasonNumber <= 0) continue;
+    if (owned.has(s.seasonNumber) || unavailable.has(s.seasonNumber)) continue;
+    missing.push(s.seasonNumber);
+  }
+  return missing;
+}
+
+function renderDetailSeerrBridge(): void {
+  if (!detail || !connections.active) return;
+  const cfg = seerrStore.get(connections.active.id);
+  if (!cfg) return;
+  const client = new SeerrClient(cfg.server, cfg.apiKey, config.previewMode);
+  const ratingsHost = content.querySelector<HTMLElement>('#detail-seerr-ratings');
+  if (ratingsHost) ratingsHost.innerHTML = seerrRatingsBadgesHTML(detailSeerrRatings);
+
+  const actionHost = content.querySelector<HTMLElement>('#detail-seerr-action');
+  if (actionHost && detailSeerrItem?.mediaInfo?.id) {
+    const blocked = api().protected || client.protected;
+    actionHost.innerHTML = `<button type="button" class="button glass" data-action="detail-seerr-issue"${blocked ? ' disabled title="Issue reporting is off in view-only mode"' : ''}>${icon('flag')}<span>Report issue</span></button>`;
+  }
+
+  const notesEl = content.querySelector<HTMLElement>('.detail-notes');
+  if (notesEl) {
+    notesEl.querySelector('#detail-seerr-banner')?.remove();
+    if (detail.Type === 'Series' && detailSeerrItem) {
+      const missing = missingSeriesSeasonsFromSeerr(detailSeerrItem, seasons);
+      if (missing.length) {
+        const label = missing.length === 1 ? `Season ${missing[0]} is` : `Seasons ${missing.join(', ')} are`;
+        const wrap = document.createElement('div');
+        wrap.id = 'detail-seerr-banner';
+        wrap.innerHTML = `<div class="seerr-bridge-banner"><div><strong>Missing seasons available on Seerr</strong><p>${escape(label)} not in your library yet.</p></div><div class="actions"><button type="button" class="button primary" data-action="detail-seerr-request-missing" data-id="${detailSeerrItem.id}" data-seasons="${missing.join(',')}"${client.protected ? ' disabled title="Requests are off in view-only mode"' : ''}>${icon('request')}<span>Request missing</span></button><button type="button" class="button quiet" data-action="seerr-open-detail" data-id="${detailSeerrItem.id}" data-kind="tv">Open in Seerr</button></div></div>`;
+        notesEl.append(wrap);
+      }
+    }
+  }
+
+  const bodyEl = content.querySelector<HTMLElement>('.detail-body');
+  if (bodyEl) {
+    bodyEl.querySelector('#detail-seerr-collection')?.remove();
+    if (detail.Type === 'Movie' && detailSeerrCollection && detailSeerrCollection.parts?.length) {
+      const parts = detailSeerrCollection.parts;
+      const ownedCount = parts.filter(p => (p.mediaInfo?.status ?? 1) === 5).length;
+      const missingCount = parts.filter(p => (p.mediaInfo?.status ?? 1) < 2).length;
+      const colWrap = document.createElement('div');
+      colWrap.id = 'detail-seerr-collection';
+      colWrap.innerHTML = `<section class="seerr-collection-banner"><div><span class="eyebrow">Franchise collection</span><h3>Part of ${escape(detailSeerrCollection.name)}</h3><p>${ownedCount} of ${parts.length} available on your server${missingCount ? ` · ${missingCount} missing` : ''}</p></div><div class="actions">${button('seerr-open-collection', 'View collection', 'layers', 'button quiet', `data-id="${detailSeerrCollection.id}"`)}${missingCount ? `<button type="button" class="button primary" data-action="seerr-request-collection-missing" data-id="${detailSeerrCollection.id}"${client.protected ? ' disabled title="Requests are off in view-only mode"' : ''}>Request all missing</button>` : ''}</div></section>`;
+      const notesNode = bodyEl.querySelector('.detail-notes');
+      if (notesNode) notesNode.insertAdjacentElement('afterend', colWrap);
+      else bodyEl.prepend(colWrap);
+    }
+  }
+}
+
+function showSeerrIssueModal(mediaId: number, title: string, isSeries: boolean): void {
+  closeSeerrIssueModal(false);
+  seerrIssueModalReturn = document.activeElement as HTMLElement | null;
+  const layer = document.createElement('div');
+  layer.id = 'seerr-issue-layer';
+  layer.innerHTML = `<div class="browse-modal-backdrop"><section id="seerr-issue-dialog" class="browse-modal" role="dialog" aria-modal="true" aria-labelledby="seerr-issue-title"><h2 id="seerr-issue-title">Report issue to Seerr</h2><p>${escape(title)}</p><form id="seerr-issue-modal-form" class="inline-source-form" data-media-id="${mediaId}"><label>Issue type<select name="issueType"><option value="1">Video</option><option value="2">Audio</option><option value="3">Subtitles</option><option value="4">Other</option></select></label>${isSeries ? '<label>Season (optional)<input name="problemSeason" type="number" min="0" max="99" value="0" /></label><label>Episode (optional)<input name="problemEpisode" type="number" min="0" max="999" value="0" /></label>' : ''}<label>Details<textarea name="message" rows="3" maxlength="500" placeholder="Describe the video, audio, or subtitle issue…" required></textarea></label><div class="actions"><button type="button" class="button quiet" data-action="seerr-issue-modal-close">Cancel</button><button type="submit" class="button primary">Send report</button></div></form></section></div>`;
+  app.append(layer);
+  content.setAttribute('aria-hidden', 'true');
+  document.querySelector('#rail')!.setAttribute('aria-hidden', 'true');
+  restoreFocus(layer);
+}
+
+function closeSeerrIssueModal(returnFocus = true): void {
+  const layer = document.querySelector('#seerr-issue-layer');
+  if (!layer) return;
+  layer.remove();
+  if (!playing && photoElement.hidden && !watchedActions.plan && !document.querySelector('#browse-reset-layer')) {
+    content.removeAttribute('aria-hidden');
+    document.querySelector('#rail')!.removeAttribute('aria-hidden');
+  }
+  if (returnFocus && seerrIssueModalReturn?.isConnected) seerrIssueModalReturn.focus({ preventScroll: true });
+  seerrIssueModalReturn = null;
 }
 
 // The episode a series continues with. Some servers answer for every series at once, so the answer is
@@ -1732,10 +2007,11 @@ function renderDetail(): void {
     ? `<button class="button glass" data-action="trakt-watchlist-add" data-id="${escape(item.Id)}"${api().protected || !history ? ' disabled title="Trakt changes are off in Private viewing or view-only mode"' : ''}>${icon('add')}<span>Trakt watchlist</span></button>`
     : '';
   remember(episodes);
-  show(`<section class="detail-hero${item.Type === 'Series' ? ' detail-series' : ''}">${artworkHTML(item, 'backdrop', 1920)}<div class="detail-shade"></div>${button('back', 'Back', 'back', 'button glass detail-back')}<div class="detail-intro">${artworkHTML(item, 'poster', 600, 'detail-poster')}<div class="detail-heading">${genres ? `<span class="eyebrow">${escape(genres)}</span>` : ''}<h1>${escape(item.Name)}</h1><p class="hero-meta">${factsHTML(item, true)}</p>${overview}<div class="actions">${playButton}${resumable ? button('start-over', 'Restart', 'restart', 'button glass', `data-id="${escape(item.Id)}"`) : ''}${seriesRandomButton}${layout === 'tv' && upcoming && seasons.length ? button('tv-episodes', 'Episodes', 'library', 'button glass') : ''}<button class="button glass" data-action="favorite" aria-pressed="${favorite}"${disabled('favorite')}>${icon('heart').replace('<svg', `<svg class="${favorite ? 'is-on' : ''}"`)}<span>Favorite</span></button>${watchedControl}${offline && downloadable(item) ? `<div id="download-control" class="download-control">${downloadControlHTML(item)}</div>` : ''}${seriesDownloadMenu}${externalMenu}${traktButton}${trackMenu}</div></div></div></section><section class="detail-body"><div class="detail-notes">${notes}</div>${item.Type === 'Series' ? `<section class="episodes" data-tv-group>${layout === 'tv'
+  show(`<section class="detail-hero${item.Type === 'Series' ? ' detail-series' : ''}">${artworkHTML(item, 'backdrop', 1920)}<div class="detail-shade"></div>${button('back', 'Back', 'back', 'button glass detail-back')}<div class="detail-intro">${artworkHTML(item, 'poster', 600, 'detail-poster')}<div class="detail-heading">${genres ? `<span class="eyebrow">${escape(genres)}</span>` : ''}<h1>${escape(item.Name)}</h1><p class="hero-meta">${factsHTML(item, true)}<span id="detail-seerr-ratings" class="seerr-ratings-inline"></span></p>${overview}<div class="actions">${playButton}${resumable ? button('start-over', 'Restart', 'restart', 'button glass', `data-id="${escape(item.Id)}"`) : ''}${seriesRandomButton}${layout === 'tv' && upcoming && seasons.length ? button('tv-episodes', 'Episodes', 'library', 'button glass') : ''}<button class="button glass" data-action="favorite" aria-pressed="${favorite}"${disabled('favorite')}>${icon('heart').replace('<svg', `<svg class="${favorite ? 'is-on' : ''}"`)}<span>Favorite</span></button>${watchedControl}${offline && downloadable(item) ? `<div id="download-control" class="download-control">${downloadControlHTML(item)}</div>` : ''}${seriesDownloadMenu}${externalMenu}${traktButton}<span id="detail-seerr-action" style="display:contents"></span>${trackMenu}</div></div></div></section><section class="detail-body"><div class="detail-notes">${notes}</div>${item.Type === 'Series' ? `<section class="episodes" data-tv-group>${layout === 'tv'
     // TV: seasons are a row of tabs above a row of episode cards.
     ? `<header><h2>Episodes</h2></header><div class="season-tabs tv-row" role="group" aria-label="Seasons"${seasonLoading ? ' aria-busy="true"' : ''}>${seasons.map(season => button('season-tab', season.Name, undefined, 'season-tab', `data-id="${escape(season.Id)}" aria-pressed="${season.Id === selectedSeason}"`)).join('')}</div>`
     : `<header><h2>Episodes</h2><label>Season<select id="season"${seasonLoading ? ' disabled' : ''}>${seasons.map(season => `<option value="${escape(season.Id)}"${selected(selectedSeason, season.Id)}>${escape(season.Name)}</option>`).join('')}</select></label></header>`}${seasonLoading ? `<div class="season-loading" role="status"><span class="sr-only">Opening this season.</span><div class="episode-grid" aria-hidden="true">${'<span class="skeleton episode-skeleton-card"></span>'.repeat(Math.max(2, Math.min(episodes.length, 8)))}</div></div>` : episodes.length ? `<div class="episode-grid${layout === 'tv' ? ' tv-row' : ''}">${episodes.map(episode => episodeRow(episode)).join('')}</div>` : '<p>No episodes are available in this season.</p>'}</section>` : ''}${similarHTML()}${item.People?.length ? `<section class="cast"><h2>Cast & crew</h2><div>${item.People.slice(0, 18).map(person => `<button type="button" class="cast-card" data-action="person" data-id="${escape(person.Id)}" data-name="${escape(person.Name)}"><strong>${escape(person.Name)}</strong><small>${escape(person.Role ?? person.Type ?? '')}</small></button>`).join('')}</div></section>` : ''}</section>`);
+  renderDetailSeerrBridge();
   // Offer "Read more" only when the clamp actually hides text at this width.
   const overviewNode = content.querySelector<HTMLElement>('#detail-overview'), more = content.querySelector<HTMLElement>('[data-action="overview-more"]');
   if (overviewNode && more) more.hidden = overviewNode.scrollHeight <= overviewNode.clientHeight + 1;
@@ -1929,10 +2205,11 @@ function renderConnections(): void {
 }
 
 function renderSettings(): void {
-  const homeRows = homeCustom.getRows();
+  const hasSeerr = Boolean(connections.active && seerrStore.get(connections.active.id));
+  const homeRows = homeCustom.getRows(hasSeerr);
   const pinnedFilters = connections.active ? homeCustom.getPinned(connections.active.id) : [];
   const trakt = traktStore.load();
-  const rowLabels = Object.fromEntries(DEFAULT_HOME_ROWS.map(r => [r.id, r.label]));
+  const rowLabels = Object.fromEntries(ALL_HOME_ROWS.map(r => [r.id, r.label]));
   const homePanel = `<section class="settings-panel" id="settings-home"><h2>Home screen</h2><p>Choose which shelves appear on Home and reorder them.</p><div class="home-row-editor">${homeRows.map((row, idx) => `<div class="home-row-item"><span>${escape(rowLabels[row.id] ?? row.id)}</span><div class="home-row-actions"><button type="button" class="button quiet" data-action="home-row-move" data-id="${escape(row.id)}" data-dir="-1" aria-label="Move ${escape(rowLabels[row.id] ?? row.id)} up"${idx === 0 ? ' disabled' : ''}>Up</button><button type="button" class="button quiet" data-action="home-row-move" data-id="${escape(row.id)}" data-dir="1" aria-label="Move ${escape(rowLabels[row.id] ?? row.id)} down"${idx === homeRows.length - 1 ? ' disabled' : ''}>Down</button><button type="button" class="button quiet" data-action="home-row-toggle" data-id="${escape(row.id)}" aria-pressed="${!row.hidden}">${row.hidden ? 'Hidden' : 'Shown'}</button></div></div>`).join('')}</div>${pinnedFilters.length ? `<div class="pinned-editor"><h3>Pinned smart filters</h3>${pinnedFilters.map(filter => `<div class="home-row-item"><span>${escape(filter.name)}</span><button type="button" class="text-button" data-action="unpin-filter" data-id="${escape(filter.id)}">Unpin</button></div>`).join('')}</div>` : ''}${button('home-rows-reset', 'Reset Home layout', undefined, 'text-button')}</section>`;
   const traktPanel = `<section class="settings-panel" id="settings-trakt"><h2>Trakt.tv</h2><p>Optionally scrobble watched movies and episodes to Trakt.tv and browse your Watchlist. Private viewing and view-only preview always pause Trakt scrobbling.</p>${trakt ? `<p>Connected as <strong>${escape(trakt.username ?? 'Trakt member')}</strong>.</p><label class="checkbox switch"><span>Scrobble playback to Trakt.tv</span><input id="trakt-enabled" type="checkbox" role="switch" ${trakt.enabled ? 'checked' : ''} ${!history || currentAPI?.protected ? 'disabled' : ''} /></label><div class="actions">${button('trakt-load-watchlist', 'Load Watchlist', undefined, 'button quiet')}${button('trakt-disconnect', 'Disconnect Trakt', undefined, 'text-button')}</div>${traktWatchlistLoaded ? `<div class="trakt-watchlist">${traktWatchlist.length ? traktWatchlist.slice(0, 20).map(entry => `<div class="trakt-watchlist-row"><strong>${escape(entry.title)}</strong><small>${escape([entry.year ? String(entry.year) : '', entry.type === 'show' ? 'Series' : 'Movie'].filter(Boolean).join(' · '))}</small></div>`).join('') : '<p class="field-note">Your Trakt watchlist is empty.</p>'}</div>` : ''}` : `<form id="trakt-form" class="inline-source-form"><label>Trakt Client ID<input name="clientId" type="text" autocomplete="off" required /></label><label>Trakt Access Token<input name="accessToken" type="password" autocomplete="off" required /></label><button type="submit" class="button quiet">Connect Trakt.tv</button></form>`}</section>`;
   const offlinePref = offline ? `<label class="checkbox switch"><span>Auto-delete watched downloads</span><input id="auto-delete-watched" type="checkbox" role="switch" ${autoDeleteWatched ? 'checked' : ''} /></label><p>Removes a finished offline download automatically once you finish watching it or mark it watched.</p>` : '';
@@ -2088,55 +2365,614 @@ async function liveTV(generation: number, signal: AbortSignal): Promise<void> {
   show(`${header('Live TV', '')}${channels.Items.length ? `<section class="shelf live-channels"><header><h2>Channels</h2></header><div class="channel-grid">${channels.Items.map(channel => `<button data-action="play" data-id="${escape(channel.Id)}" class="channel-card">${artworkHTML(channel)}<strong>${escape(channel.Name)}</strong>${icon('play')}</button>`).join('')}</div></section>` : !filteredIptv.length ? empty('No channels here yet.', 'Configure a tuner on Jellyfin or add an M3U playlist below to watch live TV.') : ''}${iptvSection}${shelf('Recordings', '', recordings.Items)}`);
 }
 
-async function requestsScreen(generation: number, signal: AbortSignal): Promise<void> {
-  const account = connections.active;
-  if (!account) return;
-  const cfg = seerrStore.get(account.id);
-  if (!cfg) {
-    show(`${header('Requests', 'Jellyseerr / Overseerr')}<div class="settings-grid"><section class="settings-panel"><h2>Connect Seerr</h2><p>Connect your Jellyseerr or Overseerr server to discover and request movies and series directly inside Reel.</p><form id="seerr-connect-form" class="inline-source-form"><label>Seerr server address<input name="server" type="url" placeholder="https://seerr.example.com" required /></label><label>API key (recommended for web CORS)<input name="apiKey" type="password" placeholder="Paste Seerr API key" /></label><label>Or Jellyfin username<input name="username" type="text" placeholder="Optional if using API key" /></label><label>Jellyfin password<input name="password" type="password" /></label><p id="seerr-connect-error" class="form-error" role="alert">${escape(seerrError)}</p><button type="submit" class="button primary">Connect Seerr</button></form></section></div>`);
-    return;
+function seerrStatusClass(status: number | undefined): string {
+  if (status === 5) return 'is-available';
+  if (status === 4 || status === 3) return 'is-processing';
+  if (status === 2) return 'is-pending';
+  if (status === 6 || status === 7) return 'is-failed';
+  return '';
+}
+
+function seerrRatingsBadgesHTML(ratings: SeerrCombinedRatings | undefined): string {
+  if (!ratings) return '';
+  const badges: string[] = [];
+  if (typeof ratings.rt?.criticsScore === 'number' && ratings.rt.criticsScore > 0) {
+    const fresh = ratings.rt.criticsScore >= 60 ? ' is-fresh' : '';
+    badges.push(`<span class="seerr-rating-pill${fresh}">Critics ${Math.round(ratings.rt.criticsScore)}%</span>`);
   }
-  seerrLoading = true; seerrError = '';
-  renderRequestsPage(cfg);
+  if (typeof ratings.rt?.audienceScore === 'number' && ratings.rt.audienceScore > 0) {
+    badges.push(`<span class="seerr-rating-pill">Audience ${Math.round(ratings.rt.audienceScore)}%</span>`);
+  }
+  if (typeof ratings.imdb?.criticsScore === 'number' && ratings.imdb.criticsScore > 0) {
+    badges.push(`<span class="seerr-rating-pill is-imdb">IMDb ${ratings.imdb.criticsScore.toFixed(1)}</span>`);
+  }
+  return badges.join('');
+}
+
+function seerrDownloadBarsHTML(info: SeerrMediaInfo | undefined): string {
+  const downloads = seerrActiveDownloads(info);
+  if (!downloads.length) return '';
+  return `<div class="seerr-downloads-box">${downloads.map(dl => {
+    const prog = seerrDownloadProgress(dl);
+    const epTag = dl.episode?.seasonNumber && dl.episode?.episodeNumber ? `S${dl.episode.seasonNumber} E${dl.episode.episodeNumber}` : '';
+    const label = [dl.title || 'Downloading', epTag].filter(Boolean).join(' · ');
+    return `<div class="seerr-download-item"><div class="seerr-download-head"><strong>${escape(label)}</strong><span>${escape(prog.summary)}</span></div><div class="seerr-download-track"><span style="width:${prog.percent ?? 18}%"></span></div></div>`;
+  }).join('')}</div>`;
+}
+
+function seerrPosterCardHTML(item: SeerrTitle, client: SeerrClient, options: { showCta?: boolean; showCountdown?: boolean } = {}): string {
+  const kind: SeerrMediaKind = item.mediaType === 'tv' ? 'tv' : 'movie';
+  const status = item.mediaInfo?.status;
+  const badge = seerrMediaBadgeLabel(status);
+  const has4k = (item.mediaInfo?.status4k ?? 1) >= 2 && (item.mediaInfo?.status4k ?? 1) <= 5;
+  const countdown = options.showCountdown !== false ? seerrReleaseCountdown(item) : undefined;
+  const poster = seerrPosterUrl(item.posterPath);
+  const score = typeof item.voteAverage === 'number' && item.voteAverage > 0 ? `★ ${item.voteAverage.toFixed(1)}` : '';
+  const meta = [seerrYear(item), kind === 'tv' ? 'Series' : 'Movie', score].filter(Boolean).join(' · ');
+  const jfId = seerrPreferredJellyfinId(item.mediaInfo);
+  const already = (status ?? 1) >= 2 && (status ?? 1) <= 5;
+  let cta = '';
+  if (options.showCta !== false) {
+    if (jfId) {
+      cta = `<button type="button" class="button quiet seerr-card-cta" data-action="detail" data-id="${escape(jfId)}">${icon('play')}<span>Watch in Reel</span></button>`;
+    } else if (already) {
+      cta = `<button type="button" class="button quiet seerr-card-cta" data-action="seerr-open-detail" data-id="${item.id}" data-kind="${kind}">${escape(seerrMediaStatusLabel(status))}</button>`;
+    } else if (kind === 'movie') {
+      cta = `<button type="button" class="button primary seerr-card-cta" data-action="seerr-request" data-id="${item.id}" data-kind="movie"${client.protected ? ' disabled title="Requests are off in view-only mode"' : ''}>Request</button>`;
+    } else {
+      cta = `<button type="button" class="button quiet seerr-card-cta" data-action="seerr-open-detail" data-id="${item.id}" data-kind="tv">Choose seasons</button>`;
+    }
+  }
+  return `<article class="seerr-poster-card"><button type="button" class="seerr-poster-btn" data-action="seerr-open-detail" data-id="${item.id}" data-kind="${kind}"><span class="seerr-poster-frame">${poster ? `<img src="${escape(poster)}" alt="" loading="lazy" />` : `<span class="art-placeholder">${icon('request')}</span>`}${has4k ? '<span class="seerr-pill is-4k seerr-badge-tl">4K</span>' : ''}${badge ? `<span class="seerr-pill ${seerrStatusClass(status)} seerr-badge-tr">${escape(badge)}</span>` : ''}${countdown ? `<span class="seerr-pill is-countdown seerr-badge-bl">${escape(countdown)}</span>` : ''}</span><span class="seerr-poster-copy"><strong>${escape(seerrDisplayTitle(item))}</strong><small>${escape(meta)}</small></span></button>${cta}</article>`;
+}
+
+function seerrRequestRowHTML(req: SeerrRequest, cfg: SeerrConfig, client: SeerrClient, isAdminView: boolean): string {
+  const kind: SeerrMediaKind = (req.type ?? req.media?.mediaType) === 'tv' ? 'tv' : 'movie';
+  const tmdb = req.media?.tmdbId;
+  const cached = tmdb ? seerrTitleCache.get(`${kind}-${tmdb}`) : undefined;
+  const title = cached ? seerrDisplayTitle(cached) : `${kind === 'tv' ? 'Series' : 'Movie'} #${tmdb ?? req.id}`;
+  const statusText = seerrRequestStatusLabel(req);
+  const statusCls = req.status === 5 || (req.status === 2 && (req.is4k ? req.media?.status4k : req.media?.status) === 5) ? 'is-available' : req.status === 3 || req.status === 4 ? 'is-failed' : 'is-pending';
+  const jfId = seerrPreferredJellyfinId(req.media);
+  const seasonsNote = kind === 'tv' && req.seasons?.length ? `Seasons ${req.seasons.map(s => s.seasonNumber).join(', ')}` : '';
+  const requesterNote = isAdminView && req.requestedBy ? `Requested by ${seerrUserName(req.requestedBy)}` : '';
+  const subline = [seasonsNote, requesterNote].filter(Boolean).join(' · ');
+  const downloadsHtml = seerrDownloadBarsHTML(req.media);
+  const actions: string[] = [];
+  if (jfId) actions.push(`<button type="button" class="button primary" data-action="detail" data-id="${escape(jfId)}">${icon('play')}<span>Watch</span></button>`);
+  if (tmdb) actions.push(`<button type="button" class="button quiet" data-action="seerr-open-detail" data-id="${tmdb}" data-kind="${kind}">Details</button>`);
+  if (isAdminView && seerrCanApproveOrDecline(cfg.user, req) && !client.protected) {
+    actions.push(`<button type="button" class="button primary" data-action="seerr-approve" data-id="${req.id}">Approve</button>`);
+    actions.push(`<button type="button" class="button quiet" data-action="seerr-decline" data-id="${req.id}">Decline</button>`);
+  }
+  if (seerrCanRetry(cfg.user, req) && !client.protected) {
+    actions.push(`<button type="button" class="button quiet" data-action="seerr-retry" data-id="${req.id}">Retry</button>`);
+  }
+  if (seerrCanCancel(cfg.user, req) && !client.protected) {
+    actions.push(`<button type="button" class="text-button" data-action="seerr-cancel" data-id="${req.id}">Cancel</button>`);
+  }
+  return `<article class="seerr-request-row"><div class="seerr-request-top"><div class="seerr-request-meta"><strong>${escape(title)}</strong><div class="seerr-request-badges"><span class="seerr-pill ${statusCls}">${escape(statusText)}</span>${req.is4k ? '<span class="seerr-pill is-4k">4K</span>' : ''}<span class="seerr-pill">${kind === 'tv' ? 'Series' : 'Movie'}</span></div>${subline ? `<small class="field-note">${escape(subline)}</small>` : ''}</div><div class="seerr-request-actions">${actions.join('')}</div></div>${downloadsHtml}</article>`;
+}
+
+function seerrIssueRowHTML(issue: SeerrIssue, cfg: SeerrConfig, client: SeerrClient): string {
+  const kind: SeerrMediaKind = issue.media?.mediaType === 'tv' ? 'tv' : 'movie';
+  const tmdb = issue.media?.tmdbId;
+  const cached = tmdb ? seerrTitleCache.get(`${kind}-${tmdb}`) : undefined;
+  const title = cached ? seerrDisplayTitle(cached) : `${kind === 'tv' ? 'Series' : 'Movie'} #${tmdb ?? issue.id}`;
+  const scope = seerrIssueScopeLabel(issue);
+  const open = issue.status === 1;
+  const canManage = seerrCanManageIssues(cfg.user);
+  const comments = Array.isArray(issue.comments) ? issue.comments : [];
+  return `<article class="seerr-issue-row">
+    <div class="seerr-issue-top">
+      <div class="seerr-issue-meta">
+        <strong>${escape(title)}</strong>
+        <div class="seerr-request-badges">
+          <span class="seerr-pill ${open ? 'is-pending' : 'is-available'}">${open ? 'Open' : 'Resolved'}</span>
+          <span class="seerr-pill">${escape(seerrIssueTypeLabel(issue.issueType))}</span>
+          ${scope ? `<span class="seerr-pill">${escape(scope)}</span>` : ''}
+        </div>
+        ${issue.createdBy ? `<small class="field-note">Reported by ${escape(seerrUserName(issue.createdBy))}</small>` : ''}
+      </div>
+      <div class="seerr-request-actions">
+        ${tmdb ? `<button type="button" class="button quiet" data-action="seerr-open-detail" data-id="${tmdb}" data-kind="${kind}">Open title</button>` : ''}
+        ${canManage && !client.protected ? `<button type="button" class="button ${open ? 'primary' : 'quiet'}" data-action="seerr-issue-resolve" data-id="${issue.id}" data-resolved="${open ? 'true' : 'false'}">${open ? 'Resolve' : 'Reopen'}</button>` : ''}
+      </div>
+    </div>
+    ${comments.length ? `<div class="seerr-issue-comments">${comments.map(c => `<div class="seerr-issue-comment"><small>${escape(seerrUserName(c.user))}</small>${escape(c.message)}</div>`).join('')}</div>` : ''}
+    ${!client.protected ? `<form class="seerr-issue-comment-form" data-seerr-issue-comment="${issue.id}"><input name="message" type="text" maxlength="400" placeholder="Add a comment…" required /><button type="submit" class="button quiet">Post</button></form>` : ''}
+  </article>`;
+}
+
+async function resolveSeerrTitlesForList(list: Array<{ media?: { tmdbId?: number; mediaType?: SeerrMediaKind }; type?: SeerrMediaKind }>, cfg: SeerrConfig, generation: number, signal: AbortSignal): Promise<void> {
   const client = new SeerrClient(cfg.server, cfg.apiKey, config.previewMode);
+  const missing: Array<{ id: number; kind: SeerrMediaKind; key: string }> = [];
+  const queued = new Set<string>();
+  for (const entry of list) {
+    const tmdb = entry.media?.tmdbId;
+    const kind: SeerrMediaKind = (entry.type ?? entry.media?.mediaType) === 'tv' ? 'tv' : 'movie';
+    if (!tmdb) continue;
+    const key = `${kind}-${tmdb}`;
+    if (seerrTitleCache.has(key) || queued.has(key)) continue;
+    queued.add(key);
+    missing.push({ id: tmdb, kind, key });
+    if (missing.length >= 12) break;
+  }
+  if (!missing.length) return;
+  const results = await Promise.allSettled(missing.map(m => client.detail(m.id, m.kind, signal)));
+  if (isClosing() || signal.aborted || generation !== routeGeneration || route.name !== 'Requests') return;
+  let updated = false;
+  results.forEach((res, idx) => {
+    if (res.status === 'fulfilled') {
+      seerrTitleCache.set(missing[idx].key, res.value);
+      updated = true;
+    }
+  });
+  if (updated) renderRequestsPage(cfg);
+}
+
+function renderSeerrConnectView(): void {
+  const suggested = seerrSuggestedUrl(connections.active?.server);
+  const fields = seerrAuthTab === 'apiKey'
+    ? `<label>API key (recommended for web CORS)<input name="apiKey" type="password" placeholder="Paste Seerr API key" required /></label>`
+    : seerrAuthTab === 'jellyfin'
+      ? `<label>Jellyfin username<input name="username" type="text" autocomplete="username" value="${escape(connections.active?.name ?? '')}" required /></label><label>Jellyfin password<input name="password" type="password" autocomplete="current-password" required /></label>`
+      : `<label>Seerr email<input name="email" type="email" autocomplete="email" placeholder="you@example.com" required /></label><label>Seerr password<input name="password" type="password" autocomplete="current-password" required /></label>`;
+  show(`${header('Requests', 'Jellyseerr / Overseerr')}<div class="settings-grid"><section class="settings-panel"><h2>Connect Seerr</h2><p>Connect your Jellyseerr or Overseerr server to discover movies and series, request titles, track Radarr and Sonarr downloads, and report playback issues inside Reel.</p><div class="seerr-auth-tabs" role="group" aria-label="Sign-in method"><button type="button" class="seerr-auth-tab" data-action="seerr-auth-tab" data-mode="apiKey" aria-pressed="${seerrAuthTab === 'apiKey'}">API key</button><button type="button" class="seerr-auth-tab" data-action="seerr-auth-tab" data-mode="jellyfin" aria-pressed="${seerrAuthTab === 'jellyfin'}">Jellyfin sign-in</button><button type="button" class="seerr-auth-tab" data-action="seerr-auth-tab" data-mode="local" aria-pressed="${seerrAuthTab === 'local'}">Local account</button></div><form id="seerr-connect-form" class="inline-source-form"><label>Seerr server address<input name="server" type="url" placeholder="${escape(suggested || 'https://seerr.example.com')}" value="${escape(suggested)}" required /></label>${fields}<p id="seerr-connect-error" class="form-error" role="alert">${escape(seerrError)}</p><button type="submit" class="button primary">Connect Seerr</button></form></section></div>`);
+}
+
+async function loadSeerrHubData(cfg: SeerrConfig, generation: number, signal: AbortSignal, append = false): Promise<void> {
+  const client = new SeerrClient(cfg.server, cfg.apiKey, config.previewMode);
+  const nextPage = append ? seerrPage + 1 : 1;
+  if (append) seerrLoadingMore = true; else { seerrLoading = true; seerrError = ''; }
+  renderRequestsPage(cfg);
   try {
-    const [discover, myReqs] = await Promise.all([
-      client.discover(seerrQuery, 1, signal),
-      cfg.user ? client.myRequests(cfg.user.id, signal).catch((): SeerrRequest[] => []) : Promise.resolve([])
-    ]);
-    if (isClosing() || signal.aborted || generation !== routeGeneration) return;
-    seerrResults = discover.results;
-    seerrRequests = myReqs;
+    if (seerrCanManageRequests(cfg.user) && !append) {
+      void client.requestCount(signal).then(c => {
+        if (isClosing() || signal.aborted || generation !== routeGeneration) return;
+        const nextPending = Math.max(0, c?.pending ?? 0);
+        if (nextPending !== seerrPendingCount) {
+          seerrPendingCount = nextPending;
+          if (route.name === 'Requests') renderRequestsPage(cfg);
+        }
+      }).catch(() => undefined);
+    }
+
+    if (seerrQuery.trim()) {
+      const data = await client.discover(seerrQuery, nextPage, signal);
+      if (isClosing() || signal.aborted || generation !== routeGeneration) return;
+      seerrResults = append ? [...seerrResults, ...data.results] : data.results;
+      seerrPage = data.page; seerrTotalPages = data.totalPages;
+    } else if (seerrTab === 'trending') {
+      const data = await client.discover('', nextPage, signal);
+      if (isClosing() || signal.aborted || generation !== routeGeneration) return;
+      seerrResults = append ? [...seerrResults, ...data.results] : data.results;
+      seerrPage = data.page; seerrTotalPages = data.totalPages;
+    } else if (seerrTab === 'movies') {
+      const [data, genres] = await Promise.all([
+        client.discoverMovies(nextPage, seerrFilter, signal),
+        seerrMovieGenres.length ? Promise.resolve(seerrMovieGenres) : client.genreSliders('movie', signal).catch((): SeerrGenreSliderItem[] => [])
+      ]);
+      if (isClosing() || signal.aborted || generation !== routeGeneration) return;
+      seerrMovieGenres = genres;
+      seerrResults = append ? [...seerrResults, ...data.results] : data.results;
+      seerrPage = data.page; seerrTotalPages = data.totalPages;
+    } else if (seerrTab === 'tv') {
+      const [data, genres] = await Promise.all([
+        client.discoverTV(nextPage, seerrFilter, signal),
+        seerrTvGenres.length ? Promise.resolve(seerrTvGenres) : client.genreSliders('tv', signal).catch((): SeerrGenreSliderItem[] => [])
+      ]);
+      if (isClosing() || signal.aborted || generation !== routeGeneration) return;
+      seerrTvGenres = genres;
+      seerrResults = append ? [...seerrResults, ...data.results] : data.results;
+      seerrPage = data.page; seerrTotalPages = data.totalPages;
+    } else if (seerrTab === 'upcoming') {
+      const [mRes, tvRes] = await Promise.allSettled([
+        client.discoverUpcomingMovies(nextPage, signal),
+        client.discoverUpcomingTV(nextPage, signal)
+      ]);
+      if (isClosing() || signal.aborted || generation !== routeGeneration) return;
+      const movies = mRes.status === 'fulfilled' ? mRes.value.results : [];
+      const shows = tvRes.status === 'fulfilled' ? tvRes.value.results : [];
+      const merged = [...movies, ...shows].sort((a, b) => (a.releaseDate || a.firstAirDate || '9999').localeCompare(b.releaseDate || b.firstAirDate || '9999'));
+      const maxPages = Math.max(mRes.status === 'fulfilled' ? mRes.value.totalPages : 1, tvRes.status === 'fulfilled' ? tvRes.value.totalPages : 1);
+      seerrResults = append ? [...seerrResults, ...merged] : merged;
+      seerrPage = nextPage; seerrTotalPages = maxPages;
+    } else if (seerrTab === 'watchlist') {
+      const data = await client.discoverWatchlist(nextPage, signal);
+      if (isClosing() || signal.aborted || generation !== routeGeneration) return;
+      seerrResults = append ? [...seerrResults, ...data.results] : data.results;
+      seerrPage = data.page; seerrTotalPages = data.totalPages;
+    } else if (seerrTab === 'genres') {
+      if (seerrSelectedGenre) {
+        const data = await client.discoverByGenre(seerrSelectedGenre.kind, seerrSelectedGenre.id, nextPage, signal);
+        if (isClosing() || signal.aborted || generation !== routeGeneration) return;
+        seerrResults = append ? [...seerrResults, ...data.results] : data.results;
+        seerrPage = data.page; seerrTotalPages = data.totalPages;
+      } else {
+        const [mg, tg] = await Promise.all([
+          seerrMovieGenres.length ? Promise.resolve(seerrMovieGenres) : client.genreSliders('movie', signal).catch((): SeerrGenreSliderItem[] => []),
+          seerrTvGenres.length ? Promise.resolve(seerrTvGenres) : client.genreSliders('tv', signal).catch((): SeerrGenreSliderItem[] => [])
+        ]);
+        if (isClosing() || signal.aborted || generation !== routeGeneration) return;
+        seerrMovieGenres = mg; seerrTvGenres = tg;
+      }
+    } else if (seerrTab === 'hubs') {
+      if (seerrSelectedHub) {
+        const data = seerrSelectedHub.kind === 'tv'
+          ? await client.discoverByNetwork(seerrSelectedHub.id, nextPage, signal)
+          : await client.discoverByStudio(seerrSelectedHub.id, nextPage, signal);
+        if (isClosing() || signal.aborted || generation !== routeGeneration) return;
+        seerrResults = append ? [...seerrResults, ...data.results] : data.results;
+        seerrPage = data.page; seerrTotalPages = data.totalPages;
+      }
+    } else if (seerrTab === 'my-requests') {
+      const reqs = cfg.user ? await client.myRequests(cfg.user.id, signal) : (await client.allRequests('all', 0, 25, signal)).results;
+      if (isClosing() || signal.aborted || generation !== routeGeneration) return;
+      seerrRequests = reqs;
+      void resolveSeerrTitlesForList(reqs, cfg, generation, signal);
+    } else if (seerrTab === 'manage') {
+      const res = await client.allRequests(seerrManageFilter, 0, 30, signal);
+      if (isClosing() || signal.aborted || generation !== routeGeneration) return;
+      seerrManageRequests = res.results;
+      void resolveSeerrTitlesForList(res.results, cfg, generation, signal);
+    } else if (seerrTab === 'issues') {
+      const res = await client.issues(seerrIssueFilter, 0, 30, signal);
+      if (isClosing() || signal.aborted || generation !== routeGeneration) return;
+      seerrIssues = res.results;
+      void resolveSeerrTitlesForList(res.results, cfg, generation, signal);
+    }
   } catch (error) {
     if (isClosing() || signal.aborted || generation !== routeGeneration) return;
     seerrError = error instanceof Error ? error.message : 'Seerr could not load.';
   } finally {
     if (!isClosing() && !signal.aborted && generation === routeGeneration) {
       seerrLoading = false;
+      seerrLoadingMore = false;
       renderRequestsPage(cfg);
     }
   }
 }
 
-function renderRequestsPage(cfg: { server: string; apiKey?: string; user?: { id: number; displayName?: string; username?: string; permissions?: number } }): void {
+async function requestsScreen(generation: number, signal: AbortSignal): Promise<void> {
+  const account = connections.active;
+  if (!account) return;
+  const cfg = seerrStore.get(account.id);
+  if (!cfg) {
+    renderSeerrConnectView();
+    return;
+  }
+  await loadSeerrHubData(cfg, generation, signal, false);
+}
+
+function renderRequestsPage(cfg: SeerrConfig): void {
   const client = new SeerrClient(cfg.server, cfg.apiKey, config.previewMode);
-  const protectedNote = client.protected ? `<p class="protection-note">${icon('shield')}<span>View only: browsing Seerr works, while creating or cancelling requests is off for remote servers.</span></p>` : '';
-  const searchForm = `<form id="seerr-search-form" class="browse-search search-field" role="search"><label class="sr-only" for="seerr-search">Search Seerr</label>${icon('search')}<input id="seerr-search" name="query" type="search" autocomplete="off" placeholder="Search movies and series to request…" value="${escape(seerrQuery)}" /><button class="icon-button" type="submit" aria-label="Search Seerr">${icon('arrow')}</button></form>`;
-  const resultsGrid = seerrLoading
-    ? '<div class="browse-loading" role="status"><div class="spinner"></div><p>Loading Seerr…</p></div>'
-    : seerrResults.length
-      ? `<div class="seerr-grid">${seerrResults.map(item => {
-          const kind: SeerrMediaKind = item.mediaType === 'tv' ? 'tv' : 'movie';
-          const status = seerrMediaStatusLabel(item.mediaInfo?.status);
-          const already = (item.mediaInfo?.status ?? 1) >= 2 && (item.mediaInfo?.status ?? 1) <= 5;
-          const poster = seerrPosterUrl(item.posterPath);
-          return `<article class="seerr-card"><div class="seerr-card-art">${poster ? `<img src="${escape(poster)}" alt="" loading="lazy" />` : `<span class="art-placeholder">${icon('request')}</span>`}</div><div class="seerr-card-body"><strong>${escape(seerrDisplayTitle(item))}</strong><small>${escape([seerrYear(item), kind === 'tv' ? 'Series' : 'Movie', status].filter(Boolean).join(' · '))}</small>${item.overview ? `<p>${escape(item.overview)}</p>` : ''}<button type="button" class="button ${already ? 'quiet' : 'primary'}" data-action="seerr-request" data-id="${item.id}" data-kind="${kind}"${client.protected || already ? ' disabled' : ''}>${already ? escape(status) : 'Request'}</button></div></article>`;
-        }).join('')}</div>`
-      : '<p class="field-note">No results found on Seerr.</p>';
-  const requestsList = seerrRequests.length
-    ? `<section class="shelf seerr-my-requests"><header><h2>My requests</h2></header><div class="seerr-request-list">${seerrRequests.map(req => `<article class="seerr-request-row"><div><strong>${escape((req.type ?? req.media?.mediaType) === 'tv' ? 'Series' : 'Movie')} #${req.media?.tmdbId ?? req.id}</strong><small>${escape(seerrRequestStatusLabel(req))}${req.is4k ? ' · 4K' : ''}</small></div>${seerrCanCancel(cfg.user, req) && !client.protected ? button('seerr-cancel', 'Cancel', undefined, 'text-button', `data-id="${req.id}"`) : ''}</article>`).join('')}</div></section>`
+  const protectedNote = client.protected ? `<p class="protection-note">${icon('shield')}<span>View only: browsing Seerr works, while creating or changing requests and issues is off for remote servers.</span></p>` : '';
+  const searchForm = `<form id="seerr-search-form" class="browse-search search-field" role="search"><label class="sr-only" for="seerr-search">Search Seerr</label>${icon('search')}<input id="seerr-search" name="query" type="search" autocomplete="off" placeholder="Search movies and series to request…" value="${escape(seerrQuery)}" />${seerrQuery ? '<button type="button" class="text-button" data-action="seerr-clear-search">Clear</button>' : ''}<button class="icon-button" type="submit" aria-label="Search Seerr">${icon('arrow')}</button></form>`;
+
+  const canManage = seerrCanManageRequests(cfg.user);
+  const showIssuesTab = !cfg.user || cfg.user.permissions === undefined || seerrCanViewIssues(cfg.user) || seerrCanCreateIssues(cfg.user) || seerrCanManageIssues(cfg.user);
+  const tabs: Array<{ id: SeerrHubTab; label: string; glyph: string; badge?: number }> = [
+    { id: 'trending', label: 'Trending', glyph: 'sparkles' },
+    { id: 'movies', label: 'Movies', glyph: 'film' },
+    { id: 'tv', label: 'Series', glyph: 'live' },
+    { id: 'upcoming', label: 'Upcoming', glyph: 'calendar' },
+    { id: 'watchlist', label: 'Watchlist', glyph: 'bookmark' },
+    { id: 'genres', label: 'Genres', glyph: 'layers' },
+    { id: 'hubs', label: 'Studios & Networks', glyph: 'library' },
+    { id: 'my-requests', label: 'My requests', glyph: 'request' },
+    ...(canManage ? [{ id: 'manage' as SeerrHubTab, label: 'Manage', glyph: 'sliders', badge: seerrPendingCount }] : []),
+    ...(showIssuesTab ? [{ id: 'issues' as SeerrHubTab, label: 'Issues', glyph: 'alert' }] : [])
+  ];
+  const tabsHtml = `<nav class="seerr-tabs" aria-label="Seerr sections">${tabs.map(t => `<button type="button" class="seerr-tab" data-action="seerr-tab" data-tab="${t.id}" aria-pressed="${!seerrQuery.trim() && seerrTab === t.id}">${icon(t.glyph)}<span>${escape(t.label)}</span>${t.badge ? `<span class="seerr-tab-badge">${t.badge}</span>` : ''}</button>`).join('')}</nav>`;
+
+  const visibleResults = seerrFilter.hideAvailable
+    ? seerrResults.filter(item => (item.mediaInfo?.status ?? 1) !== 5)
+    : seerrResults;
+
+  let bodyHtml = '';
+  if (seerrLoading) {
+    bodyHtml = '<div class="browse-loading" role="status"><div class="spinner"></div><p>Loading Seerr…</p></div>';
+  } else if (!seerrQuery.trim() && seerrTab === 'my-requests') {
+    bodyHtml = seerrRequests.length
+      ? `<div class="seerr-request-list">${seerrRequests.map(req => seerrRequestRowHTML(req, cfg, client, false)).join('')}</div>`
+      : empty('No requests yet.', 'Browse Trending, Movies, or Series to request titles for your server.');
+  } else if (!seerrQuery.trim() && seerrTab === 'manage') {
+    const filters = [
+      ['pending', 'Pending'], ['all', 'All'], ['processing', 'Processing'], ['failed', 'Failed'], ['available', 'Available']
+    ];
+    const filterBar = `<div class="seerr-subfilter-row">${filters.map(([key, label]) => `<button type="button" class="seerr-auth-tab" data-action="seerr-manage-filter" data-filter="${key}" aria-pressed="${seerrManageFilter === key}">${label}</button>`).join('')}</div>`;
+    bodyHtml = filterBar + (seerrManageRequests.length
+      ? `<div class="seerr-request-list">${seerrManageRequests.map(req => seerrRequestRowHTML(req, cfg, client, true)).join('')}</div>`
+      : empty('Nothing in this queue.', 'Switch filters above to view other requests.'));
+  } else if (!seerrQuery.trim() && seerrTab === 'issues') {
+    const filters = [['open', 'Open'], ['resolved', 'Resolved'], ['all', 'All']];
+    const filterBar = `<div class="seerr-subfilter-row">${filters.map(([key, label]) => `<button type="button" class="seerr-auth-tab" data-action="seerr-issue-filter" data-filter="${key}" aria-pressed="${seerrIssueFilter === key}">${label}</button>`).join('')}</div>`;
+    bodyHtml = filterBar + (seerrIssues.length
+      ? `<div class="seerr-issue-list">${seerrIssues.map(issue => seerrIssueRowHTML(issue, cfg, client)).join('')}</div>`
+      : empty('No issues found.', 'Report video, audio, or subtitle problems from any title or inside the player.'));
+  } else if (!seerrQuery.trim() && seerrTab === 'genres' && !seerrSelectedGenre) {
+    const renderGenreSection = (heading: string, kind: SeerrMediaKind, list: SeerrGenreSliderItem[]) => list.length
+      ? `<section class="shelf"><header><h2>${heading}</h2></header><div class="seerr-genre-grid">${list.map(g => {
+          const bg = seerrPosterUrl(g.backdrops?.[0], true);
+          return `<button type="button" class="seerr-genre-card" data-action="seerr-pick-genre" data-kind="${kind}" data-id="${g.id}" data-name="${escape(g.name)}">${bg ? `<img src="${escape(bg)}" alt="" loading="lazy" />` : ''}<span>${escape(g.name)}</span></button>`;
+        }).join('')}</div></section>` : '';
+    bodyHtml = renderGenreSection('Movie genres', 'movie', seerrMovieGenres) + renderGenreSection('Series genres', 'tv', seerrTvGenres);
+    if (!bodyHtml) bodyHtml = empty('Genres could not load.', 'Try refreshing or browsing Movies and Series directly.');
+  } else if (!seerrQuery.trim() && seerrTab === 'hubs' && !seerrSelectedHub) {
+    bodyHtml = `<section class="shelf"><header><h2>Networks</h2></header><div class="seerr-hub-grid">${SEERR_NETWORKS.map(hub => `<button type="button" class="seerr-hub-card" data-action="seerr-pick-hub" data-kind="tv" data-id="${hub.id}" data-name="${escape(hub.name)}"><div><strong>${escape(hub.name)}</strong><small>Series</small></div>${icon('arrow')}</button>`).join('')}</div></section><section class="shelf"><header><h2>Studios</h2></header><div class="seerr-hub-grid">${SEERR_STUDIOS.map(hub => `<button type="button" class="seerr-hub-card" data-action="seerr-pick-hub" data-kind="movie" data-id="${hub.id}" data-name="${escape(hub.name)}"><div><strong>${escape(hub.name)}</strong><small>Movies</small></div>${icon('arrow')}</button>`).join('')}</div></section>`;
+  } else {
+    // Discover / Search / Filtered Genre / Filtered Hub Grid
+    let spotlightHtml = '';
+    const showSpotlight = !seerrQuery.trim() && ['trending', 'movies', 'tv', 'upcoming', 'watchlist'].includes(seerrTab) && visibleResults.length > 0;
+    if (showSpotlight) {
+      const feat = visibleResults[0];
+      const fKind: SeerrMediaKind = feat.mediaType === 'tv' ? 'tv' : 'movie';
+      const fBg = seerrPosterUrl(feat.backdropPath || feat.posterPath, true);
+      const fStatus = feat.mediaInfo?.status;
+      const fJfId = seerrPreferredJellyfinId(feat.mediaInfo);
+      const fAlready = (fStatus ?? 1) >= 2 && (fStatus ?? 1) <= 5;
+      const fCountdown = seerrReleaseCountdown(feat);
+      spotlightHtml = `<section class="seerr-spotlight">
+        <div class="seerr-spotlight-bg">${fBg ? `<img src="${escape(fBg)}" alt="" />` : ''}</div>
+        <div class="seerr-spotlight-shade"></div>
+        <div class="seerr-spotlight-content">
+          <span class="eyebrow">${escape(fCountdown ? `Coming soon · ${fCountdown}` : 'Featured on Seerr')}</span>
+          <h2>${escape(seerrDisplayTitle(feat))}</h2>
+          <p class="hero-meta">
+            ${seerrYear(feat) ? `<span>${escape(seerrYear(feat))}</span>` : ''}
+            <span>${fKind === 'tv' ? 'Series' : 'Movie'}</span>
+            ${typeof feat.voteAverage === 'number' && feat.voteAverage > 0 ? `<span class="rating">${icon('star')}${feat.voteAverage.toFixed(1)}</span>` : ''}
+            <span class="seerr-pill ${seerrStatusClass(fStatus)}">${escape(seerrMediaStatusLabel(fStatus))}</span>
+          </p>
+          ${feat.overview ? `<p class="seerr-spotlight-overview">${escape(feat.overview)}</p>` : ''}
+          <div class="actions">
+            ${fJfId ? `<button type="button" class="button primary" data-action="detail" data-id="${escape(fJfId)}">${icon('play')}<span>Watch in Reel</span></button>` : !fAlready ? `<button type="button" class="button primary" data-action="${fKind === 'movie' ? 'seerr-request' : 'seerr-open-detail'}" data-id="${feat.id}" data-kind="${fKind}"${fKind === 'movie' && client.protected ? ' disabled title="Requests are off in view-only mode"' : ''}>${icon('request')}<span>${fKind === 'movie' ? 'Request' : 'Choose seasons'}</span></button>` : ''}
+            <button type="button" class="button glass" data-action="seerr-open-detail" data-id="${feat.id}" data-kind="${fKind}">Details</button>
+          </div>
+        </div>
+      </section>`;
+    }
+
+    let filtersHtml = '';
+    const isMovieOrTv = !seerrQuery.trim() && (seerrTab === 'movies' || seerrTab === 'tv');
+    if (isMovieOrTv) {
+      const genres = seerrTab === 'movies' ? seerrMovieGenres : seerrTvGenres;
+      const newestSort: SeerrDiscoverSort = seerrTab === 'movies' ? 'primary_release_date.desc' : 'first_air_date.desc';
+      const currentSort = seerrFilter.sortBy ?? 'popularity.desc';
+      filtersHtml = `<div class="seerr-filters-bar">
+        ${genres.length ? `<label>Genre<select id="seerr-filter-genre"><option value="">All genres</option>${genres.map(g => `<option value="${g.id}"${selected(seerrFilter.genreId ?? '', g.id)}>${escape(g.name)}</option>`).join('')}</select></label>` : ''}
+        <label>Min rating<select id="seerr-filter-rating"><option value=""${selected(seerrFilter.minRating ?? '', '')}>Any rating</option><option value="7"${selected(seerrFilter.minRating, 7)}>7+ stars</option><option value="8"${selected(seerrFilter.minRating, 8)}>8+ stars</option><option value="8.5"${selected(seerrFilter.minRating, 8.5)}>8.5+ stars</option></select></label>
+        <label>Sort by<select id="seerr-filter-sort"><option value="popularity.desc"${selected(currentSort, 'popularity.desc')}>Popular</option><option value="vote_average.desc"${selected(currentSort, 'vote_average.desc')}>Highest rated</option><option value="${newestSort}"${selected(currentSort, newestSort)}>Newest</option></select></label>
+        <label class="checkbox"><input type="checkbox" id="seerr-filter-hide-available"${seerrFilter.hideAvailable ? ' checked' : ''} /><span>Hide already available</span></label>
+      </div>`;
+    } else if (!seerrQuery.trim() && (seerrTab === 'trending' || seerrTab === 'upcoming' || seerrTab === 'watchlist' || seerrSelectedGenre || seerrSelectedHub)) {
+      filtersHtml = `<div class="seerr-filters-bar">
+        ${seerrSelectedGenre ? button('seerr-back-genres', 'All genres', 'back', 'button quiet') : ''}
+        ${seerrSelectedHub ? button('seerr-back-hubs', 'All studios & networks', 'back', 'button quiet') : ''}
+        <label class="checkbox"><input type="checkbox" id="seerr-filter-hide-available"${seerrFilter.hideAvailable ? ' checked' : ''} /><span>Hide already available</span></label>
+      </div>`;
+    }
+
+    const sectionTitle = seerrQuery.trim()
+      ? `Search results for “${seerrQuery.trim()}”`
+      : seerrTab === 'genres' && seerrSelectedGenre ? seerrSelectedGenre.name
+      : seerrTab === 'hubs' && seerrSelectedHub ? seerrSelectedHub.name
+      : tabs.find(t => t.id === seerrTab)?.label ?? 'Discover';
+
+    const grid = visibleResults.length
+      ? `<div class="seerr-poster-grid">${visibleResults.map(item => seerrPosterCardHTML(item, client, { showCountdown: seerrTab === 'upcoming' || Boolean(seerrReleaseCountdown(item)) })).join('')}</div>`
+      : empty('No matching titles.', seerrFilter.hideAvailable ? 'Turn off “Hide already available” or adjust your filters.' : 'Try another search or category.');
+    const loadMore = seerrPage < seerrTotalPages
+      ? `<div class="browse-pagination"><button type="button" class="button quiet" data-action="seerr-load-more"${seerrLoadingMore ? ' disabled' : ''}>${seerrLoadingMore ? 'Loading…' : 'Load more'}</button></div>`
+      : '';
+    bodyHtml = `${spotlightHtml}${filtersHtml}<section class="shelf"><header><h2>${escape(sectionTitle)}</h2></header>${grid}${loadMore}</section>`;
+  }
+
+  const headerExtra = `<div class="requests-header-actions">${button('seerr-refresh', 'Refresh', 'refresh', 'button quiet')}${button('seerr-disconnect', 'Disconnect', undefined, 'button quiet')}</div>`;
+  show(`<section class="requests-page">${header('Requests', `${cfg.user ? seerrUserName(cfg.user) + ' · ' : ''}${cfg.server}`, headerExtra)}<div class="requests-bar">${searchForm}${protectedNote}${seerrError ? `<p class="form-error" role="alert">${escape(seerrError)}</p>` : ''}</div>${tabsHtml}${bodyHtml}</section>`);
+}
+
+async function seerrDetailScreen(id: number, kind: SeerrMediaKind, generation: number, signal: AbortSignal): Promise<void> {
+  const account = connections.active;
+  const cfg = account ? seerrStore.get(account.id) : undefined;
+  if (!cfg || !Number.isSafeInteger(id) || id < 1) {
+    await navigate({ name: 'Requests' }, false);
+    return;
+  }
+  seerrDetailItem = undefined; seerrDetailKind = kind; seerrDetailRatings = undefined;
+  seerrDetailRecs = []; seerrDetailSimilar = []; seerrDetailJellyfin = undefined;
+  seerrDetailIs4k = false; seerrDetailSeasons = new Set(); seerrDetailServers = [];
+  seerrDetailServerId = undefined; seerrDetailService = undefined; seerrDetailProfileId = undefined;
+  seerrDetailRootFolder = ''; seerrDetailTags = new Set(); seerrDetailShowIssue = false;
+  loading();
+  const client = new SeerrClient(cfg.server, cfg.apiKey, config.previewMode);
+  try {
+    const item = await client.detail(id, kind, signal);
+    if (isClosing() || signal.aborted || generation !== routeGeneration) return;
+    seerrDetailItem = item;
+    seerrTitleCache.set(`${kind}-${id}`, item);
+    if (kind === 'tv') {
+      const unavailable = seerrUnavailableSeasons(item, false);
+      for (const s of item.seasons ?? []) {
+        if (s.seasonNumber > 0 && !unavailable.has(s.seasonNumber)) seerrDetailSeasons.add(s.seasonNumber);
+      }
+    }
+    renderSeerrDetail(cfg);
+
+    const [ratingsRes, recsRes, simRes, jfRes, serversRes] = await Promise.allSettled([
+      client.ratings(id, kind, signal),
+      client.recommendations(id, kind, 1, signal),
+      client.similar(id, kind, 1, signal),
+      currentAPI ? currentAPI.resolveSeerrMedia(item.mediaInfo, id, kind, signal) : Promise.resolve(undefined),
+      seerrCanRequestAdvanced(cfg.user) ? client.serviceServers(kind, signal) : Promise.resolve([])
+    ]);
+    if (isClosing() || signal.aborted || generation !== routeGeneration || seerrDetailItem?.id !== id) return;
+    seerrDetailRatings = ratingsRes.status === 'fulfilled' ? ratingsRes.value : undefined;
+    seerrDetailRecs = recsRes.status === 'fulfilled' ? recsRes.value.results.slice(0, 16) : [];
+    seerrDetailSimilar = simRes.status === 'fulfilled' ? simRes.value.results.slice(0, 16) : [];
+    seerrDetailJellyfin = jfRes.status === 'fulfilled' ? jfRes.value : undefined;
+    if (seerrDetailJellyfin) remember([seerrDetailJellyfin]);
+    seerrDetailServers = serversRes.status === 'fulfilled' ? serversRes.value : [];
+    if (seerrDetailServers.length) {
+      const def = seerrDetailServers.find(s => s.isDefault && Boolean(s.is4k) === seerrDetailIs4k) ?? seerrDetailServers[0];
+      if (def) {
+        seerrDetailServerId = def.id;
+        const svc = await client.serviceDetail(kind, def.id, signal).catch(() => undefined);
+        if (isClosing() || signal.aborted || generation !== routeGeneration || seerrDetailItem?.id !== id) return;
+        seerrDetailService = svc;
+        seerrDetailProfileId = def.activeProfileId ?? svc?.profiles?.[0]?.id;
+        seerrDetailRootFolder = def.activeDirectory ?? svc?.rootFolders?.[0]?.path ?? '';
+      }
+    }
+    renderSeerrDetail(cfg);
+  } catch (error) {
+    if (!signal.aborted && generation === routeGeneration) show(errorHTML(error), true);
+  }
+}
+
+function renderSeerrDetail(cfg: SeerrConfig): void {
+  const item = seerrDetailItem;
+  if (!item) return;
+  const kind = seerrDetailKind;
+  const client = new SeerrClient(cfg.server, cfg.apiKey, config.previewMode);
+  const backdrop = seerrPosterUrl(item.backdropPath || item.posterPath, true);
+  const poster = seerrPosterUrl(item.posterPath);
+  const cert = seerrCertification(item);
+  const runtime = seerrRuntimeText(item);
+  const countdown = seerrReleaseCountdown(item);
+  const status = seerrDetailIs4k ? item.mediaInfo?.status4k : item.mediaInfo?.status;
+  const already = (status ?? 1) >= 2 && (status ?? 1) <= 5;
+  const genresText = (item.genres ?? []).slice(0, 3).map(g => g.name).join(' · ');
+  const can4k = seerrCanRequest4k(cfg.user, kind);
+  const unavailable = kind === 'tv' ? seerrUnavailableSeasons(item, seerrDetailIs4k) : new Set<number>();
+  const tvSeasons = (item.seasons ?? []).filter(s => s.seasonNumber > 0);
+  const requestableSeasons = tvSeasons.filter(s => !unavailable.has(s.seasonNumber));
+  const selectedSeasons = [...seerrDetailSeasons].filter(n => !unavailable.has(n)).sort((a, b) => a - b);
+  const canSubmitRequest = !client.protected && (kind === 'movie' ? !already : selectedSeasons.length > 0);
+
+  const watchBtn = seerrDetailJellyfin
+    ? `<button type="button" class="button primary" data-action="detail" data-id="${escape(seerrDetailJellyfin.Id)}">${icon('play')}<span>Watch in Reel</span></button>`
     : '';
-  show(`<section class="requests-page">${header('Requests', cfg.server, button('seerr-disconnect', 'Disconnect', undefined, 'button quiet'))}<div class="requests-bar">${searchForm}${protectedNote}${seerrError ? `<p class="form-error" role="alert">${escape(seerrError)}</p>` : ''}</div>${requestsList}<section class="shelf"><header><h2>${seerrQuery.trim() ? 'Search results' : 'Trending on Seerr'}</h2></header>${resultsGrid}</section></section>`);
+  const reqBtnLabel = kind === 'tv'
+    ? (selectedSeasons.length ? `Request ${selectedSeasons.length} ${selectedSeasons.length === 1 ? 'season' : 'seasons'}${seerrDetailIs4k ? ' (4K)' : ''}` : 'All seasons requested')
+    : already ? seerrMediaStatusLabel(status) : `Request${seerrDetailIs4k ? ' 4K' : ''}`;
+  const reqBtn = `<button type="button" class="button ${watchBtn ? 'glass' : 'primary'}" data-action="seerr-detail-request"${!canSubmitRequest ? ' disabled' : ''}>${icon('request')}<span>${escape(reqBtnLabel)}</span></button>`;
+  const issueBtn = item.mediaInfo?.id
+    ? `<button type="button" class="button glass" data-action="seerr-detail-toggle-issue"${client.protected ? ' disabled title="Issue reporting is off in view-only mode"' : ''}>${icon('flag')}<span>Report issue</span></button>`
+    : '';
+
+  const downloadsHtml = seerrDownloadBarsHTML(item.mediaInfo);
+
+  const seasonsPanel = kind === 'tv' && tvSeasons.length ? `<section class="seerr-panel">
+    <div class="seerr-request-top"><h2>Seasons</h2><div class="actions"><button type="button" class="text-button" data-action="seerr-seasons-select-missing"${!requestableSeasons.length ? ' disabled' : ''}>Select missing</button><button type="button" class="text-button" data-action="seerr-seasons-clear">Clear</button></div></div>
+    <div class="seerr-season-grid">${tvSeasons.map(s => {
+      const isUnavail = unavailable.has(s.seasonNumber);
+      const checked = seerrDetailSeasons.has(s.seasonNumber);
+      const st = (seerrDetailIs4k ? s.status4k : s.status) ?? 1;
+      const stBadge = seerrMediaBadgeLabel(st) ?? (isUnavail ? 'Requested' : '');
+      return `<label class="seerr-season-chip${isUnavail ? ' is-unavailable' : ''}"><input type="checkbox" data-seerr-season="${s.seasonNumber}"${checked && !isUnavail ? ' checked' : ''}${isUnavail ? ' disabled' : ''} /><span><strong>${escape(s.name || `Season ${s.seasonNumber}`)}</strong><small>${escape([s.episodeCount ? `${s.episodeCount} episodes` : '', stBadge].filter(Boolean).join(' · '))}</small></span></label>`;
+    }).join('')}</div>
+  </section>` : '';
+
+  const advancedPanel = (can4k || seerrDetailServers.length > 0) ? `<section class="seerr-panel">
+    <h2>Request options</h2>
+    ${can4k ? `<label class="checkbox switch"><span>Request 4K quality</span><input type="checkbox" role="switch" id="seerr-detail-4k"${seerrDetailIs4k ? ' checked' : ''} /></label>` : ''}
+    ${seerrDetailServers.length ? `<details class="seerr-advanced-details"><summary tabindex="0">${icon('sliders')}<span>Advanced ${kind === 'movie' ? 'Radarr' : 'Sonarr'} options</span></summary>
+      <div class="seerr-advanced-grid">
+        <label>Server<select id="seerr-adv-server">${seerrDetailServers.map(s => `<option value="${s.id}"${selected(seerrDetailServerId, s.id)}>${escape(s.name)}${s.is4k ? ' (4K)' : ''}</option>`).join('')}</select></label>
+        ${seerrDetailService?.profiles?.length ? `<label>Quality profile<select id="seerr-adv-profile">${seerrDetailService.profiles.map(p => `<option value="${p.id}"${selected(seerrDetailProfileId, p.id)}>${escape(p.name)}</option>`).join('')}</select></label>` : ''}
+        ${seerrDetailService?.rootFolders?.length ? `<label>Root folder<select id="seerr-adv-root">${seerrDetailService.rootFolders.map(f => `<option value="${escape(f.path)}"${selected(seerrDetailRootFolder, f.path)}>${escape(f.path)}</option>`).join('')}</select></label>` : ''}
+      </div>
+      ${seerrDetailService?.tags?.length ? `<div class="seerr-tag-list">${seerrDetailService.tags.map(t => `<label class="seerr-tag-chip"><input type="checkbox" data-seerr-adv-tag="${t.id}"${seerrDetailTags.has(t.id) ? ' checked' : ''} /><span>${escape(t.label)}</span></label>`).join('')}</div>` : ''}
+    </details>` : ''}
+  </section>` : '';
+
+  const issueFormPanel = seerrDetailShowIssue && item.mediaInfo?.id && !client.protected ? `<section class="seerr-panel" id="seerr-detail-issue-panel">
+    <h2>Report issue</h2>
+    <form id="seerr-detail-issue-form" class="inline-source-form" data-media-id="${item.mediaInfo.id}">
+      <label>Issue type<select name="issueType">${([1, 2, 3, 4] as SeerrIssueType[]).map(t => `<option value="${t}">${escape(SEERR_ISSUE_TYPE_LABELS[t])}</option>`).join('')}</select></label>
+      ${kind === 'tv' ? '<label>Season (optional)<input name="problemSeason" type="number" min="0" max="99" value="0" /></label><label>Episode (optional)<input name="problemEpisode" type="number" min="0" max="999" value="0" /></label>' : ''}
+      <label>Description<textarea name="message" rows="3" maxlength="500" placeholder="Describe the video, audio, or subtitle issue…" required></textarea></label>
+      <div class="actions"><button type="submit" class="button primary">Send report</button><button type="button" class="button quiet" data-action="seerr-detail-toggle-issue">Cancel</button></div>
+    </form>
+  </section>` : '';
+
+  const trailers = seerrOfficialTrailers(item);
+  const trailersHtml = trailers.length ? `<section class="seerr-trailers"><h2>Official trailers</h2><div class="seerr-trailer-track">${trailers.slice(0, 8).map(v => {
+    const watchUrl = seerrYouTubeWatchUrl(v);
+    const thumbUrl = seerrYouTubeThumbUrl(v);
+    if (!watchUrl) return '';
+    return `<a class="seerr-trailer-card" href="${escape(watchUrl)}" target="_blank" rel="noopener noreferrer"><span class="seerr-trailer-thumb">${thumbUrl ? `<img src="${escape(thumbUrl)}" alt="" loading="lazy" />` : ''}<span class="seerr-trailer-play">${icon('play')}</span></span><strong>${escape(v.name || 'Trailer')}</strong><small>${escape(v.type || 'YouTube')}</small></a>`;
+  }).join('')}</div></section>` : '';
+
+  const collectionHtml = item.collection ? `<section class="seerr-collection-banner"><div><span class="eyebrow">Franchise collection</span><h3>${escape(item.collection.name)}</h3><p>Explore every title in this collection and request missing entries.</p></div>${button('seerr-open-collection', 'View collection', 'layers', 'button primary', `data-id="${item.collection.id}"`)}</section>` : '';
+
+  const castList = item.credits?.cast ?? [];
+  const crewDirectors = (item.credits?.crew ?? []).filter(c => c.job === 'Director' || c.job === 'Creator' || c.job === 'Executive Producer').slice(0, 4);
+  const peopleCards = [
+    ...castList.slice(0, 16).map(p => ({ id: p.id, name: p.name, role: p.character || 'Cast', photo: seerrPosterUrl(p.profilePath) })),
+    ...crewDirectors.map(p => ({ id: p.id, name: p.name, role: p.job || p.department || 'Crew', photo: seerrPosterUrl(p.profilePath) }))
+  ];
+  const castHtml = peopleCards.length ? `<section class="cast"><h2>Cast &amp; crew</h2><div>${peopleCards.map(p => `<button type="button" class="seerr-cast-card" data-action="seerr-open-person" data-id="${p.id}"><span class="seerr-cast-portrait">${p.photo ? `<img src="${escape(p.photo)}" alt="" loading="lazy" />` : `<span class="art-placeholder">${icon('user')}</span>`}</span><strong>${escape(p.name)}</strong><small>${escape(p.role)}</small></button>`).join('')}</div></section>` : '';
+
+  const recsHtml = seerrDetailRecs.length ? `<section class="shelf"><header><h2>Recommendations</h2></header><div class="shelf-track">${seerrDetailRecs.map(t => seerrPosterCardHTML(t, client, { showCta: false })).join('')}</div></section>` : '';
+  const simHtml = seerrDetailSimilar.length ? `<section class="shelf"><header><h2>Similar titles</h2></header><div class="shelf-track">${seerrDetailSimilar.map(t => seerrPosterCardHTML(t, client, { showCta: false })).join('')}</div></section>` : '';
+
+  show(`<section class="seerr-detail-page"><section class="detail-hero"><span class="artwork">${backdrop ? `<img src="${escape(backdrop)}" alt="" class="loaded" />` : `<span class="art-placeholder">${icon('request')}</span>`}</span><div class="detail-shade"></div>${button('back', 'Back', 'back', 'button glass detail-back')}<div class="detail-intro"><span class="artwork detail-poster">${poster ? `<img src="${escape(poster)}" alt="" class="loaded" />` : `<span class="art-placeholder">${icon('request')}</span>`}</span><div class="detail-heading">${genresText ? `<span class="eyebrow">${escape(genresText)}</span>` : ''}<h1>${escape(seerrDisplayTitle(item))}</h1>${item.tagline ? `<p class="seerr-detail-tagline">${escape(item.tagline)}</p>` : ''}<p class="hero-meta">${seerrYear(item) ? `<span>${escape(seerrYear(item))}</span>` : ''}${cert ? `<span class="badge">${escape(cert)}</span>` : ''}${runtime ? `<span>${escape(runtime)}</span>` : ''}${kind === 'tv' && item.numberOfSeasons ? `<span>${item.numberOfSeasons} ${item.numberOfSeasons === 1 ? 'season' : 'seasons'}</span>` : ''}${typeof item.voteAverage === 'number' && item.voteAverage > 0 ? `<span class="rating">${icon('star')}${item.voteAverage.toFixed(1)}</span>` : ''}<span class="seerr-ratings-inline">${seerrRatingsBadgesHTML(seerrDetailRatings)}</span>${countdown ? `<span class="seerr-pill is-countdown">${escape(countdown)}</span>` : ''}<span class="seerr-pill ${seerrStatusClass(status)}">${escape(seerrMediaStatusLabel(status))}</span></p>${item.overview ? `<p class="detail-overview expanded">${escape(item.overview)}</p>` : ''}<div class="actions">${watchBtn}${reqBtn}${issueBtn}</div></div></div></section><section class="detail-body">${client.protected ? `<div class="detail-notes"><p class="protection-note">${icon('shield')}<span>View only: browsing Seerr works, while requests and issue reports are off for remote servers.</span></p></div>` : ''}${downloadsHtml ? `<div class="seerr-panel"><h2>Active downloads</h2>${downloadsHtml}</div>` : ''}${issueFormPanel}${seasonsPanel}${advancedPanel}${collectionHtml}${trailersHtml}${castHtml}${recsHtml}${simHtml}</section></section>`);
+}
+
+async function seerrPersonScreen(id: number, generation: number, signal: AbortSignal): Promise<void> {
+  const account = connections.active;
+  const cfg = account ? seerrStore.get(account.id) : undefined;
+  if (!cfg || !Number.isSafeInteger(id) || id < 1) {
+    await navigate({ name: 'Requests' }, false);
+    return;
+  }
+  loading();
+  const client = new SeerrClient(cfg.server, cfg.apiKey, config.previewMode);
+  try {
+    const [person, credits] = await Promise.all([
+      client.person(id, signal),
+      client.personCredits(id, signal)
+    ]);
+    if (isClosing() || signal.aborted || generation !== routeGeneration) return;
+    const combined = [...(credits.cast ?? []), ...(credits.crew ?? [])];
+    const dedup = new Map<string, SeerrTitle>();
+    for (const t of combined) {
+      const key = `${t.mediaType ?? 'movie'}-${t.id}`;
+      if (!dedup.has(key)) dedup.set(key, t);
+    }
+    seerrPersonCredits = [...dedup.values()].sort((a, b) => (b.releaseDate || b.firstAirDate || '').localeCompare(a.releaseDate || a.firstAirDate || ''));
+    const photo = seerrPosterUrl(person.profilePath);
+    const meta = [person.knownForDepartment, person.birthday ? `Born ${person.birthday}` : '', person.placeOfBirth].filter(Boolean).join(' · ');
+    show(`<section class="seerr-person-page"><header class="person-header">${button('back', 'Back', 'back', 'button quiet')}<div class="person-hero">${photo ? `<span class="seerr-person-portrait"><img src="${escape(photo)}" alt="" /></span>` : `<span class="person-initials" aria-hidden="true">${escape(person.name.slice(0, 1).toUpperCase())}</span>`}<div class="person-copy"><span class="eyebrow">Seerr filmography</span><h1>${escape(person.name)}</h1>${meta ? `<p class="field-note">${escape(meta)}</p>` : ''}${person.biography ? `<p class="person-bio">${escape(person.biography)}</p>` : ''}<p class="field-note">${seerrPersonCredits.length} ${seerrPersonCredits.length === 1 ? 'credit' : 'credits'}</p></div></div></header>${seerrPersonCredits.length ? `<div class="seerr-poster-grid">${seerrPersonCredits.slice(0, 60).map(item => seerrPosterCardHTML(item, client)).join('')}</div>` : empty('No filmography found.', 'Seerr did not list movie or series credits for this person.')}</section>`);
+  } catch (error) {
+    if (!signal.aborted && generation === routeGeneration) show(errorHTML(error), true);
+  }
+}
+
+async function seerrCollectionScreen(id: number, generation: number, signal: AbortSignal): Promise<void> {
+  const account = connections.active;
+  const cfg = account ? seerrStore.get(account.id) : undefined;
+  if (!cfg || !Number.isSafeInteger(id) || id < 1) {
+    await navigate({ name: 'Requests' }, false);
+    return;
+  }
+  loading();
+  const client = new SeerrClient(cfg.server, cfg.apiKey, config.previewMode);
+  try {
+    const col = await client.collection(id, signal);
+    if (isClosing() || signal.aborted || generation !== routeGeneration) return;
+    seerrCollectionDetail = col;
+    const parts = col.parts ?? [];
+    const ownedCount = parts.filter(p => (p.mediaInfo?.status ?? 1) === 5).length;
+    const missing = parts.filter(p => (p.mediaInfo?.status ?? 1) < 2);
+    const backdrop = seerrPosterUrl(col.backdropPath || col.posterPath, true);
+    show(`<section class="seerr-collection-page"><section class="detail-hero"><span class="artwork">${backdrop ? `<img src="${escape(backdrop)}" alt="" class="loaded" />` : `<span class="art-placeholder">${icon('layers')}</span>`}</span><div class="detail-shade"></div>${button('back', 'Back', 'back', 'button glass detail-back')}<div class="detail-intro"><div class="detail-heading"><span class="eyebrow">Franchise collection</span><h1>${escape(col.name)}</h1><p class="hero-meta"><span>${parts.length} ${parts.length === 1 ? 'title' : 'titles'}</span><span>${ownedCount} available</span>${missing.length ? `<span>${missing.length} missing</span>` : ''}</p>${col.overview ? `<p class="detail-overview expanded">${escape(col.overview)}</p>` : ''}<div class="actions">${missing.length ? `<button type="button" class="button primary" data-action="seerr-request-collection-missing" data-id="${col.id}"${client.protected ? ' disabled title="Requests are off in view-only mode"' : ''}>${icon('request')}<span>Request all missing (${missing.length})</span></button>` : '<span class="seerr-pill is-available">Collection complete</span>'}</div></div></div></section><section class="detail-body">${parts.length ? `<div class="seerr-poster-grid">${parts.map(p => seerrPosterCardHTML(p, client)).join('')}</div>` : empty('No titles in this collection.', 'Seerr did not list any entries for this collection.')}</section></section>`);
+  } catch (error) {
+    if (!signal.aborted && generation === routeGeneration) show(errorHTML(error), true);
+  }
 }
 
 async function sourceScreen(generation: number, signal: AbortSignal): Promise<void> {
@@ -2173,7 +3009,7 @@ function applyConnectionChange(): void {
   playingId++; closePlayerExtras(); player.close(); playing = false; playerReturnRoute = undefined; presentation.close(); showFormat(false); showProTools(false); showShortcuts(false); void exitPlayerFullscreen(playerElement).catch(() => undefined);
   player.reports.discard(); closePhotoViewer();
   content.removeAttribute('aria-hidden'); document.querySelector('#rail')!.removeAttribute('aria-hidden');
-  browser.close(); browser.clearHistory(); artwork.clear(); items.clear(); detail = undefined; backStack.length = 0; activeEndpoint = undefined; updateAPI(); probeActiveEndpoint();
+  browser.close(); browser.clearHistory(); artwork.clear(); items.clear(); detail = undefined; backStack.length = 0; activeEndpoint = undefined; closeSeerrIssueModal(false); resetSeerrState(); updateAPI(); probeActiveEndpoint();
   // A link opened before signing in is shown now; without an account the address goes back to the bare page.
   // The link is forgotten once a screen is shown for an account: a sign-in still being saved cannot move yet.
   const linked = connections.active ? pendingLink : undefined;
@@ -2223,6 +3059,7 @@ function closePhotoViewer(): void {
 async function closeLayer(): Promise<boolean> {
   if (mobileMoreOpen) { showMobileMore(false); return true; }
   if (watchedActions.plan) { if (!watchedActions.busy) await finishWatchedDialog(); return true; }
+  const issueModal = document.querySelector('#seerr-issue-layer'); if (issueModal) { closeSeerrIssueModal(); return true; }
   const resetDialog = document.querySelector('#browse-reset-layer'); if (resetDialog) { closeBrowseReset(); return true; }
   if (!playing && closeDetailMenus()) return true;
   const filterSheet = layout === 'tv' && !playing ? content.querySelector<HTMLDetailsElement>('#browse-filter-panel[open]') : null;
@@ -2250,7 +3087,7 @@ async function browserMoved(state: unknown): Promise<void> {
     if (kept && routeAddress(kept) === move.address) { backStack.length -= move.steps; await navigate(kept, false); return; }
     backStack.length = 0;
     if (move.route) { await navigate(move.route, false); return; }
-  } else if (playing || mobileMoreOpen || watchedActions.plan || document.querySelector('#browse-reset-layer') || isClosing() || connectionCommit) { screens!.undo(); return; }
+  } else if (playing || mobileMoreOpen || watchedActions.plan || document.querySelector('#browse-reset-layer') || document.querySelector('#seerr-issue-layer') || isClosing() || connectionCommit) { screens!.undo(); return; }
   else if (move.route) { await navigate(move.route); return; }
   // An address that is not one of Reel's changes nothing; the bar is set back to the screen that is showing.
   screens!.show(route, false);
@@ -2272,7 +3109,7 @@ async function back(): Promise<void> {
   if (route.name !== 'Home' && connections.active) await navigate({ name: 'Home' }, false);
   else requestPlatformBack(config.platform, window);
 }
-installNavigation(() => { void back(); }, () => mobileMoreOpen ? document.querySelector<HTMLElement>('#mobile-more-menu')! : document.querySelector<HTMLElement>('#browse-watched-dialog') ?? document.querySelector<HTMLElement>('#browse-reset-dialog') ?? document.querySelector<HTMLElement>('#tv-entry-editor') ?? (!photoElement.hidden ? photoElement : playing ? !shortcutsModal.hidden ? shortcutsModal : !proPanel.hidden ? proPanel : !formatPanel.hidden ? formatPanel : playerElement : app), {
+installNavigation(() => { void back(); }, () => mobileMoreOpen ? document.querySelector<HTMLElement>('#mobile-more-menu')! : document.querySelector<HTMLElement>('#browse-watched-dialog') ?? document.querySelector<HTMLElement>('#browse-reset-dialog') ?? document.querySelector<HTMLElement>('#seerr-issue-dialog') ?? document.querySelector<HTMLElement>('#tv-entry-editor') ?? (!photoElement.hidden ? photoElement : playing ? !shortcutsModal.hidden ? shortcutsModal : !proPanel.hidden ? proPanel : !formatPanel.hidden ? formatPanel : playerElement : app), {
   // Down past the bottom of the TV transport opens the info panel, as on tvOS.
   edge(direction, active) {
     if (direction !== 'down' || !playing || !formatPanel.hidden || !proPanel.hidden || !shortcutsModal.hidden || !active.closest('.player-companion')) return false;
@@ -2288,6 +3125,7 @@ app.addEventListener('click', event => {
   if (isClosing() || connectionCommit || desktop?.requiresReopen || !target || target.hasAttribute('disabled') || !playerActivationAllowed(target)) return;
   if (watchedActions.plan && !target.closest('#browse-watched-layer')) return;
   if (document.querySelector('#browse-reset-layer') && !target.closest('#browse-reset-layer')) return;
+  if (document.querySelector('#seerr-issue-layer') && !target.closest('#seerr-issue-layer')) return;
   const action = target.dataset.action, id = target.dataset.id;
   // TV tabs switch sections rather than adding history, so Back walks up to the tab bar and out.
   const tabSwitch = layout === 'tv' && !!target.closest('#rail') && (action === 'nav' || action === 'home-category');
@@ -2464,9 +3302,9 @@ app.addEventListener('click', event => {
         }
       }
       else if (action === 'customize-home') { await navigate({ name: 'Settings' }); content.querySelector('#settings-home')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
-      else if (action === 'home-row-move' && id) { homeCustom.moveRow(id, target.dataset.dir === '-1' ? -1 : 1); renderSettings(); }
-      else if (action === 'home-row-toggle' && id) { homeCustom.toggleRow(id); renderSettings(); }
-      else if (action === 'home-rows-reset') { homeCustom.resetRows(); renderSettings(); toast('Home screen layout reset.'); }
+      else if (action === 'home-row-move' && id) { homeCustom.moveRow(id, target.dataset.dir === '-1' ? -1 : 1, Boolean(connections.active && seerrStore.get(connections.active.id))); renderSettings(); }
+      else if (action === 'home-row-toggle' && id) { homeCustom.toggleRow(id, Boolean(connections.active && seerrStore.get(connections.active.id))); renderSettings(); }
+      else if (action === 'home-rows-reset') { homeCustom.resetRows(Boolean(connections.active && seerrStore.get(connections.active.id))); renderSettings(); toast('Home screen layout reset.'); }
       else if (action === 'unpin-filter' && id && connections.active) { homeCustom.unpinFilter(connections.active.id, id); rail(); renderSettings(); toast('Smart filter removed from Home.'); }
       else if (action === 'random-episode' && id) {
         const page = await api().page(`Shows/${encodeURIComponent(id)}/Episodes`, { isMissing: false, limit: 200 }, routeController.signal).catch(() => ({ Items: episodes }));
@@ -2520,6 +3358,82 @@ app.addEventListener('click', event => {
         await navigate(route, false);
         toast('Playlist removed.');
       }
+      else if (action === 'seerr-auth-tab') {
+        const mode = target.dataset.mode;
+        if (mode === 'apiKey' || mode === 'jellyfin' || mode === 'local') {
+          seerrAuthTab = mode; seerrError = ''; renderSeerrConnectView();
+        }
+      }
+      else if (action === 'seerr-tab' && connections.active) {
+        const cfg = seerrStore.get(connections.active.id);
+        const nextTab = target.dataset.tab as SeerrHubTab | undefined;
+        if (cfg && nextTab) {
+          seerrTab = nextTab; seerrQuery = ''; seerrSelectedGenre = undefined; seerrSelectedHub = undefined;
+          seerrFilter = { ...seerrFilter, genreId: undefined };
+          await loadSeerrHubData(cfg, routeGeneration, routeController.signal, false);
+        }
+      }
+      else if (action === 'seerr-clear-search' && connections.active) {
+        const cfg = seerrStore.get(connections.active.id);
+        seerrQuery = '';
+        if (cfg) await loadSeerrHubData(cfg, routeGeneration, routeController.signal, false);
+      }
+      else if (action === 'seerr-refresh' && connections.active) {
+        const cfg = seerrStore.get(connections.active.id);
+        if (cfg) await loadSeerrHubData(cfg, routeGeneration, routeController.signal, false);
+      }
+      else if (action === 'seerr-load-more' && connections.active) {
+        const cfg = seerrStore.get(connections.active.id);
+        if (cfg && !seerrLoadingMore && seerrPage < seerrTotalPages) {
+          await loadSeerrHubData(cfg, routeGeneration, routeController.signal, true);
+        }
+      }
+      else if (action === 'seerr-pick-genre' && connections.active && id) {
+        const cfg = seerrStore.get(connections.active.id);
+        const kind: SeerrMediaKind = target.dataset.kind === 'tv' ? 'tv' : 'movie';
+        if (cfg) {
+          seerrSelectedGenre = { kind, id: Number(id), name: target.dataset.name || 'Genre' };
+          await loadSeerrHubData(cfg, routeGeneration, routeController.signal, false);
+        }
+      }
+      else if (action === 'seerr-back-genres' && connections.active) {
+        const cfg = seerrStore.get(connections.active.id);
+        seerrSelectedGenre = undefined;
+        if (cfg) await loadSeerrHubData(cfg, routeGeneration, routeController.signal, false);
+      }
+      else if (action === 'seerr-pick-hub' && connections.active && id) {
+        const cfg = seerrStore.get(connections.active.id);
+        const kind: SeerrMediaKind = target.dataset.kind === 'tv' ? 'tv' : 'movie';
+        if (cfg) {
+          seerrSelectedHub = { kind, id: Number(id), name: target.dataset.name || 'Hub' };
+          await loadSeerrHubData(cfg, routeGeneration, routeController.signal, false);
+        }
+      }
+      else if (action === 'seerr-back-hubs' && connections.active) {
+        const cfg = seerrStore.get(connections.active.id);
+        seerrSelectedHub = undefined;
+        if (cfg) await loadSeerrHubData(cfg, routeGeneration, routeController.signal, false);
+      }
+      else if (action === 'seerr-manage-filter' && connections.active) {
+        const cfg = seerrStore.get(connections.active.id);
+        seerrManageFilter = target.dataset.filter || 'pending';
+        if (cfg) await loadSeerrHubData(cfg, routeGeneration, routeController.signal, false);
+      }
+      else if (action === 'seerr-issue-filter' && connections.active) {
+        const cfg = seerrStore.get(connections.active.id);
+        seerrIssueFilter = target.dataset.filter || 'open';
+        if (cfg) await loadSeerrHubData(cfg, routeGeneration, routeController.signal, false);
+      }
+      else if (action === 'seerr-open-detail' && id) {
+        const kind: SeerrMediaKind = target.dataset.kind === 'tv' ? 'tv' : 'movie';
+        await navigate({ name: 'SeerrDetail', item: String(id), seerrKind: kind });
+      }
+      else if (action === 'seerr-open-person' && id) {
+        await navigate({ name: 'SeerrPerson', item: String(id) });
+      }
+      else if (action === 'seerr-open-collection' && id) {
+        await navigate({ name: 'SeerrCollection', item: String(id) });
+      }
       else if (action === 'seerr-request' && connections.active) {
         const cfg = seerrStore.get(connections.active.id);
         if (!cfg) return;
@@ -2530,20 +3444,154 @@ app.addEventListener('click', event => {
         await client.createRequest(mediaId, kind);
         target.textContent = 'Requested';
         toast('Request submitted to Seerr.');
-        if (route.name === 'Requests') await navigate(route, false);
+        if (route.name === 'Requests') await loadSeerrHubData(cfg, routeGeneration, routeController.signal, false);
+      }
+      else if (action === 'seerr-detail-request' && connections.active && seerrDetailItem) {
+        const cfg = seerrStore.get(connections.active.id);
+        if (!cfg) return;
+        const client = new SeerrClient(cfg.server, cfg.apiKey, config.previewMode);
+        const kind = seerrDetailKind;
+        const unavailable = kind === 'tv' ? seerrUnavailableSeasons(seerrDetailItem, seerrDetailIs4k) : new Set<number>();
+        const seasonsToReq = kind === 'tv' ? [...seerrDetailSeasons].filter(n => !unavailable.has(n)).sort((a, b) => a - b) : undefined;
+        if (kind === 'tv' && (!seasonsToReq || !seasonsToReq.length)) {
+          toast('Choose at least one season to request.');
+          return;
+        }
+        target.setAttribute('disabled', '');
+        const adv = seerrCanRequestAdvanced(cfg.user);
+        await client.createRequest(seerrDetailItem.id, kind, {
+          seasons: seasonsToReq,
+          is4k: seerrDetailIs4k,
+          ...(adv && seerrDetailServerId !== undefined ? { serverId: seerrDetailServerId } : {}),
+          ...(adv && seerrDetailProfileId !== undefined ? { profileId: seerrDetailProfileId } : {}),
+          ...(adv && seerrDetailRootFolder ? { rootFolder: seerrDetailRootFolder } : {}),
+          ...(adv && seerrDetailTags.size ? { tags: [...seerrDetailTags] } : {})
+        });
+        toast('Request submitted to Seerr.');
+        await seerrDetailScreen(seerrDetailItem.id, kind, routeGeneration, routeController.signal);
+      }
+      else if (action === 'seerr-seasons-select-missing' && connections.active && seerrDetailItem) {
+        const cfg = seerrStore.get(connections.active.id);
+        const unavailable = seerrUnavailableSeasons(seerrDetailItem, seerrDetailIs4k);
+        seerrDetailSeasons = new Set((seerrDetailItem.seasons ?? []).filter(s => s.seasonNumber > 0 && !unavailable.has(s.seasonNumber)).map(s => s.seasonNumber));
+        if (cfg) renderSeerrDetail(cfg);
+      }
+      else if (action === 'seerr-seasons-clear' && connections.active && seerrDetailItem) {
+        const cfg = seerrStore.get(connections.active.id);
+        seerrDetailSeasons = new Set();
+        if (cfg) renderSeerrDetail(cfg);
+      }
+      else if (action === 'seerr-detail-toggle-issue' && connections.active && seerrDetailItem) {
+        const cfg = seerrStore.get(connections.active.id);
+        seerrDetailShowIssue = !seerrDetailShowIssue;
+        if (cfg) renderSeerrDetail(cfg);
+      }
+      else if ((action === 'seerr-approve' || action === 'seerr-decline' || action === 'seerr-retry') && connections.active && id) {
+        const cfg = seerrStore.get(connections.active.id);
+        if (!cfg) return;
+        const client = new SeerrClient(cfg.server, cfg.apiKey, config.previewMode);
+        target.setAttribute('disabled', '');
+        if (action === 'seerr-approve') { await client.approveRequest(Number(id)); toast('Request approved.'); }
+        else if (action === 'seerr-decline') { await client.declineRequest(Number(id)); toast('Request declined.'); }
+        else { await client.retryRequest(Number(id)); toast('Request retried.'); }
+        await loadSeerrHubData(cfg, routeGeneration, routeController.signal, false);
       }
       else if (action === 'seerr-cancel' && connections.active && id) {
         const cfg = seerrStore.get(connections.active.id);
         if (!cfg) return;
         const client = new SeerrClient(cfg.server, cfg.apiKey, config.previewMode);
+        target.setAttribute('disabled', '');
         await client.cancelRequest(Number(id));
         toast('Request cancelled.');
-        await navigate(route, false);
+        await loadSeerrHubData(cfg, routeGeneration, routeController.signal, false);
+      }
+      else if (action === 'seerr-issue-resolve' && connections.active && id) {
+        const cfg = seerrStore.get(connections.active.id);
+        if (!cfg) return;
+        const client = new SeerrClient(cfg.server, cfg.apiKey, config.previewMode);
+        const resolved = target.dataset.resolved === 'true';
+        target.setAttribute('disabled', '');
+        await client.setIssueResolved(Number(id), resolved);
+        toast(resolved ? 'Issue resolved.' : 'Issue reopened.');
+        await loadSeerrHubData(cfg, routeGeneration, routeController.signal, false);
+      }
+      else if (action === 'seerr-request-collection-missing' && connections.active && id) {
+        const cfg = seerrStore.get(connections.active.id);
+        if (!cfg) return;
+        const client = new SeerrClient(cfg.server, cfg.apiKey, config.previewMode);
+        const colId = Number(id);
+        const col = (seerrCollectionDetail?.id === colId ? seerrCollectionDetail : detailSeerrCollection?.id === colId ? detailSeerrCollection : await client.collection(colId, routeController.signal));
+        const missing = (col?.parts ?? []).filter(p => (p.mediaInfo?.status ?? 1) < 2);
+        if (!missing.length) { toast('Every title in this collection is already requested or available.'); return; }
+        target.setAttribute('disabled', '');
+        let requested = 0;
+        for (const part of missing) {
+          const ok = await client.createRequest(part.id, 'movie').then(() => true, () => false);
+          if (ok) requested++;
+        }
+        toast(requested ? `Requested ${requested} missing ${requested === 1 ? 'title' : 'titles'}.` : 'Missing titles could not be requested.');
+        if (route.name === 'SeerrCollection') await seerrCollectionScreen(colId, routeGeneration, routeController.signal);
+        else if (route.name === 'Details' && detail) void loadDetailSeerrBridge(detail, routeGeneration, routeController.signal);
+      }
+      else if (action === 'detail-seerr-request-missing' && connections.active && id) {
+        const cfg = seerrStore.get(connections.active.id);
+        if (!cfg) return;
+        const client = new SeerrClient(cfg.server, cfg.apiKey, config.previewMode);
+        const missingSeasons = (target.dataset.seasons ?? '').split(',').map(Number).filter(n => Number.isSafeInteger(n) && n > 0);
+        if (!missingSeasons.length) return;
+        target.setAttribute('disabled', '');
+        await client.createRequest(Number(id), 'tv', { seasons: missingSeasons });
+        toast(`Requested ${missingSeasons.length === 1 ? `Season ${missingSeasons[0]}` : `${missingSeasons.length} missing seasons`} on Seerr.`);
+        if (detail) void loadDetailSeerrBridge(detail, routeGeneration, routeController.signal);
+      }
+      else if (action === 'detail-seerr-issue' && detail && detailSeerrItem?.mediaInfo?.id) {
+        showSeerrIssueModal(detailSeerrItem.mediaInfo.id, detail.Name, detail.Type === 'Series');
+      }
+      else if (action === 'seerr-issue-modal-close') {
+        closeSeerrIssueModal();
+      }
+      else if (action === 'pro-seerr-report-issue' && connections.active && currentPlayingItem) {
+        const cfg = seerrStore.get(connections.active.id);
+        if (!cfg) return;
+        const client = new SeerrClient(cfg.server, cfg.apiKey, config.previewMode);
+        if (api().protected || client.protected) { toast('Issue reporting is off in view-only mode.'); return; }
+        const typeEl = document.querySelector<HTMLSelectElement>('#pro-seerr-issue-type');
+        const msgEl = document.querySelector<HTMLInputElement>('#pro-seerr-issue-msg');
+        const message = msgEl?.value.trim() ?? '';
+        if (!message) { toast('Describe the playback issue before sending.'); msgEl?.focus(); return; }
+        const rawType = Number(typeEl?.value ?? 1);
+        const issueType: SeerrIssueType = (rawType === 1 || rawType === 2 || rawType === 3 || rawType === 4 ? rawType : 4);
+        target.setAttribute('disabled', '');
+        const item = currentPlayingItem;
+        const kind: SeerrMediaKind = item.Type === 'Episode' ? 'tv' : 'movie';
+        let tid = tmdbId(item);
+        if (!tid && item.Type === 'Episode' && item.SeriesId) {
+          const cachedSeries = items.get(item.SeriesId);
+          tid = tmdbId(cachedSeries);
+          if (!tid) {
+            const fetchedSeries = await api().item(item.SeriesId).catch(() => undefined);
+            if (fetchedSeries) { remember([fetchedSeries]); tid = tmdbId(fetchedSeries); }
+          }
+        }
+        if (!tid) throw new ApiError('This title does not have a TMDB ID on Jellyfin for Seerr lookup.');
+        const seerrItem = await client.detail(tid, kind);
+        const mediaId = seerrItem.mediaInfo?.id;
+        if (!mediaId) throw new ApiError('This title is not indexed in Seerr yet.');
+        await client.createIssue({
+          mediaId,
+          issueType,
+          message,
+          problemSeason: item.Type === 'Episode' ? (item.ParentIndexNumber ?? 0) : 0,
+          problemEpisode: item.Type === 'Episode' ? (item.IndexNumber ?? 0) : 0
+        });
+        if (msgEl) msgEl.value = '';
+        target.removeAttribute('disabled');
+        toast('Playback issue reported to Seerr.');
       }
       else if (action === 'seerr-disconnect' && connections.active) {
         seerrStore.remove(connections.active.id);
-        seerrResults = []; seerrRequests = []; seerrError = '';
-        await navigate(route, false);
+        resetSeerrState();
+        await navigate({ name: 'Requests' }, false);
         toast('Disconnected from Seerr.');
       }
       else if (action === 'trakt-load-watchlist') {
@@ -2677,15 +3725,21 @@ app.addEventListener('submit', event => {
     const server = String(fd.get('server') ?? '').trim();
     const apiKey = String(fd.get('apiKey') ?? '').trim();
     const username = String(fd.get('username') ?? '').trim();
+    const email = String(fd.get('email') ?? '').trim();
     const password = String(fd.get('password') ?? '');
     const accountId = connections.active.id;
     void track((async () => {
       try {
         const normalized = normalizeServer(server);
-        const client = new SeerrClient(normalized, apiKey || undefined, config.previewMode);
-        const user = apiKey ? await client.currentUser(routeController.signal) : await client.loginWithJellyfin(username, password, routeController.signal);
-        seerrStore.save(accountId, { server: normalized, apiKey: apiKey || undefined, user });
-        seerrError = '';
+        const useKey = seerrAuthTab === 'apiKey' || Boolean(apiKey);
+        const client = new SeerrClient(normalized, useKey ? apiKey || undefined : undefined, config.previewMode);
+        const user = useKey
+          ? await client.currentUser(routeController.signal)
+          : seerrAuthTab === 'local'
+            ? await client.loginLocal(email, password, routeController.signal)
+            : await client.loginWithJellyfin(username, password, routeController.signal);
+        seerrStore.save(accountId, { server: normalized, apiKey: useKey ? apiKey || undefined : undefined, user });
+        resetSeerrState();
         await navigate({ name: 'Requests' }, false);
         toast('Connected to Seerr.');
       } catch (error) {
@@ -2696,9 +3750,47 @@ app.addEventListener('submit', event => {
     })());
     return;
   }
-  if (form.id === 'seerr-search-form') {
+  if (form.id === 'seerr-search-form' && connections.active) {
     seerrQuery = String(new FormData(form).get('query') ?? '').trim();
-    void navigate({ name: 'Requests' }, false);
+    const cfg = seerrStore.get(connections.active.id);
+    if (route.name === 'Requests' && cfg) void track(loadSeerrHubData(cfg, routeGeneration, routeController.signal, false));
+    else void navigate({ name: 'Requests' }, false);
+    return;
+  }
+  if ((form.id === 'seerr-detail-issue-form' || form.id === 'seerr-issue-modal-form') && connections.active) {
+    const cfg = seerrStore.get(connections.active.id);
+    if (!cfg) return;
+    const fd = new FormData(form);
+    const mediaId = Number(form.dataset.mediaId);
+    const rawType = Number(fd.get('issueType') ?? 1);
+    const issueType: SeerrIssueType = (rawType === 1 || rawType === 2 || rawType === 3 || rawType === 4 ? rawType : 4);
+    const message = String(fd.get('message') ?? '').trim();
+    const problemSeason = Number(fd.get('problemSeason') ?? 0) || 0;
+    const problemEpisode = Number(fd.get('problemEpisode') ?? 0) || 0;
+    void track((async () => {
+      try {
+        const client = new SeerrClient(cfg.server, cfg.apiKey, config.previewMode);
+        await client.createIssue({ mediaId, issueType, message, problemSeason, problemEpisode, signal: routeController.signal });
+        if (form.id === 'seerr-issue-modal-form') closeSeerrIssueModal();
+        else { seerrDetailShowIssue = false; renderSeerrDetail(cfg); }
+        toast('Issue reported to Seerr.');
+      } catch (error) { toast(error instanceof Error ? error.message : 'Could not report issue.'); }
+    })());
+    return;
+  }
+  if (form.dataset.seerrIssueComment && connections.active) {
+    const cfg = seerrStore.get(connections.active.id);
+    if (!cfg) return;
+    const issueId = Number(form.dataset.seerrIssueComment);
+    const message = String(new FormData(form).get('message') ?? '').trim();
+    void track((async () => {
+      try {
+        const client = new SeerrClient(cfg.server, cfg.apiKey, config.previewMode);
+        await client.commentIssue(issueId, message, routeController.signal);
+        toast('Comment posted.');
+        await loadSeerrHubData(cfg, routeGeneration, routeController.signal, false);
+      } catch (error) { toast(error instanceof Error ? error.message : 'Comment could not be posted.'); }
+    })());
     return;
   }
   if (form.id === 'trakt-form') {
@@ -2807,6 +3899,81 @@ app.addEventListener('change', event => {
     const cfg = traktStore.load();
     if (cfg) { traktStore.save({ ...cfg, enabled: field.checked }); toast(field.checked ? 'Trakt.tv scrobbling turned on.' : 'Trakt.tv scrobbling paused.'); }
   }
+  if (field.id === 'seerr-filter-genre' && connections.active) {
+    const cfg = seerrStore.get(connections.active.id);
+    seerrFilter = { ...seerrFilter, genreId: field.value ? Number(field.value) : undefined };
+    if (cfg) void track(loadSeerrHubData(cfg, routeGeneration, routeController.signal, false));
+  }
+  if (field.id === 'seerr-filter-rating' && connections.active) {
+    const cfg = seerrStore.get(connections.active.id);
+    seerrFilter = { ...seerrFilter, minRating: field.value ? Number(field.value) : undefined };
+    if (cfg) void track(loadSeerrHubData(cfg, routeGeneration, routeController.signal, false));
+  }
+  if (field.id === 'seerr-filter-sort' && connections.active) {
+    const cfg = seerrStore.get(connections.active.id);
+    seerrFilter = { ...seerrFilter, sortBy: (field.value as SeerrDiscoverSort) || 'popularity.desc' };
+    if (cfg) void track(loadSeerrHubData(cfg, routeGeneration, routeController.signal, false));
+  }
+  if (field.id === 'seerr-filter-hide-available' && connections.active) {
+    const cfg = seerrStore.get(connections.active.id);
+    seerrFilter = { ...seerrFilter, hideAvailable: field.checked };
+    if (cfg) renderRequestsPage(cfg);
+  }
+  if (field.id === 'seerr-detail-4k' && connections.active && seerrDetailItem) {
+    const cfg = seerrStore.get(connections.active.id);
+    seerrDetailIs4k = field.checked;
+    if (seerrDetailKind === 'tv') {
+      const unavailable = seerrUnavailableSeasons(seerrDetailItem, seerrDetailIs4k);
+      seerrDetailSeasons = new Set((seerrDetailItem.seasons ?? []).filter(s => s.seasonNumber > 0 && !unavailable.has(s.seasonNumber)).map(s => s.seasonNumber));
+    }
+    if (cfg) {
+      const matchServer = seerrDetailServers.find(s => Boolean(s.is4k) === seerrDetailIs4k && s.isDefault) ?? seerrDetailServers.find(s => Boolean(s.is4k) === seerrDetailIs4k);
+      if (matchServer && matchServer.id !== seerrDetailServerId) {
+        seerrDetailServerId = matchServer.id;
+        const client = new SeerrClient(cfg.server, cfg.apiKey, config.previewMode);
+        const gen = routeGeneration;
+        void track(client.serviceDetail(seerrDetailKind, matchServer.id, routeController.signal).then(svc => {
+          if (isClosing() || gen !== routeGeneration) return;
+          seerrDetailService = svc;
+          seerrDetailProfileId = matchServer.activeProfileId ?? svc.profiles?.[0]?.id;
+          seerrDetailRootFolder = matchServer.activeDirectory ?? svc.rootFolders?.[0]?.path ?? '';
+          seerrDetailTags = new Set();
+          renderSeerrDetail(cfg);
+        }, () => undefined));
+      }
+      renderSeerrDetail(cfg);
+    }
+  }
+  if (field.dataset.seerrSeason && connections.active && seerrDetailItem) {
+    const cfg = seerrStore.get(connections.active.id);
+    const num = Number(field.dataset.seerrSeason);
+    if (field.checked) seerrDetailSeasons.add(num); else seerrDetailSeasons.delete(num);
+    if (cfg) renderSeerrDetail(cfg);
+  }
+  if (field.id === 'seerr-adv-server' && connections.active && seerrDetailItem) {
+    const cfg = seerrStore.get(connections.active.id);
+    const sid = Number(field.value);
+    seerrDetailServerId = sid;
+    if (cfg) {
+      const client = new SeerrClient(cfg.server, cfg.apiKey, config.previewMode);
+      const srv = seerrDetailServers.find(s => s.id === sid);
+      const gen = routeGeneration;
+      void track(client.serviceDetail(seerrDetailKind, sid, routeController.signal).then(svc => {
+        if (isClosing() || gen !== routeGeneration) return;
+        seerrDetailService = svc;
+        seerrDetailProfileId = srv?.activeProfileId ?? svc.profiles?.[0]?.id;
+        seerrDetailRootFolder = srv?.activeDirectory ?? svc.rootFolders?.[0]?.path ?? '';
+        seerrDetailTags = new Set();
+        renderSeerrDetail(cfg);
+      }, () => undefined));
+    }
+  }
+  if (field.id === 'seerr-adv-profile') seerrDetailProfileId = Number(field.value);
+  if (field.id === 'seerr-adv-root') seerrDetailRootFolder = field.value;
+  if (field.dataset.seerrAdvTag) {
+    const tid = Number(field.dataset.seerrAdvTag);
+    if (field.checked) seerrDetailTags.add(tid); else seerrDetailTags.delete(tid);
+  }
   if (field.id === 'speed') video.playbackRate = Number(field.value);
   if (field.id === 'player-seek') { scrubbing = false; hideScrubPreview(); player.seek(Number(field.value)); updateTransport(); }
   if (field.id === 'chapters') player.seek(Number(field.value));
@@ -2872,7 +4039,7 @@ content.addEventListener('focusin', event => {
 document.addEventListener('keydown', event => {
   if (isClosing() || layout === 'tv' || event.defaultPrevented || event.altKey) return;
   const searchChord = (event.metaKey || event.ctrlKey) && !event.shiftKey && event.key.toLowerCase() === 'k';
-  if (searchChord && !playing && connections.active && !mobileMoreOpen && !watchedActions.plan && !document.querySelector('#browse-reset-layer') && photoElement.hidden) {
+  if (searchChord && !playing && connections.active && !mobileMoreOpen && !watchedActions.plan && !document.querySelector('#browse-reset-layer') && !document.querySelector('#seerr-issue-layer') && photoElement.hidden) {
     event.preventDefault();
     if (route.name === 'Search') content.querySelector<HTMLInputElement>('#search')?.focus();
     else void track(navigate({ name: 'Search' }));
@@ -2932,7 +4099,7 @@ document.addEventListener('keydown', event => {
     }
     return;
   }
-  if (event.key !== '/' || !connections.active || mobileMoreOpen || watchedActions.plan || document.querySelector('#browse-reset-layer') || !photoElement.hidden) return;
+  if (event.key !== '/' || !connections.active || mobileMoreOpen || watchedActions.plan || document.querySelector('#browse-reset-layer') || document.querySelector('#seerr-issue-layer') || !photoElement.hidden) return;
   event.preventDefault();
   if (route.name === 'Search') content.querySelector<HTMLInputElement>('#search')?.focus();
   else void track(navigate({ name: 'Search' }));

@@ -1,7 +1,7 @@
 import { type LibraryChoices, type LibraryScope } from './library-query.ts';
 import { type StorageLike } from './storage.ts';
 
-export type BuiltinHomeRowId = 'continue' | 'upNext' | 'movies' | 'episodes' | 'series';
+export type BuiltinHomeRowId = 'continue' | 'upNext' | 'movies' | 'episodes' | 'series' | 'seerrTrending';
 
 export interface HomeRowConfig {
   id: string;
@@ -24,6 +24,16 @@ export const DEFAULT_HOME_ROWS: ReadonlyArray<{ id: BuiltinHomeRowId; label: str
   { id: 'series', label: 'Recently added series' }
 ];
 
+export const SEERR_HOME_ROW: { id: BuiltinHomeRowId; label: string } = {
+  id: 'seerrTrending',
+  label: 'Trending on Seerr'
+};
+
+export const ALL_HOME_ROWS: ReadonlyArray<{ id: BuiltinHomeRowId; label: string }> = [
+  ...DEFAULT_HOME_ROWS,
+  SEERR_HOME_ROW
+];
+
 const HOME_LAYOUT_KEY = 'reel.home.layout.v1';
 const PINNED_KEY = 'reel.pinned.filters.v1';
 let pinSequence = 0;
@@ -32,14 +42,14 @@ export class HomeCustomizationStore {
   private readonly storage: StorageLike;
   constructor(storage: StorageLike) { this.storage = storage; }
 
-  getRows(): HomeRowConfig[] {
-    const defaults: HomeRowConfig[] = DEFAULT_HOME_ROWS.map(row => ({ id: row.id, hidden: false }));
+  private readStoredAll(): HomeRowConfig[] {
+    const defaults: HomeRowConfig[] = ALL_HOME_ROWS.map(row => ({ id: row.id, hidden: false }));
     try {
       const raw = this.storage.getItem(HOME_LAYOUT_KEY);
       if (!raw) return defaults;
       const parsed = JSON.parse(raw) as unknown;
       if (!Array.isArray(parsed)) return defaults;
-      const validIds = new Set<string>(DEFAULT_HOME_ROWS.map(r => r.id));
+      const validIds = new Set<string>(ALL_HOME_ROWS.map(r => r.id));
       const result: HomeRowConfig[] = [];
       const seen = new Set<string>();
       for (const entry of parsed) {
@@ -54,30 +64,39 @@ export class HomeCustomizationStore {
     } catch { return defaults; }
   }
 
+  getRows(includeSeerr = false): HomeRowConfig[] {
+    const all = this.readStoredAll();
+    return includeSeerr ? all : all.filter(row => row.id !== SEERR_HOME_ROW.id);
+  }
+
   saveRows(rows: HomeRowConfig[]): void {
     try { this.storage.setItem(HOME_LAYOUT_KEY, JSON.stringify(rows)); } catch { /* ignore */ }
   }
 
-  moveRow(id: string, delta: -1 | 1): HomeRowConfig[] {
-    const rows = this.getRows();
-    const index = rows.findIndex(r => r.id === id);
+  moveRow(id: string, delta: -1 | 1, includeSeerr = false): HomeRowConfig[] {
+    const visible = this.getRows(includeSeerr);
+    const index = visible.findIndex(r => r.id === id);
     const target = index + delta;
-    if (index < 0 || target < 0 || target >= rows.length) return rows;
-    const [moved] = rows.splice(index, 1);
-    rows.splice(target, 0, moved);
-    this.saveRows(rows);
-    return rows;
+    if (index < 0 || target < 0 || target >= visible.length) return visible;
+    const all = this.readStoredAll();
+    const fromAll = all.findIndex(r => r.id === visible[index].id);
+    const toAll = all.findIndex(r => r.id === visible[target].id);
+    if (fromAll < 0 || toAll < 0) return visible;
+    const [moved] = all.splice(fromAll, 1);
+    all.splice(toAll, 0, moved);
+    this.saveRows(all);
+    return this.getRows(includeSeerr);
   }
 
-  toggleRow(id: string): HomeRowConfig[] {
-    const rows = this.getRows().map(r => r.id === id ? { ...r, hidden: !r.hidden } : r);
-    this.saveRows(rows);
-    return rows;
+  toggleRow(id: string, includeSeerr = false): HomeRowConfig[] {
+    const all = this.readStoredAll().map(r => r.id === id ? { ...r, hidden: !r.hidden } : r);
+    this.saveRows(all);
+    return this.getRows(includeSeerr);
   }
 
-  resetRows(): HomeRowConfig[] {
+  resetRows(includeSeerr = false): HomeRowConfig[] {
     try { this.storage.removeItem(HOME_LAYOUT_KEY); } catch { /* ignore */ }
-    return this.getRows();
+    return this.getRows(includeSeerr);
   }
 
   getPinned(accountId: string | undefined): PinnedSmartFilter[] {

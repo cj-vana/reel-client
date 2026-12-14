@@ -2,7 +2,7 @@
     a copied link all work. The address names a screen and, at most, the id of one title. It never carries a
     server, an account, a sign-in, a filter or anything typed into a search field. */
 
-export interface LinkRoute { name: string; item?: string }
+export interface LinkRoute { name: string; item?: string; seerrKind?: 'movie' | 'tv' }
 
 const PAGES: readonly (readonly [string, string])[] = [
   ['Home', ''], ['Library', 'library'], ['Favorites', 'favorites'], ['Search', 'search'], ['Music', 'music'], ['Photos', 'photos'],
@@ -10,12 +10,20 @@ const PAGES: readonly (readonly [string, string])[] = [
 ];
 // A Jellyfin id is 32 hexadecimal digits, with or without dashes. Anything else in an address is refused.
 const ID = /^[0-9A-Za-z-]{1,64}$/;
+// TMDB / Seerr ids are positive decimal integers.
+const NUMERIC_ID = /^[1-9]\d{0,11}$/;
 
 /** The address of a screen. A screen with no address of its own (a download list, say) reads as Home, and a
     folder inside a library reads as the Library. */
 export function routeAddress(route: LinkRoute): string {
   if (route.name === 'Details') return route.item && ID.test(route.item) ? '#/title/' + route.item : '#/';
   if (route.name === 'Person') return route.item && ID.test(route.item) ? '#/person/' + route.item : '#/';
+  if (route.name === 'SeerrDetail') {
+    return route.item && NUMERIC_ID.test(route.item) && (route.seerrKind === 'movie' || route.seerrKind === 'tv')
+      ? `#/requests/${route.seerrKind}/${route.item}` : '#/requests';
+  }
+  if (route.name === 'SeerrPerson') return route.item && NUMERIC_ID.test(route.item) ? '#/requests/person/' + route.item : '#/requests';
+  if (route.name === 'SeerrCollection') return route.item && NUMERIC_ID.test(route.item) ? '#/requests/collection/' + route.item : '#/requests';
   const page = PAGES.find(([name]) => name === route.name);
   return '#/' + (page ? page[1] : '');
 }
@@ -33,6 +41,11 @@ export function addressRoute(hash: string): LinkRoute | undefined {
   }
   if (parts.length === 2 && parts[0] === 'title' && ID.test(parts[1])) return { name: 'Details', item: parts[1] };
   if (parts.length === 2 && parts[0] === 'person' && ID.test(parts[1])) return { name: 'Person', item: parts[1] };
+  if (parts.length === 3 && parts[0] === 'requests' && NUMERIC_ID.test(parts[2])) {
+    if (parts[1] === 'movie' || parts[1] === 'tv') return { name: 'SeerrDetail', item: parts[2], seerrKind: parts[1] };
+    if (parts[1] === 'person') return { name: 'SeerrPerson', item: parts[2] };
+    if (parts[1] === 'collection') return { name: 'SeerrCollection', item: parts[2] };
+  }
   return undefined;
 }
 
