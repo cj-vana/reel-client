@@ -10,15 +10,47 @@ struct LiveTVView: View {
     @Environment(PlaybackController.self) private var playback
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var store = LiveTVStore()
+    @State private var iptv = IPTVStore.shared
     @State private var section: LiveTVSection = .channels
     @State private var date = Date.now
     @State private var channelID = ""
+    @State private var iptvGroup = ""
     @State private var selectedProgram: LiveTVProgram?
     @State private var pendingWatch: String?
+    @State private var pendingWatchTask: Task<Void, Never>?
     @State private var cancelling: Cancellation?
     @State private var actionError: String?
-    private var loadKey: String { section.rawValue + "|" + LiveTVDate.string(LiveTVDate.interval(for: date).start) + "|" + channelID }
+    @State private var showingIPTVManager = false
+    @State private var showingPlayURL = false
+    @State private var directSource: DirectPlaybackSource?
+    private var loadKey: String {
+        session.revision.uuidString + "|" + section.rawValue + "|" + LiveTVDate.string(LiveTVDate.interval(for: date).start) + "|" + channelID
+    }
     private var canManage: Bool { session.api.map { store.canManage(api: $0) } ?? false }
+
+    private var filteredIPTVChannels: [IPTVChannel] {
+        guard !iptvGroup.isEmpty else { return iptv.channels }
+        return iptv.channels.filter { $0.groupTitle == iptvGroup }
+    }
+
+    private var iptvGuideEntries: [(channel: IPTVChannel, program: IPTVProgram)] {
+        guard !iptv.channels.isEmpty else { return [] }
+        let matchingChannels: [IPTVChannel]
+        if channelID.isEmpty {
+            matchingChannels = iptv.channels
+        } else {
+            matchingChannels = iptv.channels.filter { $0.id == channelID }
+        }
+        return IPTVGuideMatcher.programs(for: date, channels: matchingChannels, in: iptv.guide)
+    }
+
+    private var hasDirectIPTVContent: Bool {
+        switch section {
+        case .channels: !iptv.channels.isEmpty
+        case .guide: !iptvGuideEntries.isEmpty
+        case .recordings, .scheduled, .series: false
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -50,13 +82,48 @@ struct LiveTVView: View {
             content
         }
         .background(Color.reelBackground).navigationTitle("Live TV")
-        .toolbar { ToolbarItem(placement: .topBarTrailing) { Button { Task { await refresh(permissions: true) } } label: { Image(systemName: "arrow.clockwise") }.accessibilityLabel("Refresh Live TV").accessibilityIdentifier("refreshLiveTV") } }
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Menu {
+                    Button { showingIPTVManager = true } label: {
+                        Label("IPTV playlists (M3U / XMLTV)", systemImage: "antenna.radiowaves.left.and.right")
+                    }
+                    Button { showingPlayURL = true } label: {
+                        Label("Play stream URL", systemImage: "link.circle")
+                    }
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .accessibilityLabel("Direct IPTV and stream options")
+                .accessibilityIdentifier("manageIPTV")
+
+                Button { Task { await refresh(permissions: true) } } label: { Image(systemName: "arrow.clockwise") }
+                    .accessibilityLabel("Refresh Live TV").accessibilityIdentifier("refreshLiveTV")
+            }
+        }
         .task(id: loadKey) { await refresh() }
-        .task { if let api = session.api { await store.loadPermissions(api: api) } }
+        .task(id: session.revision) {
+            channelID = ""
+            if let api = session.api { await store.loadPermissions(api: api) }
+            if !iptv.playlists.isEmpty && iptv.channels.isEmpty { await iptv.refreshAll() }
+        }
+        .onDisappear {
+            pendingWatchTask?.cancel()
+            pendingWatchTask = nil
+        }
         .sheet(item: $selectedProgram, onDismiss: playPendingChannel) { program in
             NavigationStack {
                 LiveTVProgramDetailView(program: program, allowManagement: canManage, onRecorded: { await refresh() }, onWatch: { id in pendingWatch = id; selectedProgram = nil })
             }
+        }
+        .sheet(isPresented: $showingIPTVManager) {
+            NavigationStack { IPTVPlaylistsSheet() }
+        }
+        .sheet(isPresented: $showingPlayURL) {
+            NavigationStack { PlayURLSheet { source in directSource = source } }
+        }
+        .fullScreenCover(item: $directSource) { source in
+            DirectStreamPlayerSheet(source: source)
         }
         .confirmationDialog(cancelling?.series == true ? "Cancel this series rule?" : "Cancel this recording?", isPresented: Binding(get: { cancelling != nil }, set: { if !$0 { cancelling = nil } }), titleVisibility: .visible, presenting: cancelling) { target in
             Button(target.series ? "Cancel series rule" : "Cancel recording", role: .destructive) {
@@ -73,16 +140,24 @@ struct LiveTVView: View {
 
     private var guideControls: some View {
         VStack(spacing: 10) {
-            HStack(spacing: 12) {
-                Button { shiftDate(-1) } label: { Image(systemName: "chevron.left").frame(width: 40, height: 40) }.accessibilityLabel("Previous guide day")
-                DatePicker("Guide date", selection: $date, displayedComponents: .date).labelsHidden().accessibilityIdentifier("guideDate")
-                Button { shiftDate(1) } label: { Image(systemName: "chevron.right").frame(width: 40, height: 40) }.accessibilityLabel("Next guide day")
-                Spacer(minLength: 0)
-                Button("Today") { date = .now }.font(.subheadline.weight(.semibold))
+            let dateLayout = dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                : AnyLayout(HStackLayout(spacing: 10))
+            dateLayout {
+                HStack(spacing: 8) {
+                    Button { shiftDate(-1) } label: { Image(systemName: "chevron.left").frame(width: 44, height: 44) }.accessibilityLabel("Previous guide day")
+                    DatePicker("Guide date", selection: $date, displayedComponents: .date).labelsHidden().accessibilityIdentifier("guideDate")
+                    Button { shiftDate(1) } label: { Image(systemName: "chevron.right").frame(width: 44, height: 44) }.accessibilityLabel("Next guide day")
+                }
+                if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 0) }
+                Button("Today") { date = .now }
+                    .font(.subheadline.weight(.semibold))
+                    .frame(minHeight: 44)
             }
             Picker("Channel", selection: $channelID) {
                 Text("All channels").tag("")
                 ForEach(store.channels) { Text($0.Name).tag($0.id) }
+                ForEach(iptv.channels) { Text($0.name).tag($0.id) }
             }.pickerStyle(.menu).frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("guideChannel")
         }.padding(.horizontal, Self.margin).padding(.bottom, 10)
     }
@@ -90,8 +165,8 @@ struct LiveTVView: View {
     private static let margin: CGFloat = 20
 
     @ViewBuilder private var content: some View {
-        if store.loading && isEmpty { ProgressView(section == .guide ? "Loading the guide…" : "Loading Live TV…").frame(maxWidth: .infinity, maxHeight: .infinity) }
-        else if let error = store.error, isEmpty { FailureView(message: error) { Task { await refresh(permissions: true) } } }
+        if store.loading && isEmpty && !hasDirectIPTVContent { ProgressView(section == .guide ? "Loading the guide…" : "Loading Live TV…").frame(maxWidth: .infinity, maxHeight: .infinity) }
+        else if let error = store.error, isEmpty, !hasDirectIPTVContent { FailureView(message: error) { Task { await refresh(permissions: true) } } }
         else {
             List {
                 if let message = store.policyError {
@@ -104,17 +179,58 @@ struct LiveTVView: View {
                         }.padding(.vertical, 8)
                     }.listRowBackground(Color.reelSurface).listRowSeparator(.hidden)
                 }
-                if isEmpty { emptyState.listRowBackground(Color.clear) }
+                if isEmpty && !hasDirectIPTVContent { emptyState.listRowBackground(Color.clear) }
                 switch section {
                 case .channels:
                     ForEach(store.channels) { channel in
                         NavigationLink { DetailView(item: channel) } label: { channelRow(channel) }
                             .accessibilityIdentifier("channel-\(channel.id)").listRowBackground(Color.reelSurface)
                     }
+                    if !iptv.channels.isEmpty {
+                        Section {
+                            if iptv.groups.count > 1 {
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 8) {
+                                        iptvGroupChip(title: "All groups", value: "")
+                                        ForEach(iptv.groups, id: \.self) { group in
+                                            iptvGroupChip(title: group, value: group)
+                                        }
+                                    }.padding(.vertical, 4)
+                                }.listRowBackground(Color.clear)
+                            }
+                            ForEach(filteredIPTVChannels) { channel in
+                                Button {
+                                    directSource = iptv.playbackSource(for: channel)
+                                } label: {
+                                    iptvChannelRow(channel)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("iptvChannel-\(channel.id)")
+                                .listRowBackground(Color.reelSurface)
+                            }
+                        } header: {
+                            Text("Direct IPTV")
+                        }
+                    }
                 case .guide:
                     ForEach(store.programs) { program in
                         Button { selectedProgram = program } label: { LiveTVProgramRow(program: program, channelName: channelName(program)) }
                             .buttonStyle(.plain).accessibilityIdentifier("program-\(program.id)").listRowBackground(Color.reelSurface)
+                    }
+                    if !iptvGuideEntries.isEmpty {
+                        Section {
+                            ForEach(iptvGuideEntries, id: \.program.id) { entry in
+                                Button {
+                                    directSource = iptv.playbackSource(for: entry.channel)
+                                } label: {
+                                    IPTVProgramRow(program: entry.program, channelName: entry.channel.name)
+                                }
+                                .buttonStyle(.plain)
+                                .listRowBackground(Color.reelSurface)
+                            }
+                        } header: {
+                            Text("Direct IPTV guide")
+                        }
                     }
                 case .recordings:
                     ForEach(store.recordings) { recording in
@@ -144,6 +260,9 @@ struct LiveTVView: View {
                 case .series:
                     ForEach(store.seriesRules) { timer in timerRow(timer, series: true) }
                 }
+                if let iptvError = iptv.error, !iptv.playlists.isEmpty {
+                    Section { Text("IPTV: " + iptvError).font(.footnote).foregroundStyle(.orange) }.listRowBackground(Color.reelSurface)
+                }
                 if let error = store.error { Section { Text(error).font(.footnote).foregroundStyle(.orange); Button("Try again") { Task { await refresh() } } }.listRowBackground(Color.reelSurface) }
                 if store.hasMore {
                     Button { Task { await refresh(append: true) } } label: { HStack { Spacer(); if store.loading { ProgressView() } else { Text("Load more") }; Spacer() } }
@@ -153,6 +272,58 @@ struct LiveTVView: View {
             .listStyle(.plain).scrollContentBackground(.hidden)
             .refreshable { await refresh(permissions: true) }.accessibilityIdentifier("liveTVList")
         }
+    }
+
+    private func iptvGroupChip(title: String, value: String) -> some View {
+        let selected = iptvGroup == value
+        return Button { iptvGroup = value } label: {
+            Text(title).font(.caption.weight(.semibold))
+                .padding(.horizontal, 12).padding(.vertical, 7)
+                .foregroundStyle(selected ? Color.reelBackground : Color.reelText)
+                .background(selected ? Color.reelText : Color.reelFill, in: Capsule())
+        }.buttonStyle(.plain)
+    }
+
+    private func iptvChannelRow(_ channel: IPTVChannel) -> some View {
+        let current = IPTVGuideMatcher.currentProgram(for: channel, in: iptv.guide)
+        return HStack(spacing: 14) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 10).fill(Color.reelFill)
+                if let logo = channel.logoURL {
+                    AsyncImage(url: logo) { phase in
+                        if case .success(let image) = phase {
+                            image.resizable().scaledToFit().padding(6)
+                        } else {
+                            Image(systemName: "tv").foregroundStyle(Color.reelMuted)
+                        }
+                    }
+                } else {
+                    Image(systemName: "tv").foregroundStyle(Color.reelMuted)
+                }
+            }
+            .frame(width: 72, height: 48)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    if let number = channel.channelNumber {
+                        Text(number).font(.caption.weight(.semibold)).foregroundStyle(Color.reelMuted).monospacedDigit()
+                    }
+                    Text(channel.name).font(.headline).foregroundStyle(Color.reelText).lineLimit(1)
+                }
+                if let current {
+                    Text(current.title).font(.subheadline).foregroundStyle(Color.reelMuted).lineLimit(1)
+                    ProgressView(value: current.progress()).tint(Color.reelBlue)
+                } else if let group = channel.groupTitle {
+                    Text(group).font(.caption).foregroundStyle(Color.reelMuted).lineLimit(1)
+                }
+                HStack(spacing: 6) {
+                    Image(systemName: "play.fill").font(.caption2).accessibilityHidden(true)
+                    Text("Watch live")
+                }.font(.caption.weight(.semibold)).foregroundStyle(Color.reelBlue)
+            }
+            Spacer(minLength: 0)
+        }.padding(.vertical, 6).contentShape(Rectangle())
     }
 
     private var isEmpty: Bool {
@@ -209,19 +380,168 @@ struct LiveTVView: View {
     private func channelName(_ program: LiveTVProgram) -> String { program.ChannelName ?? store.channels.first(where: { $0.id == program.ChannelId })?.Name ?? "Live TV" }
     private func shiftDate(_ days: Int) { if let result = Calendar.current.date(byAdding: .day, value: days, to: date) { date = result } }
     private func refresh(append: Bool = false, permissions: Bool = false) async {
-        guard let api = session.api else { return }
-        await store.load(api: api, section: section, date: date, channelID: channelID, append: append)
-        if permissions { await store.loadPermissions(api: api) }
+        if let api = session.api {
+            let jellyfinChannelID = iptv.channels.contains(where: { $0.id == channelID }) ? "" : channelID
+            await store.load(api: api, section: section, date: date, channelID: jellyfinChannelID, append: append)
+            if permissions { await store.loadPermissions(api: api) }
+        }
+        if permissions && !iptv.playlists.isEmpty {
+            await iptv.refreshAll()
+        }
     }
     private func playPendingChannel() {
         guard let id = pendingWatch, let api = session.api else { return }
+        let expectedRevision = session.revision
         pendingWatch = nil
-        Task {
+        pendingWatchTask?.cancel()
+        pendingWatchTask = Task {
             do {
                 let channel = try await api.item(id)
                 try Task.checkCancellation()
+                guard session.revision == expectedRevision else { return }
                 playback.present(channel)
-            } catch { actionError = LiveTVStore.message(error) }
+            } catch is CancellationError { }
+            catch { actionError = LiveTVStore.message(error) }
+        }
+    }
+}
+
+private struct IPTVProgramRow: View {
+    let program: IPTVProgram
+    let channelName: String
+    var body: some View {
+        HStack(alignment: .top, spacing: 16) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(program.start.formatted(date: .omitted, time: .shortened)).font(.subheadline.weight(.semibold)).monospacedDigit()
+                Text(program.end.formatted(date: .omitted, time: .shortened)).font(.caption).foregroundStyle(Color.reelMuted).monospacedDigit()
+                if program.isAiring() { Text("LIVE").font(.caption2.bold()).foregroundStyle(Color.reelBlue) }
+            }.frame(width: 80, alignment: .leading)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(program.title).font(.headline).foregroundStyle(Color.reelText)
+                if let subtitle = program.subtitle { Text(subtitle).font(.subheadline).foregroundStyle(Color.reelMuted).lineLimit(1) }
+                Text(channelName).font(.caption).foregroundStyle(Color.reelMuted)
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "play.fill").font(.caption).foregroundStyle(Color.reelBlue)
+        }.padding(.vertical, 10).contentShape(Rectangle()).accessibilityElement(children: .combine)
+    }
+}
+
+private struct IPTVPlaylistsSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var iptv = IPTVStore.shared
+    @State private var name = ""
+    @State private var m3uURL = ""
+    @State private var xmltvURL = ""
+    @State private var inlineM3U = ""
+    @State private var pasteMode = false
+    @State private var saving = false
+    @State private var error: String?
+
+    var body: some View {
+        Form {
+            if !iptv.playlists.isEmpty {
+                Section {
+                    ForEach(iptv.playlists) { playlist in
+                        let count = iptv.channels.filter { $0.playlistID == playlist.id }.count
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text(playlist.name).font(.headline)
+                                Spacer()
+                                Text("\(count) channels").font(.caption).foregroundStyle(Color.reelMuted)
+                            }
+                            if let url = playlist.m3uURL {
+                                Text(DirectStreamValidator.sanitizedDisplayURL(url)).font(.caption).foregroundStyle(Color.reelMuted).lineLimit(1)
+                            } else {
+                                Text("Inline M3U playlist").font(.caption).foregroundStyle(Color.reelMuted)
+                            }
+                            if let epg = playlist.xmltvURL {
+                                Text("Guide: " + DirectStreamValidator.sanitizedDisplayURL(epg)).font(.caption2).foregroundStyle(Color.reelTertiary).lineLimit(1)
+                            }
+                        }
+                        .swipeActions(edge: .trailing) {
+                            Button("Remove", role: .destructive) {
+                                Task { await iptv.removePlaylist(id: playlist.id) }
+                            }
+                        }
+                    }
+                    Button {
+                        Task { await iptv.refreshAll() }
+                    } label: {
+                        HStack {
+                            Label("Refresh playlists & guide", systemImage: "arrow.clockwise")
+                            Spacer()
+                            if iptv.loading { ProgressView() }
+                        }
+                    }.disabled(iptv.loading)
+                } header: {
+                    Text("Saved IPTV playlists")
+                }.listRowBackground(Color.reelSurface)
+            }
+
+            Section {
+                Picker("Source", selection: $pasteMode) {
+                    Text("Playlist URL").tag(false)
+                    Text("Paste M3U").tag(true)
+                }
+                .pickerStyle(.segmented)
+
+                TextField("Playlist name (optional)", text: $name)
+                if pasteMode {
+                    TextEditor(text: $inlineM3U)
+                        .frame(minHeight: 110)
+                        .font(.caption.monospaced())
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                } else {
+                    TextField("https://example.com/playlist.m3u8", text: $m3uURL)
+                        .keyboardType(.URL).textContentType(.URL)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                }
+                TextField("XMLTV guide URL (optional)", text: $xmltvURL)
+                    .keyboardType(.URL).textContentType(.URL)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+
+                Button {
+                    Task { await addPlaylist() }
+                } label: {
+                    HStack {
+                        Label(saving ? "Loading playlist…" : "Add IPTV playlist", systemImage: "plus.circle.fill")
+                        Spacer()
+                        if saving { ProgressView() }
+                    }
+                }
+                .disabled(saving || (pasteMode ? inlineM3U.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty : m3uURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                .accessibilityIdentifier("addIPTVPlaylist")
+
+                if let error { Text(error).font(.footnote).foregroundStyle(.orange) }
+            } header: {
+                Text("Add M3U + XMLTV playlist")
+            } footer: {
+                Text("Direct IPTV channels appear right inside Live TV alongside your Jellyfin channels, with optional XMLTV program guide data.")
+            }.listRowBackground(Color.reelSurface)
+        }
+        .scrollContentBackground(.hidden).background(Color.reelBackground)
+        .navigationTitle("IPTV playlists").navigationBarTitleDisplayMode(.inline)
+        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+    }
+
+    private func addPlaylist() async {
+        error = nil
+        saving = true
+        defer { saving = false }
+        do {
+            try await iptv.addPlaylist(
+                name: name,
+                m3uURLRaw: pasteMode ? "" : m3uURL,
+                xmltvURLRaw: xmltvURL,
+                inlineM3U: pasteMode ? inlineM3U : ""
+            )
+            name = ""
+            m3uURL = ""
+            xmltvURL = ""
+            inlineM3U = ""
+        } catch {
+            self.error = error.localizedDescription
         }
     }
 }
@@ -268,7 +588,7 @@ private struct LiveTVProgramDetailView: View {
     var body: some View {
         Form {
             Section {
-                Artwork(item: current.artworkItem, backdrop: true, width: 900).frame(height: 180).clipShape(RoundedRectangle(cornerRadius: 14))
+                Artwork(item: current.artworkItem, backdrop: true, width: 900).frame(maxWidth: .infinity).frame(height: 180).clipShape(RoundedRectangle(cornerRadius: 14))
                 Text(current.Name).font(.title2.bold()).accessibilityIdentifier("programTitle")
                 if let episode = current.EpisodeTitle { Text(episode).font(.headline).foregroundStyle(Color.reelMuted) }
                 if let channel = current.ChannelName { Label(channel, systemImage: "tv") }
@@ -281,15 +601,33 @@ private struct LiveTVProgramDetailView: View {
                 Section { Label("Recording scheduled", systemImage: "record.circle").foregroundStyle(Color.reelBlue); Text("Manage or cancel it in Scheduled or Series rules.").font(.footnote).foregroundStyle(Color.reelMuted) }.listRowBackground(Color.reelSurface)
             } else if allowManagement, current.canRecord() {
                 Section("Recording options") {
-                    if var options = draft {
-                        Stepper("Start early: \(options.prePaddingMinutes) min", value: Binding(get: { draft?.prePaddingMinutes ?? 0 }, set: { options.prePaddingMinutes = $0; draft = options }), in: 0...60).accessibilityIdentifier("recordingPrePadding")
-                        Stepper("Finish late: \(options.postPaddingMinutes) min", value: Binding(get: { draft?.postPaddingMinutes ?? 0 }, set: { options.postPaddingMinutes = $0; draft = options }), in: 0...120).accessibilityIdentifier("recordingPostPadding")
+                    if let options = draft {
+                        Stepper("Start early: \(options.prePaddingMinutes) min", value: Binding(
+                            get: { draft?.prePaddingMinutes ?? 0 },
+                            set: { value in var updated = draft ?? LiveTVRecordingDraft(); updated.prePaddingMinutes = value; draft = updated }
+                        ), in: 0...60).accessibilityIdentifier("recordingPrePadding")
+                        Stepper("Finish late: \(options.postPaddingMinutes) min", value: Binding(
+                            get: { draft?.postPaddingMinutes ?? 0 },
+                            set: { value in var updated = draft ?? LiveTVRecordingDraft(); updated.postPaddingMinutes = value; draft = updated }
+                        ), in: 0...120).accessibilityIdentifier("recordingPostPadding")
                         Button("Record this airing") { recordSeries = false; confirmRecording = true }.disabled(loading || saving || message != nil).accessibilityIdentifier("recordProgram")
                         if current.IsSeries == true {
-                            Toggle("New episodes only", isOn: Binding(get: { draft?.newEpisodesOnly ?? true }, set: { options.newEpisodesOnly = $0; draft = options }))
-                            Toggle("Any channel", isOn: Binding(get: { draft?.anyChannel ?? false }, set: { options.anyChannel = $0; draft = options }))
-                            Toggle("Any time", isOn: Binding(get: { draft?.anyTime ?? true }, set: { options.anyTime = $0; draft = options }))
-                            Toggle("Skip episodes already in library", isOn: Binding(get: { draft?.skipExisting ?? true }, set: { options.skipExisting = $0; draft = options }))
+                            Toggle("New episodes only", isOn: Binding(
+                                get: { draft?.newEpisodesOnly ?? true },
+                                set: { value in var updated = draft ?? LiveTVRecordingDraft(); updated.newEpisodesOnly = value; draft = updated }
+                            ))
+                            Toggle("Any channel", isOn: Binding(
+                                get: { draft?.anyChannel ?? false },
+                                set: { value in var updated = draft ?? LiveTVRecordingDraft(); updated.anyChannel = value; draft = updated }
+                            ))
+                            Toggle("Any time", isOn: Binding(
+                                get: { draft?.anyTime ?? true },
+                                set: { value in var updated = draft ?? LiveTVRecordingDraft(); updated.anyTime = value; draft = updated }
+                            ))
+                            Toggle("Skip episodes already in library", isOn: Binding(
+                                get: { draft?.skipExisting ?? true },
+                                set: { value in var updated = draft ?? LiveTVRecordingDraft(); updated.skipExisting = value; draft = updated }
+                            ))
                             Button("Record series") { recordSeries = true; confirmRecording = true }.disabled(loading || saving || message != nil).accessibilityIdentifier("recordSeries")
                         }
                     } else if loading { ProgressView("Loading recording defaults…") }

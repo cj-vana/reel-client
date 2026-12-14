@@ -2,6 +2,7 @@ import SwiftUI
 
 struct AdvancedConnectionView: View {
     @Binding var server: String
+    @Binding var localServer: String
     let deviceID: String
     let onAuthenticated: @MainActor (Account) async throws -> Void
     @Environment(Session.self) private var session
@@ -12,7 +13,23 @@ struct AdvancedConnectionView: View {
     @State private var headersLoaded = false
     @State private var headerError: String?
     @State private var savedHeaders: [GatewayHeader]?
+    @State private var copiedCode = false
+    @State private var testingLocal = false
+    @State private var localProbeStatus: String?
+    @State private var localProbeError: String?
+    @State private var showingPlayURL = false
+    @State private var showingAddPlex = false
+    @State private var showingAddWebDAV = false
+    @State private var directSource: DirectPlaybackSource?
     private var saved: Bool { savedHeaders == headers }
+
+    init(server: Binding<String>, localServer: Binding<String> = .constant(""), deviceID: String,
+         onAuthenticated: @escaping @MainActor (Account) async throws -> Void) {
+        _server = server
+        _localServer = localServer
+        self.deviceID = deviceID
+        self.onAuthenticated = onAuthenticated
+    }
 
     private static var discoveryConfiguration: ServerDiscovery.Configuration {
         #if DEBUG && targetEnvironment(simulator)
@@ -45,15 +62,29 @@ struct AdvancedConnectionView: View {
                     }.accessibilityLabel("Find nearby servers").accessibilityIdentifier("discoverServers")
                 }
                 ForEach(discovery.servers) { discovered in
-                    Button {
-                        server = discovered.address.absoluteString
-                        discovery.stop()
-                    } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(discovered.name).font(.headline)
-                            Text(discovered.address.absoluteString).font(.caption).foregroundStyle(Color.reelMuted)
+                    HStack(spacing: 10) {
+                        Button {
+                            server = discovered.address.absoluteString
+                            discovery.stop()
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(discovered.name).font(.headline)
+                                Text(discovered.address.absoluteString).font(.caption).foregroundStyle(Color.reelMuted)
+                            }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityIdentifier("discovered-\(discovered.serverID)")
+
+                        if !server.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                           server.trimmingCharacters(in: .whitespacesAndNewlines) != discovered.address.absoluteString {
+                            Button("Use as LAN") {
+                                localServer = discovered.address.absoluteString
+                                localProbeError = nil
+                                localProbeStatus = "Set as your local LAN address."
+                                discovery.stop()
+                            }
+                            .font(.caption.weight(.semibold))
+                            .buttonStyle(.bordered)
                         }
-                    }.accessibilityIdentifier("discovered-\(discovered.serverID)")
+                    }
                 }
                 if discovery.status == .finished, discovery.servers.isEmpty { Text("No servers replied. You can enter the address above and sign in normally.").font(.footnote).foregroundStyle(Color.reelMuted).accessibilityIdentifier("discoveryEmpty") }
                 if let error = discovery.error { Text(error).font(.footnote).foregroundStyle(.orange).accessibilityIdentifier("discoveryError") }
@@ -65,12 +96,21 @@ struct AdvancedConnectionView: View {
                 if let code = quickConnect.code {
                     Text(code).font(.system(size: 38, weight: .bold, design: .monospaced)).tracking(7)
                         .frame(maxWidth: .infinity).textSelection(.enabled).accessibilityIdentifier("quickConnectCode")
+                    Button {
+                        #if os(iOS)
+                        UIPasteboard.general.string = code
+                        #endif
+                        copiedCode = true
+                    } label: {
+                        Label(copiedCode ? "Code copied" : "Copy code", systemImage: copiedCode ? "checkmark" : "doc.on.doc")
+                            .frame(maxWidth: .infinity)
+                    }
                     Text("In another signed-in Jellyfin app or browser, open Quick Connect and enter this code. Approve only the connection you requested.")
                         .font(.subheadline).foregroundStyle(Color.reelMuted)
-                    HStack { ProgressView(); Text(quickConnect.status == .completing ? "Completing sign-in…" : "Waiting for approval…"); Spacer(); Button("Cancel") { quickConnect.cancel() } }
-                } else if quickConnect.status == .requesting { HStack { ProgressView(); Text("Checking Quick Connect…"); Spacer(); Button("Cancel") { quickConnect.cancel() } } }
+                    HStack { ProgressView(); Text(quickConnect.status == .completing ? "Completing sign-in…" : "Waiting for approval…"); Spacer(); Button("Cancel") { quickConnect.cancel(); copiedCode = false } }
+                } else if quickConnect.status == .requesting { HStack { ProgressView(); Text("Checking Quick Connect…"); Spacer(); Button("Cancel") { quickConnect.cancel(); copiedCode = false } } }
                 else {
-                    Button { startQuickConnect() } label: { Label("Sign in with Quick Connect", systemImage: "number.square") }
+                    Button { copiedCode = false; startQuickConnect() } label: { Label("Sign in with Quick Connect", systemImage: "number.square") }
                         .disabled(!headersLoaded).accessibilityIdentifier("quickConnect")
                 }
                 if let error = quickConnect.error { Text(error).font(.footnote).foregroundStyle(.orange).accessibilityIdentifier("quickConnectError") }
@@ -99,13 +139,71 @@ struct AdvancedConnectionView: View {
             } header: { Text("Gateway authentication") } footer: {
                 Text("For gateways that require separate headers, such as Cloudflare Access client credentials. Values stay in this device’s Keychain and apply only to this server over HTTPS. Reel manages its own Authorization, cookies and Host headers. Save before using password sign-in. These headers support sign-in, browsing, artwork and downloads. Native playback uses a private local connection to keep gateway credentials within this server. Casting and optimized background downloads require a receiver-accessible stream without extra gateway headers.")
             }
+
+            Section {
+                TextField("http://192.168.1.10:8096", text: $localServer)
+                    .keyboardType(.URL).textContentType(.URL)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .accessibilityIdentifier("advancedLocalServer")
+                Button {
+                    Task { await testLocalAddress() }
+                } label: {
+                    HStack {
+                        Label(testingLocal ? "Checking local address…" : "Test local address", systemImage: "wifi")
+                        Spacer()
+                        if testingLocal { ProgressView() }
+                    }
+                }
+                .disabled(testingLocal || localServer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .accessibilityIdentifier("testAdvancedLocalServer")
+                if let localProbeStatus {
+                    Label(localProbeStatus, systemImage: "checkmark.circle.fill")
+                        .font(.footnote).foregroundStyle(Color.reelBlue)
+                }
+                if let localProbeError {
+                    Text(localProbeError).font(.footnote).foregroundStyle(.orange)
+                }
+            } header: {
+                Text("Local LAN auto-switch")
+            } footer: {
+                Text("Optional home network address for this server. Reel tries it first on your local network and transparently falls back to your remote address when you’re away.")
+            }
+
+            Section {
+                Button { showingPlayURL = true } label: {
+                    Label("Play stream URL", systemImage: "link.circle")
+                }.accessibilityIdentifier("advancedPlayURL")
+                Button { showingAddPlex = true } label: {
+                    Label("Connect Plex server", systemImage: "play.square.stack")
+                }
+                Button { showingAddWebDAV = true } label: {
+                    Label("Connect WebDAV share", systemImage: "externaldrive.connected.to.line.below")
+                }
+            } header: {
+                Text("Direct playback & other sources")
+            } footer: {
+                Text("Play a direct HLS or MP4 link immediately, or save a Plex server or WebDAV share in your device’s Keychain.")
+            }
         }
         .scrollContentBackground(.hidden).background(Color.reelBackground)
         .navigationTitle("Connection options").navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         .toolbarMinimizationBehavior(.never, for: .navigationBar)
-        .task(id: server) { quickConnect.cancel(); savedHeaders = nil; loadHeaders() }
-        .onDisappear { discovery.stop(); quickConnect.cancel(); headers = [] }
+        .task(id: server) { quickConnect.cancel(); copiedCode = false; savedHeaders = nil; loadHeaders() }
+        .onChange(of: localServer) { _, _ in localProbeStatus = nil; localProbeError = nil }
+        .onDisappear { discovery.stop(); quickConnect.cancel(); headers = []; savedHeaders = nil; copiedCode = false }
+        .sheet(isPresented: $showingPlayURL) {
+            NavigationStack { PlayURLSheet { source in directSource = source } }
+        }
+        .sheet(isPresented: $showingAddPlex) {
+            NavigationStack { AddPlexServerSheet(deviceID: deviceID) }
+        }
+        .sheet(isPresented: $showingAddWebDAV) {
+            NavigationStack { AddWebDAVShareSheet() }
+        }
+        .fullScreenCover(item: $directSource) { source in
+            DirectStreamPlayerSheet(source: source)
+        }
     }
 
     private func loadHeaders() {
@@ -134,6 +232,25 @@ struct AdvancedConnectionView: View {
         quickConnect.begin(api: api, protectedAccounts: session.accounts) { account in
             try await onAuthenticated(account)
             dismiss()
+        }
+    }
+
+    private func testLocalAddress() async {
+        localProbeError = nil
+        localProbeStatus = nil
+        testingLocal = true
+        defer { testingLocal = false }
+        do {
+            let remote = try? JellyfinAPI.normalize(server)
+            let normalized = try ServerRouteProber.normalizeLocal(localServer, remote: remote)
+            let reachable = await ServerRouteProber.probe(localServer: normalized, deviceID: deviceID, timeout: 2.5)
+            if reachable {
+                localProbeStatus = "Reachable on your local network."
+            } else {
+                localProbeError = "This local address didn’t answer right now. You can still keep it saved for your home network."
+            }
+        } catch {
+            localProbeError = error.localizedDescription
         }
     }
 }
