@@ -9,6 +9,8 @@ struct LiveTVView: View {
     @Environment(Session.self) private var session
     @Environment(PlaybackController.self) private var playback
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.foldCrease) private var foldCrease
+    @State private var frame = CGRect.zero
     @State private var store = LiveTVStore()
     @State private var iptv = IPTVStore.shared
     @State private var section: LiveTVSection = .channels
@@ -53,34 +55,41 @@ struct LiveTVView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            ScrollView(.horizontal) {
-                HStack(spacing: 8) {
-                    // The same pills as the Library rail: white when selected, a quiet fill otherwise.
-                    ForEach(LiveTVSection.allCases) { value in
-                        let selected = section == value
-                        Button { section = value } label: {
-                            Text(value.rawValue).font(.subheadline.weight(.semibold))
-                                .fixedSize(horizontal: true, vertical: false).padding(.horizontal, 16).frame(minWidth: 44, minHeight: 44)
-                                .foregroundStyle(selected ? Color.reelBackground : Color.reelText)
-                                .background(selected ? Color.reelText : Color.reelFill, in: Capsule())
-                                .contentShape(Capsule())
-                        }.buttonStyle(.plain).accessibilityIdentifier("tv-\(value.rawValue)")
-                            .accessibilityAddTraits(selected ? .isSelected : [])
-                    }
-                }.padding(.vertical, 8)
-            }.contentMargins(.horizontal, Self.margin, for: .scrollContent).scrollIndicators(.hidden)
-            if section == .guide { guideControls }
-            if let api = session.api, api.isSimulatorPreview {
-                Label("Preview: recording changes are disabled on your real server.", systemImage: "eye")
-                    .font(.caption).foregroundStyle(Color.reelMuted).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, Self.margin).padding(.bottom, 10)
-            } else if store.policy?.EnableLiveTvManagement == false {
-                Label("Recording changes need permission.", systemImage: "lock")
-                    .font(.caption).foregroundStyle(Color.reelMuted).fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, Self.margin).padding(.bottom, 10)
+        let spread = FoldSpread(crease: foldCrease, in: frame)
+        let pageLimit = spread.map { max(0, $0.leadingWidth - FoldSpread.gutter) }
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 0) {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 8) {
+                        // The same pills as the Library rail: white when selected, a quiet fill otherwise.
+                        ForEach(LiveTVSection.allCases) { value in
+                            let selected = section == value
+                            Button { section = value } label: {
+                                Text(value.rawValue).font(.subheadline.weight(.semibold))
+                                    .fixedSize(horizontal: true, vertical: false).padding(.horizontal, 16).frame(minWidth: 44, minHeight: 44)
+                                    .foregroundStyle(selected ? Color.reelBackground : Color.reelText)
+                                    .background(selected ? Color.reelText : Color.reelFill, in: Capsule())
+                                    .contentShape(Capsule())
+                            }.buttonStyle(.plain).accessibilityIdentifier("tv-\(value.rawValue)")
+                                .accessibilityAddTraits(selected ? .isSelected : [])
+                        }
+                    }.padding(.vertical, 8)
+                }.contentMargins(.horizontal, Self.margin, for: .scrollContent).scrollIndicators(.hidden)
+                if section == .guide { guideControls }
+                if let api = session.api, api.isSimulatorPreview {
+                    Label("Preview: recording changes are disabled on your real server.", systemImage: "eye")
+                        .font(.caption).foregroundStyle(Color.reelMuted).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, Self.margin).padding(.bottom, 10)
+                } else if store.policy?.EnableLiveTvManagement == false {
+                    Label("Recording changes need permission.", systemImage: "lock")
+                        .font(.caption).foregroundStyle(Color.reelMuted).fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, Self.margin).padding(.bottom, 10)
+                }
             }
+            .frame(maxWidth: pageLimit ?? .infinity, alignment: .leading)
+            .clipped()
             content
         }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
         .background(Color.reelBackground).navigationTitle("Live TV")
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -114,13 +123,13 @@ struct LiveTVView: View {
         .sheet(item: $selectedProgram, onDismiss: playPendingChannel) { program in
             NavigationStack {
                 LiveTVProgramDetailView(program: program, allowManagement: canManage, onRecorded: { await refresh() }, onWatch: { id in pendingWatch = id; selectedProgram = nil })
-            }
+            }.clearOfCrease()
         }
         .sheet(isPresented: $showingIPTVManager) {
-            NavigationStack { IPTVPlaylistsSheet() }
+            NavigationStack { IPTVPlaylistsSheet() }.clearOfCrease()
         }
         .sheet(isPresented: $showingPlayURL) {
-            NavigationStack { PlayURLSheet { source in directSource = source } }
+            NavigationStack { PlayURLSheet { source in directSource = source } }.clearOfCrease()
         }
         .fullScreenCover(item: $directSource) { source in
             DirectStreamPlayerSheet(source: source)
@@ -269,7 +278,7 @@ struct LiveTVView: View {
                         .disabled(store.loading).accessibilityIdentifier("tvLoadMore").listRowBackground(Color.clear)
                 }
             }
-            .listStyle(.plain).scrollContentBackground(.hidden)
+            .listStyle(.plain).modifier(ReadableColumn()).scrollContentBackground(.hidden)
             .refreshable { await refresh(permissions: true) }.accessibilityIdentifier("liveTVList")
         }
     }
@@ -523,6 +532,7 @@ private struct IPTVPlaylistsSheet: View {
         .scrollContentBackground(.hidden).background(Color.reelBackground)
         .navigationTitle("IPTV playlists").navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        .toolbarMinimizationBehavior(.never, for: .navigationBar)
     }
 
     private func addPlaylist() async {

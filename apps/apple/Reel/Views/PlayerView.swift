@@ -58,6 +58,76 @@ struct PlayerStage: Equatable {
         let frame = controlsPage ?? video
         return CGPoint(x: frame.midX, y: frame.midY)
     }
+
+    /// Book: the left-hand page, which holds notices and the card shown when playback ends, so
+    /// their words and buttons stay off the fold.
+    var leadingPageWidth: CGFloat? {
+        guard posture == .book, let fold else { return nil }
+        return max(0, fold.minX - video.minX)
+    }
+
+    /// The most of the picture that the Auto setting may cut off to fill the screen.
+    static let largestAutoCrop: CGFloat = 0.12
+
+    /// Whether Auto fills the screen with a picture of this shape: only when that cuts off a small
+    /// part of it. Anything more keeps the whole picture, with bars.
+    static func autoFills(container: CGSize, pictureAspect: CGFloat?) -> Bool {
+        guard let pictureAspect, pictureAspect > 0, container.width > 0, container.height > 0 else { return false }
+        let screen = container.width / container.height
+        return 1 - min(screen, pictureAspect) / max(screen, pictureAspect) <= largestAutoCrop
+    }
+}
+
+/// Fills the picture's frame, with the content centered in it. Held like a book, the content is
+/// centered in the left page instead, so a notice never sits on the fold.
+private struct OnePage: ViewModifier {
+    /// The left page's width, or nil when there is no fold to keep clear of.
+    let width: CGFloat?
+    func body(content: Content) -> some View {
+        content
+            .frame(maxWidth: width.map { max(0, $0 - FoldSpread.gutter) } ?? .infinity, maxHeight: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+    }
+}
+
+/// Follows the playing picture's aspect ratio (width over height) so Auto picture scaling only
+/// fills when cropping removes a small portion of the frame.
+@MainActor @Observable final class PictureAspectObserver {
+    private(set) var aspect: CGFloat?
+    @ObservationIgnored private var observation: NSKeyValueObservation?
+    @ObservationIgnored private weak var observedPlayer: AVPlayer?
+
+    func attach(_ player: AVPlayer) {
+        if observedPlayer === player, observation != nil {
+            refresh(from: player)
+            return
+        }
+        stop()
+        observedPlayer = player
+        // KVO can report from any thread; each change hops to the main actor.
+        observation = player.observe(\.currentItem?.presentationSize, options: [.initial, .new]) { @Sendable [weak self] observed, _ in
+            let size = observed.currentItem?.presentationSize ?? .zero
+            Task { @MainActor [weak self] in
+                self?.update(size: size)
+            }
+        }
+        refresh(from: player)
+    }
+
+    func refresh(from player: AVPlayer) {
+        update(size: player.currentItem?.presentationSize ?? .zero)
+    }
+
+    func stop() {
+        observation?.invalidate()
+        observation = nil
+        observedPlayer = nil
+    }
+
+    private func update(size: CGSize) {
+        let next: CGFloat? = size.width > 0 && size.height > 0 ? size.width / size.height : nil
+        if aspect != next { aspect = next }
+    }
 }
 
 /// The picture, drawn by an AVPlayerLayer this view owns. AVPlayerViewController exposes neither
@@ -255,8 +325,8 @@ struct PlayerView: View {
     #endif
     @AppStorage("streamQuality") private var quality = StreamQuality.original.rawValue
     @AppStorage("autoplayNextEpisode") private var autoplayNextEpisode = true
-    /// "fill", "fit", or "auto": fill on a foldable's open screen, whose shape would otherwise
-    /// put bars above and below a widescreen picture; fit everywhere else.
+    /// "fill", "fit", or "auto". Auto fills a foldable's open screen only when that cuts off a
+    /// small part of the picture, and shows the whole picture everywhere else.
     @AppStorage("videoScale") private var videoScale = "auto"
     @AppStorage("playerDialogueBoost") private var dialogueBoostStored = false
     @AppStorage("playerBackgroundAudio") private var backgroundAudioStored = false
@@ -289,6 +359,7 @@ struct PlayerView: View {
     @State private var chromeTask: Task<Void, Never>?
     @State private var scrubbing = false
     @State private var pictureInPicture = PictureInPicture()
+    @State private var pictureAspectObserver = PictureAspectObserver()
     @State private var nowPlaying = VideoNowPlaying()
     @State private var volumeController = SystemVolumeController()
     @State private var trickplayStore = TrickplayStore()
@@ -374,7 +445,7 @@ struct PlayerView: View {
     var body: some View {
         observedStage
             .sheet(isPresented: $showingEpisodes) { episodesSheet }
-            .sheet(isPresented: $showingGroup) { NavigationStack { RemoteSessionsView() } }
+            .sheet(isPresented: $showingGroup) { NavigationStack { RemoteSessionsView() }.clearOfCrease() }
             .sheet(isPresented: $showingOptions) { optionsSheet }
             .persistentSystemOverlays(.hidden)
             .statusBarHidden()
@@ -438,19 +509,21 @@ struct PlayerView: View {
             let insets = safeArea.safeAreaInsets
             GeometryReader { proxy in
                 let stage = PlayerStage.resolve(container: proxy.size, divisions: divisions(in: proxy))
+                let fill = videoScale == "fill" || (
+                    videoScale == "auto" && stage.panel == nil && hasFold(in: proxy)
+                        && PlayerStage.autoFills(container: stage.video.size, pictureAspect: pictureAspectObserver.aspect)
+                )
                 // The picture is always the first child, so a fold or a rotation moves it but never
                 // replaces it: the same layer keeps playing through every posture.
                 ZStack(alignment: .topLeading) {
-                    picture(split: stage.panel != nil, insets: insets,
-                            fill: videoScale == "fill" || (videoScale == "auto" && stage.panel == nil && hasFold(in: proxy)),
-                            size: stage.video.size)
+                    picture(split: stage.panel != nil, insets: insets, endCardPage: stage.leadingPageWidth, fill: fill, size: stage.video.size)
                         .frame(width: stage.video.width, height: stage.video.height)
                         .offset(x: stage.video.minX, y: stage.video.minY)
                     if let panel = stage.panel {
                         tabletopPanel(insets: insets, panelHeight: panel.height)
                             .frame(width: panel.width, height: panel.height)
                             .offset(x: panel.minX, y: panel.minY)
-                        if showsEndCard { endCard.frame(width: proxy.size.width, height: proxy.size.height) }
+                        if showsEndCard { endCard(page: nil).frame(width: proxy.size.width, height: proxy.size.height) }
                     } else {
                         flatAndBookOverlay(stage: stage, insets: insets, size: proxy.size)
                     }
@@ -481,23 +554,33 @@ struct PlayerView: View {
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: showingChaptersDrawer)
         }
         if showingStatsHUD && !showsEndCard {
-            statsOverlayCard(compact: false)
-                .padding(.leading, max(20, insets.leading + 8))
+            let leadingInset = max(20, insets.leading + 8)
+            let statsLimit = stage.leadingPageWidth.map { min(310, max(200, $0 - leadingInset - FoldSpread.gutter)) } ?? 310
+            statsOverlayCard(compact: false, maxWidth: statsLimit)
+                .padding(.leading, leadingInset)
                 .padding(.top, insets.top + (controlsShown ? 74 : 16))
                 .frame(width: size.width, height: size.height, alignment: .topLeading)
                 .transition(.opacity)
         }
         if let toast = autoSkipToast {
-            autoSkipBanner(toast)
-                .padding(.bottom, max(insets.bottom, 16) + (controlsShown ? 104 : 30))
-                .frame(width: size.width, height: size.height, alignment: .bottom)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+            VStack {
+                Spacer(minLength: 0)
+                autoSkipBanner(toast)
+                    .padding(.bottom, max(insets.bottom, 16) + (controlsShown ? 104 : 30))
+            }
+            .modifier(OnePage(width: stage.leadingPageWidth))
+            .frame(width: size.width, height: size.height)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
         }
         if screenLocked && unlockPromptVisible && !showsEndCard && playback.error == nil {
-            unlockPill
-                .padding(.bottom, max(insets.bottom, 20) + 18)
-                .frame(width: size.width, height: size.height, alignment: .bottom)
-                .transition(.scale(scale: 0.94).combined(with: .opacity))
+            VStack {
+                Spacer(minLength: 0)
+                unlockPill
+                    .padding(.bottom, max(insets.bottom, 20) + 18)
+            }
+            .modifier(OnePage(width: stage.leadingPageWidth))
+            .frame(width: size.width, height: size.height)
+            .transition(.scale(scale: 0.94).combined(with: .opacity))
         }
     }
 
@@ -508,6 +591,7 @@ struct PlayerView: View {
                 playback.present(selected)
             }
         }
+        .clearOfCrease()
         .preferredColorScheme(.dark)
         .presentationBackground(Color.reelBackground)
         .environment(seerr)
@@ -521,6 +605,7 @@ struct PlayerView: View {
                 // A small screen, such as iPhone Duo's outer screen, otherwise tucks the bar and Done away on scroll.
                 .toolbarMinimizationBehavior(.never, for: .navigationBar)
         }
+        .clearOfCrease()
         .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [.medium, .large])
         .preferredColorScheme(.dark)
         // Opaque at every height, so the picture never shows through below the content.
@@ -576,6 +661,7 @@ struct PlayerView: View {
         playback.backgroundAudioEnabled = backgroundAudioStored
         playback.applyTextStyleRules(subtitleStyle.textStyleRules())
         refreshAlwaysSkipPreference()
+        pictureAspectObserver.attach(playback.player)
         nowPlaying.begin(playback, back: preferences.rewindSkip(), forward: preferences.forwardSkip())
     }
 
@@ -584,6 +670,7 @@ struct PlayerView: View {
         seekPulseTask?.cancel(); scaleBadgeTask?.cancel()
         edgeHUDTask?.cancel(); unlockPromptTask?.cancel(); autoSkipToastTask?.cancel()
         chromeTask?.cancel(); nowPlaying.end()
+        pictureAspectObserver.stop()
         trickplayStore.cancelAll()
         subtitleCueLoader.reset()
         playback.setNativeSubtitlesSuppressed(false)
@@ -602,6 +689,7 @@ struct PlayerView: View {
 
     private func handlePreparingChange(_ preparing: Bool) {
         if !preparing {
+            pictureAspectObserver.refresh(from: playback.player)
             nowPlaying.describe(playback.activeItem ?? item, on: playback.player)
             playback.applyTextStyleRules(subtitleStyle.textStyleRules())
             if abs(subtitleOffsetSeconds) >= 0.05 {
@@ -643,8 +731,8 @@ struct PlayerView: View {
     // MARK: Picture
 
     /// The video and what belongs to it: the loading and error states, notices, and in the
-    /// flat layouts the end-of-playback card under the controls.
-    private func picture(split: Bool, insets: EdgeInsets, fill: Bool, size: CGSize) -> some View {
+    /// flat and book layouts the end-of-playback card under the controls.
+    private func picture(split: Bool, insets: EdgeInsets, endCardPage: CGFloat?, fill: Bool, size: CGSize) -> some View {
         let detachForBackground = playback.backgroundAudioEnabled && scenePhase == .background && !pictureInPicture.isActive
         let allowPiP = !playback.syncPlayManaged && !playback.backgroundAudioEnabled
         return ZStack {
@@ -663,7 +751,7 @@ struct PlayerView: View {
             }
 
             if audioOnlyCover && !showsEndCard && playback.error == nil {
-                audioOnlyCanvas(split: split)
+                audioOnlyCanvas(split: split, page: endCardPage)
             }
 
             // Conflict-free gesture surface behind all overlay controls:
@@ -750,6 +838,7 @@ struct PlayerView: View {
                     .padding(.top, split ? 16 : max(20, insets.top + 14))
                     Spacer()
                 }
+                .modifier(OnePage(width: endCardPage))
                 .allowsHitTesting(false)
                 .transition(.move(edge: .top).combined(with: .opacity))
             } else if let scaleBadge {
@@ -764,14 +853,17 @@ struct PlayerView: View {
                         .padding(.top, split ? 16 : max(20, insets.top + 14))
                     Spacer()
                 }
+                .modifier(OnePage(width: endCardPage))
                 .allowsHitTesting(false)
                 .transition(.opacity)
             }
             if pictureInPicture.isActive {
-                notice("Playing in picture in picture", systemImage: "pip")
+                notice("Playing in picture in picture", systemImage: "pip").modifier(OnePage(width: endCardPage))
             } else {
                 TimelineView(.periodic(from: .now, by: 1)) { _ in
-                    if playback.player.isExternalPlaybackActive { notice("Playing on AirPlay", systemImage: "airplayvideo") }
+                    if playback.player.isExternalPlaybackActive {
+                        notice("Playing on AirPlay", systemImage: "airplayvideo").modifier(OnePage(width: endCardPage))
+                    }
                 }
             }
             if playback.isBuffering && !playback.preparing && !playback.restartingEnded && playback.error == nil && !showsEndCard {
@@ -781,12 +873,13 @@ struct PlayerView: View {
                     .padding(18)
                     .background(.ultraThinMaterial, in: Circle())
                     .overlay(Circle().strokeBorder(Color.reelHairlineStrong, lineWidth: 1))
+                    .modifier(OnePage(width: endCardPage))
                     .allowsHitTesting(false)
                     .transition(.opacity)
             }
             if playback.preparing || playback.restartingEnded {
                 VStack(spacing: 14) { ProgressView(); Text("Setting the scene…").font(.system(size: 13)).foregroundStyle(Color.reelMuted) }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity).background(.black.opacity(0.8))
+                    .modifier(OnePage(width: endCardPage)).background(.black.opacity(0.8))
             }
             if let error = playback.error {
                 VStack(spacing: 14) {
@@ -796,7 +889,7 @@ struct PlayerView: View {
                     }
                 }
                 .padding(.top, split ? 0 : insets.top + 56)
-                .frame(maxWidth: .infinity, maxHeight: .infinity).background(.black)
+                .modifier(OnePage(width: endCardPage)).background(.black)
             }
             VStack(spacing: 8) {
                 Spacer()
@@ -804,13 +897,14 @@ struct PlayerView: View {
                 if let syncError = playback.syncError { Text(syncError).accessibilityIdentifier("syncError") }
             }
             .font(.callout).foregroundStyle(.orange).multilineTextAlignment(.center)
-            .padding(.horizontal, 24).padding(.bottom, split ? 16 : 140).allowsHitTesting(false)
-            if !split && showsEndCard { endCard }
+            .padding(.horizontal, 24).padding(.bottom, split ? 16 : 140)
+            .modifier(OnePage(width: endCardPage)).allowsHitTesting(false)
+            if !split && showsEndCard { endCard(page: endCardPage) }
         }
         .clipped()
     }
 
-    private func audioOnlyCanvas(split: Bool) -> some View {
+    private func audioOnlyCanvas(split: Bool, page: CGFloat?) -> some View {
         VStack(spacing: split ? 10 : 18) {
             Artwork(item: item.thumbnailItem, backdrop: true, width: 600)
                 .frame(width: split ? 140 : 220, height: split ? 79 : 124)
@@ -847,7 +941,7 @@ struct PlayerView: View {
             }
         }
         .padding(20)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .modifier(OnePage(width: page))
         .background(Color.reelBackground.opacity(0.96))
     }
 
@@ -1199,8 +1293,8 @@ struct PlayerView: View {
                             // Held like a book, the timeline keeps to the transport's page: a thumb
                             // cannot scrub across the fold.
                             let page = stage.controlsPage
-                            let padLeading = page.map { max(leading, $0.minX + 12) } ?? leading
-                            let padTrailing = page.map { max(trailing, stage.video.maxX - $0.maxX + 12) } ?? trailing
+                            let padLeading = page.map { max(leading, $0.minX + FoldSpread.gutter) } ?? leading
+                            let padTrailing = page.map { max(trailing, stage.video.maxX - $0.maxX + FoldSpread.gutter) } ?? trailing
                             VStack(alignment: .leading, spacing: 10) {
                                 if showingChaptersDrawer && hasChapters {
                                     VisualChaptersStrip(
@@ -1365,7 +1459,7 @@ struct PlayerView: View {
         .shadow(color: .black.opacity(0.45), radius: 12, y: 4)
     }
 
-    private func statsOverlayCard(compact: Bool) -> some View {
+    private func statsOverlayCard(compact: Bool, maxWidth: CGFloat = 310) -> some View {
         let snapshot = liveStatsSnapshot ?? PlayerStatsSnapshot.capture(
             player: playback.player,
             source: playback.currentMediaSource,
@@ -1455,7 +1549,7 @@ struct PlayerView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, compact ? 8 : 10)
-        .frame(maxWidth: compact ? .infinity : 310, alignment: .leading)
+        .frame(maxWidth: compact ? .infinity : maxWidth, alignment: .leading)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.reelHairlineStrong, lineWidth: 1))
         .shadow(color: .black.opacity(0.45), radius: 12, y: 4)
@@ -1469,10 +1563,10 @@ struct PlayerView: View {
         if let fold {
             HStack(spacing: 0) {
                 HStack(spacing: 12) { closeButton; titleBlock }
-                    .frame(width: max(0, fold.minX - leading - 8), alignment: .leading)
-                Spacer(minLength: fold.width + 16)
+                    .frame(width: max(0, fold.minX - leading - FoldSpread.gutter), alignment: .leading)
+                Spacer(minLength: fold.width + 2 * FoldSpread.gutter)
                 HStack(spacing: 10) { lockButton; routeButtons; sheetButtons(labels: false) }
-                    .frame(width: max(0, width - fold.maxX - trailing - 8), alignment: .trailing)
+                    .frame(width: max(0, width - fold.maxX - trailing - FoldSpread.gutter), alignment: .trailing)
             }
             .padding(.leading, leading).padding(.trailing, trailing)
         } else {
@@ -1574,6 +1668,7 @@ struct PlayerView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
 
                 transport
+                    .layoutPriority(1)
                     .disabled(screenLocked)
                     .opacity(screenLocked ? 0.35 : 1)
 
@@ -2060,16 +2155,20 @@ struct PlayerView: View {
 
     // MARK: End of playback
 
-    private var endCard: some View {
-        VStack(alignment: .leading, spacing: 18) {
+    /// `page` is the left page's width when the phone is held like a book: the card keeps to it.
+    private func endCard(page: CGFloat?) -> some View {
+        let maxCardWidth = page.map { min(600, max(240, $0 - 64)) } ?? 600
+        let stackNextEpisode = dynamicTypeSize.isAccessibilitySize || (page != nil && maxCardWidth < 360)
+        let thumbWidth: CGFloat = page != nil ? (stackNextEpisode ? min(200, maxCardWidth) : 156) : 200
+        return VStack(alignment: .leading, spacing: 18) {
             Text(playback.syncPlayManaged ? "Watching together" : nextEpisode == nil ? "Finished watching" : "Up next").font(.largeTitle.bold())
             if playback.syncPlayManaged {
                 Text("The next item follows your group’s queue.").foregroundStyle(Color.reelMuted)
                 Button("Group controls") { showingGroup = true }.buttonStyle(PrimaryButton()).accessibilityIdentifier("groupControlsAtEnd")
             } else if let nextEpisode {
-                (dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12)) : AnyLayout(HStackLayout(alignment: .center, spacing: 16))) {
+                (stackNextEpisode ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12)) : AnyLayout(HStackLayout(alignment: .center, spacing: 16))) {
                     Artwork(item: nextEpisode.thumbnailItem, backdrop: true, width: 600)
-                        .frame(width: 200, height: 112).clipShape(RoundedRectangle(cornerRadius: ReelRadius.artwork))
+                        .frame(width: thumbWidth, height: thumbWidth * 9 / 16).clipShape(RoundedRectangle(cornerRadius: ReelRadius.artwork))
                         .overlay(RoundedRectangle(cornerRadius: ReelRadius.artwork).strokeBorder(Color.reelHairlineStrong, lineWidth: 1))
                         .shadow(color: .black.opacity(0.4), radius: 14, y: 6)
                     VStack(alignment: .leading, spacing: 4) {
@@ -2106,7 +2205,7 @@ struct PlayerView: View {
                 Button("Back to your library") { playback.stop(); playback.activeItem = nil }.buttonStyle(QuietButton())
             }
         }
-        .frame(maxWidth: 600, alignment: .leading).padding(32)
+        .frame(maxWidth: maxCardWidth, alignment: .leading).padding(32)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
         .background(LinearGradient(colors: [.black.opacity(0.55), .black.opacity(0.94)], startPoint: .top, endPoint: .bottom))
     }
@@ -2222,6 +2321,14 @@ struct PlayerView: View {
                 ForEach([15, 30, 45, 60], id: \.self) { minutes in Button("\(minutes) minutes") { playback.setSleepTimer(minutes: minutes) } }
             } label: { OptionChip(title: playback.sleepDeadline == nil ? "Sleep timer" : "Timer on", systemImage: "moon.zzz") }
                 .accessibilityIdentifier("sleepTimer")
+            Menu {
+                Picker("Picture", selection: $videoScale) {
+                    Text("Auto").tag("auto")
+                    Text("Whole picture").tag("fit")
+                    Text("Fill the screen").tag("fill")
+                }
+            } label: { OptionChip(title: "Picture", systemImage: "aspectratio", value: videoScale == "fill" ? "Fill" : videoScale == "fit" ? "Whole" : "Auto") }
+                .accessibilityIdentifier("playerPicture")
             if let chapters = item.Chapters, !chapters.isEmpty {
                 Menu {
                     ForEach(Array(chapters.enumerated()), id: \.offset) { index, chapter in

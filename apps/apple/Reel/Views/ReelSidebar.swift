@@ -59,7 +59,7 @@ struct ReelSidebar: View {
         .overlay(alignment: .trailing) { Rectangle().fill(Color.reelHairline).frame(width: 1).ignoresSafeArea() }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("reelSidebar")
-        .sheet(isPresented: $showingServers) { NavigationStack { ServersView() } }
+        .sheet(isPresented: $showingServers) { NavigationStack { ServersView() }.clearOfCrease() }
     }
 
     /// Looks like a search field and opens Search, where the real field takes the keyboard.

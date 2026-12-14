@@ -54,7 +54,8 @@ struct HomeView: View {
             let wide = spread != nil || AdaptiveLayout.homeBand(horizontalSizeClass, accessibility: dynamicTypeSize.isAccessibilitySize, width: geometry.size.width)
             // On a spread the margins follow the page, not the whole screen.
             let margin = AdaptiveLayout.margin(regular: wide, width: spread?.leadingWidth ?? geometry.size.width)
-            let band = geometry.safeAreaInsets.top + bandHeight(geometry.size, wide: wide)
+            let band = geometry.safeAreaInsets.top + Self.bandHeight(for: geometry.size, wide: wide, spread: spread)
+            let compactFlatHero = wide && spread == nil && geometry.size.height < 700
             // The page spans the screen's side insets, such as the strip beside a foldable's screen,
             // so art and rows run to the edge; words and controls are inset by the larger of the
             // page's own insets and the screen's.
@@ -65,8 +66,9 @@ struct HomeView: View {
             // clock and the tab bar. Rows stop at the strip there, as on every other screen, so the
             // clock never sits on artwork; landscape phones keep rows running to the edge.
             let strip = geometry.size.height > geometry.size.width ? trail : 0
+            let noticeLimit = spread.map { max(0, geometry.safeAreaInsets.leading + $0.leadingWidth - FoldSpread.gutter) }
             Group {
-                if loading && data.isEmpty { HomeSkeleton(wide: wide, margin: margin, top: geometry.safeAreaInsets.top, height: band) }
+                if loading && data.isEmpty { HomeSkeleton(wide: wide, margin: margin, top: geometry.safeAreaInsets.top, height: band, page: spread.map { $0.leadingWidth - FoldSpread.gutter }) }
                 else if let error, data.isEmpty {
                     ScrollView {
                         FailureView(message: error) { refresh() }
@@ -83,24 +85,31 @@ struct HomeView: View {
                 }
                 else {
                     ScrollView {
-                        VStack(alignment: .leading, spacing: wide ? 32 : 24) {
+                        VStack(alignment: .leading, spacing: compactFlatHero ? 24 : wide ? 32 : 24) {
                             featuredBand(geometry, spread: spread, wide: wide, margin: margin, height: band, lead: lead, trail: trail, full: full)
                             if session.api?.isSimulatorPreview == true {
                                 Label("History and library changes are off for this server in this build.", systemImage: "eye.slash")
                                     .font(.caption).foregroundStyle(Color.reelMuted)
-                                    .padding(.leading, margin + lead).padding(.trailing, margin + trail)
+                                    .padding(.leading, margin + lead).padding(.trailing, spread != nil ? 0 : margin + trail)
+                                    .frame(maxWidth: noticeLimit ?? .infinity, alignment: .leading)
                             }
                             if let error {
                                 HStack(spacing: 12) {
                                     Label(error, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(Color.reelMuted)
                                     Spacer()
                                     Button("Retry") { refresh() }.font(.subheadline.weight(.semibold)).frame(minHeight: 44).disabled(loading).accessibilityIdentifier("homeRetry")
-                                }.padding(.leading, margin + lead).padding(.trailing, margin + trail)
+                                }
+                                .padding(.leading, margin + lead).padding(.trailing, spread != nil ? 0 : margin + trail)
+                                .frame(maxWidth: noticeLimit ?? .infinity, alignment: .leading)
                             }
-                            // Rows scroll under a foldable's tab strip; each one's last card can still
-                            // scroll clear of it.
-                            rows(width: geometry.size.width, margin: margin, wide: wide, lead: lead, trail: trail - strip)
-                                .frame(width: full - strip, alignment: .leading).clipped()
+                            // Held like a book, each page keeps its own shelves clear of the crease.
+                            // Opened flat, rows span the whole inner screen and scroll under a side strip.
+                            if let spread {
+                                spreadRows(spread, inset: geometry.safeAreaInsets.leading, width: full - strip, margin: margin, lead: lead, trail: trail - strip)
+                            } else {
+                                rows(width: geometry.size.width, margin: margin, wide: wide, lead: lead, trail: trail - strip)
+                                    .frame(width: full - strip, alignment: .leading).clipped()
+                            }
                         }
                         .padding(.bottom, 36)
                     }
@@ -163,7 +172,7 @@ struct HomeView: View {
         // A plain push: a zoom transition's swipe-down dismissal would take over
         // the pull-to-refresh and stretching artwork on Details.
         .navigationDestination(for: MediaItem.self) { DetailView(item: $0) }
-        .sheet(isPresented: $showingLayoutEditor) { HomeLayoutEditorView() }
+        .sheet(isPresented: $showingLayoutEditor) { HomeLayoutEditorView().clearOfCrease() }
         .onAppear { isVisible = true; refresh() }
         .onDisappear { isVisible = false; cancelRefresh() }
         .task(id: "\(session.revision)|\(seerr?.revision ?? 0)|\(isVisible)") {
@@ -196,8 +205,15 @@ struct HomeView: View {
     }
 
     /// Height of the featured band below the top safe area.
-    private func bandHeight(_ size: CGSize, wide: Bool) -> CGFloat {
-        if wide { return min(560, max(340, size.width * 0.42), size.height * 0.64) }
+    static func bandHeight(for size: CGSize, wide: Bool, spread: FoldSpread?) -> CGFloat {
+        if wide {
+            // On short landscape flat screens (such as open flat iPhone Duo), keep the hero tight
+            // enough that the first shelf sits clearly in view right below it without scrolling.
+            if spread == nil && size.height < 700 {
+                return min(340, max(280, size.height * 0.48))
+            }
+            return min(560, max(340, size.width * 0.42), size.height * 0.64)
+        }
         // A phone shows the band and the first row's heading; a short outer screen keeps a row in view.
         return min(max(400, size.width * 1.1), size.height * 0.64)
     }
@@ -205,11 +221,15 @@ struct HomeView: View {
     // MARK: Featured band
 
     /// The featured title as a full-bleed band that runs under the navigation bar, with the category
-    /// pills at its top and the selector under its buttons. On an open foldable the artwork spans
-    /// both pages while every word and control stays on the left one.
+    /// pills at its top and the selector under its buttons. On an open foldable in book posture the
+    /// artwork spans both pages while every word and control stays 16 points clear of the crease.
     private func featuredBand(_ geometry: GeometryProxy, spread: FoldSpread?, wide: Bool, margin: CGFloat, height: CGFloat, lead: CGFloat, trail: CGFloat, full: CGFloat) -> some View {
         let top = geometry.safeAreaInsets.top
-        let page = spread?.leadingWidth ?? geometry.size.width
+        let inset = geometry.safeAreaInsets.leading
+        let leftPageLimit = spread.map { max(0, inset + $0.leadingWidth - FoldSpread.gutter) }
+        let heroTextWidth = leftPageLimit.map { max(0, $0 - margin - lead) } ?? max(0, geometry.size.width - margin * 2)
+        let selectorMaxWidth = leftPageLimit.map { max(44, $0 - (margin - 6 + lead)) } ?? max(44, geometry.size.width - margin * 2)
+        let compactBand = wide && spread == nil && geometry.size.height < 700
         let item = featuredItem
         let stretch = reduceMotion ? 0 : min(240, max(0, pull))
         return VStack(alignment: .leading, spacing: 0) {
@@ -218,12 +238,13 @@ struct HomeView: View {
                 // the horizontal category pills or feature selector never flips the hero.
                 VStack(alignment: .leading, spacing: 0) {
                     HeroDetails(item: item, wide: wide, roomy: spread == nil && geometry.size.width >= AdaptiveLayout.roomyWidth)
-                        .frame(maxWidth: wide ? min(560, page - margin * 2) : .infinity, alignment: .leading)
-                        .padding(.leading, margin + lead).padding(.trailing, margin + trail)
+                        .frame(maxWidth: wide ? min(560, heroTextWidth) : .infinity, alignment: .leading)
+                        .padding(.leading, margin + lead)
+                        .padding(.trailing, spread != nil ? 0 : margin + trail)
                 }
-                .padding(.top, top + 8 + categoryHeight + (wide ? 40 : 24))
+                .padding(.top, top + 8 + categoryHeight + (compactBand ? 18 : wide ? 40 : 24))
                 .frame(width: full, alignment: .leading)
-                .frame(minHeight: max(0, height - (featured.count > 1 ? (wide ? 58 : 52) : 0)), alignment: .bottom)
+                .frame(minHeight: max(0, height - (featured.count > 1 ? (compactBand ? 48 : wide ? 58 : 52) : 0)), alignment: .bottom)
                 .contentShape(Rectangle())
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 28)
@@ -243,7 +264,9 @@ struct HomeView: View {
                 if featured.count > 1 {
                     // Each segment's 44 point target is wider than its mark; this lines the first
                     // mark up with the text above it.
-                    featureSelector(maxWidth: page - margin * 2).padding(.leading, margin - 6 + lead).padding(.top, wide ? 14 : 8)
+                    featureSelector(maxWidth: selectorMaxWidth)
+                        .padding(.leading, margin - 6 + lead)
+                        .padding(.top, compactBand ? 6 : wide ? 14 : 8)
                 }
             }
         }
@@ -252,7 +275,10 @@ struct HomeView: View {
         .frame(width: full, alignment: .leading)
         .frame(minHeight: item == nil ? 0 : height, alignment: .bottom)
         .overlay(alignment: .topLeading) {
-            categories(margin: margin + lead).frame(width: page + lead, alignment: .leading).padding(.top, top + 8)
+            categories(leading: margin + lead, trailing: spread != nil ? 0 : margin + trail)
+                .frame(width: leftPageLimit ?? full, alignment: .leading)
+                .clipped()
+                .padding(.top, top + 8)
         }
         .background {
             if let item {
@@ -270,7 +296,7 @@ struct HomeView: View {
         .animation(reduceMotion ? nil : .easeOut(duration: 0.24), value: item?.id)
     }
 
-    private func categories(margin: CGFloat) -> some View {
+    private func categories(leading: CGFloat, trailing: CGFloat) -> some View {
         ScrollView(.horizontal) {
             HStack(spacing: 8) {
                 ForEach(["For you", "Movies", "Series"], id: \.self) { name in
@@ -294,7 +320,8 @@ struct HomeView: View {
                 }
             }
         }
-        .contentMargins(.horizontal, margin, for: .scrollContent)
+        .contentMargins(.leading, leading, for: .scrollContent)
+        .contentMargins(.trailing, trailing, for: .scrollContent)
         .scrollIndicators(.hidden)
     }
 
@@ -321,34 +348,140 @@ struct HomeView: View {
 
     // MARK: Rows
 
-    /// `lead` and `trail` are the side insets from the screen's edges; the rows themselves span them.
-    @ViewBuilder private func rows(width: CGFloat, margin: CGFloat, wide: Bool, lead: CGFloat, trail: CGFloat) -> some View {
+    /// Card widths for a shelf that scrolls inside one page of a spread: three posters or two
+    /// wide cards fill the page exactly, so at rest no card is cut off beside the crease.
+    struct CardFit: Equatable {
+        static let spacing: CGFloat = 14
+        let poster: CGFloat
+        let landscape: CGFloat
+        /// `page` is the width cards have, from the shelf's leading margin to the page's edge.
+        init(page: CGFloat) {
+            poster = max(96, (page - 2 * Self.spacing) / 3)
+            landscape = max(160, (page - Self.spacing) / 2)
+        }
+    }
+
+    private enum HomeRowEntry: Identifiable {
+        case builtIn(HomeShelfID)
+        case pinned(PinnedSmartShelf)
+        case emptyHiddenNotice
+
+        var id: String {
+            switch self {
+            case .builtIn(let shelf): "builtin-\(shelf.rawValue)"
+            case .pinned(let pin): "pinned-\(pin.id)"
+            case .emptyHiddenNotice: "empty-hidden"
+            }
+        }
+    }
+
+    private var filteredSeerrTrending: [SeerrTitle] {
+        seerrTrending.filter { title in
+            switch category {
+            case "Movies": return title.kind == .movie
+            case "Series": return title.kind == .tv
+            default: return true
+            }
+        }
+    }
+
+    private var activeHomeRows: [HomeRowEntry] {
         let config = homeConfig
         let seerrConnected = seerr?.isConnected == true
         let visibleShelves = config.visibleShelfIDs(seerrConnected: seerrConnected)
         let visiblePinned = config.homePinnedShelves.filter { pinMatchesCategory($0) }
-        VStack(alignment: .leading, spacing: wide ? 32 : 24) {
-            ForEach(visibleShelves) { shelfID in
-                builtInShelf(shelfID, width: width, margin: margin, wide: wide, lead: lead, trail: trail)
-            }
-            ForEach(visiblePinned) { pin in
-                pinnedShelfRow(pin, items: pinnedItems[pin.id] ?? [], width: width, margin: margin, wide: wide, lead: lead, trail: trail)
-            }
-            if visibleShelves.isEmpty && visiblePinned.isEmpty {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("All Home shelves are hidden.")
-                        .font(.headline)
-                        .foregroundStyle(Color.reelText)
-                    Button("Customize Home") {
-                        ReelHaptics.light()
-                        showingLayoutEditor = true
-                    }
-                    .buttonStyle(QuietButton())
-                    .accessibilityIdentifier("homeEmptyCustomize")
+        var entries: [HomeRowEntry] = []
+        for shelfID in visibleShelves {
+            switch shelfID {
+            case .continueWatching:
+                if !data.resume.isEmpty { entries.append(.builtIn(shelfID)) }
+            case .upNext:
+                if category != "Movies", !data.next.isEmpty { entries.append(.builtIn(shelfID)) }
+            case .recentMovies:
+                if category != "Series", !data.movies.isEmpty { entries.append(.builtIn(shelfID)) }
+            case .recentSeries:
+                if category != "Movies", !data.shows.isEmpty { entries.append(.builtIn(shelfID)) }
+            case .newEpisodes:
+                if category != "Movies", (loading && data.episodes.isEmpty) || !data.episodes.isEmpty {
+                    entries.append(.builtIn(shelfID))
                 }
-                .padding(.leading, margin + lead)
-                .padding(.trailing, margin + trail)
+            case .seerrTrending:
+                if seerr?.api != nil, seerr?.connection?.user != nil, !filteredSeerrTrending.isEmpty {
+                    entries.append(.builtIn(shelfID))
+                }
+            case .seerrRequests:
+                if seerr?.api != nil, seerr?.connection?.user != nil, !seerrRequests.isEmpty {
+                    entries.append(.builtIn(shelfID))
+                }
             }
+        }
+        for pin in visiblePinned where !(pinnedItems[pin.id] ?? []).isEmpty {
+            entries.append(.pinned(pin))
+        }
+        if visibleShelves.isEmpty && visiblePinned.isEmpty {
+            entries.append(.emptyHiddenNotice)
+        }
+        return entries
+    }
+
+    /// `lead` and `trail` are the side insets from the screen's edges; the rows themselves span them.
+    private func rows(width: CGFloat, margin: CGFloat, wide: Bool, lead: CGFloat, trail: CGFloat, fit: CardFit? = nil) -> some View {
+        let entries = activeHomeRows
+        return VStack(alignment: .leading, spacing: wide ? 32 : 24) {
+            ForEach(entries) { entry in
+                rowEntry(entry, width: width, margin: margin, wide: wide, lead: lead, trail: trail, fit: fit)
+            }
+        }
+    }
+
+    /// Held like a book, each page keeps its own shelves, side by side, and each shelf scrolls
+    /// inside its page: a card is clipped 16 points short of the crease, never carried across it.
+    /// `width` is the row area's width from the screen's leading edge; `inset` is where the page's
+    /// own coordinates start within it.
+    private func spreadRows(_ spread: FoldSpread, inset: CGFloat, width: CGFloat, margin: CGFloat, lead: CGFloat, trail: CGFloat) -> some View {
+        let leftWidth = max(0, inset + spread.leadingWidth - FoldSpread.gutter)
+        let rightStart = inset + spread.trailingStart + FoldSpread.gutter
+        let rightWidth = max(0, width - rightStart)
+        let fit = CardFit(page: leftWidth - margin - lead)
+        let entries = activeHomeRows
+        return VStack(alignment: .leading, spacing: 32) {
+            ForEach(Array(stride(from: 0, to: entries.count, by: 2)), id: \.self) { index in
+                HStack(alignment: .top, spacing: 0) {
+                    rowEntry(entries[index], width: leftWidth, margin: margin, wide: true, lead: lead, trail: 0, fit: fit)
+                        .frame(width: leftWidth, alignment: .leading)
+                        .clipped()
+                    Color.clear.frame(width: max(0, rightStart - leftWidth), height: 1)
+                    if index + 1 < entries.count {
+                        rowEntry(entries[index + 1], width: rightWidth, margin: FoldSpread.gutter, wide: true, lead: 0, trail: trail, fit: fit)
+                            .frame(width: rightWidth, alignment: .leading)
+                            .clipped()
+                    }
+                }
+            }
+        }
+        .frame(width: width, alignment: .leading)
+    }
+
+    @ViewBuilder private func rowEntry(_ entry: HomeRowEntry, width: CGFloat, margin: CGFloat, wide: Bool, lead: CGFloat, trail: CGFloat, fit: CardFit?) -> some View {
+        switch entry {
+        case .builtIn(let shelfID):
+            builtInShelf(shelfID, width: width, margin: margin, wide: wide, lead: lead, trail: trail, fit: fit)
+        case .pinned(let pin):
+            pinnedShelfRow(pin, items: pinnedItems[pin.id] ?? [], width: width, margin: margin, wide: wide, lead: lead, trail: trail, fit: fit)
+        case .emptyHiddenNotice:
+            VStack(alignment: .leading, spacing: 12) {
+                Text("All Home shelves are hidden.")
+                    .font(.headline)
+                    .foregroundStyle(Color.reelText)
+                Button("Customize Home") {
+                    ReelHaptics.light()
+                    showingLayoutEditor = true
+                }
+                .buttonStyle(QuietButton())
+                .accessibilityIdentifier("homeEmptyCustomize")
+            }
+            .padding(.leading, margin + lead)
+            .padding(.trailing, margin + trail)
         }
     }
 
@@ -360,13 +493,13 @@ struct HomeView: View {
         }
     }
 
-    @ViewBuilder private func builtInShelf(_ kind: HomeShelfID, width: CGFloat, margin: CGFloat, wide: Bool, lead: CGFloat, trail: CGFloat) -> some View {
+    @ViewBuilder private func builtInShelf(_ kind: HomeShelfID, width: CGFloat, margin: CGFloat, wide: Bool, lead: CGFloat, trail: CGFloat, fit: CardFit? = nil) -> some View {
         switch kind {
         case .continueWatching:
             if !data.resume.isEmpty {
                 shelf(title: kind.title, margin: margin, lead: lead, trail: trail) {
                     ForEach(data.resume) { item in
-                        Button { ReelHaptics.light(); playback.present(item) } label: { ResumeCard(item: item, width: landscapeWidth(width, margin: margin, wide: wide)) }
+                        Button { ReelHaptics.light(); playback.present(item) } label: { ResumeCard(item: item, width: fit?.landscape ?? landscapeWidth(width, margin: margin, wide: wide)) }
                             .buttonStyle(ReelCardButtonStyle())
                             .mediaCardQuickActions(for: item)
                             .accessibilityIdentifier("resume-\(item.id)")
@@ -375,44 +508,37 @@ struct HomeView: View {
             }
         case .upNext:
             if category != "Movies" {
-                row(kind.title, items: data.next, key: "next", width: width, margin: margin, wide: wide, lead: lead, trail: trail)
+                row(kind.title, items: data.next, key: "next", width: width, margin: margin, wide: wide, lead: lead, trail: trail, fit: fit)
             }
         case .recentMovies:
             if category != "Series" {
-                row(kind.title, items: data.movies, key: "movies", filter: "Movies", width: width, margin: margin, wide: wide, lead: lead, trail: trail)
+                row(kind.title, items: data.movies, key: "movies", filter: "Movies", width: width, margin: margin, wide: wide, lead: lead, trail: trail, fit: fit)
             }
         case .recentSeries:
             if category != "Movies" {
-                row(kind.title, items: data.shows, key: "shows", filter: "Series", width: width, margin: margin, wide: wide, lead: lead, trail: trail)
+                row(kind.title, items: data.shows, key: "shows", filter: "Series", width: width, margin: margin, wide: wide, lead: lead, trail: trail, fit: fit)
             }
         case .newEpisodes:
             if category != "Movies", loading && data.episodes.isEmpty {
                 VStack(alignment: .leading, spacing: 14) {
                     Text(kind.title).font(.title3.weight(.bold)).tracking(-0.3)
                         .padding(.leading, margin + lead).padding(.trailing, margin + trail)
-                    SkeletonRow(count: 3, width: landscapeWidth(width, margin: margin, wide: wide), aspect: 9 / 16)
+                    SkeletonRow(count: 3, width: fit?.landscape ?? landscapeWidth(width, margin: margin, wide: wide), aspect: 9 / 16)
                         .padding(.leading, margin + lead).padding(.trailing, margin + trail)
                 }.accessibilityElement().accessibilityLabel("Loading new episodes")
-            }
-            if category != "Movies" {
-                row(kind.title, items: data.episodes, key: "episodes", filter: "Episodes", width: width, margin: margin, wide: wide, lead: lead, trail: trail)
+            } else if category != "Movies" {
+                row(kind.title, items: data.episodes, key: "episodes", filter: "Episodes", width: width, margin: margin, wide: wide, lead: lead, trail: trail, fit: fit)
             }
         case .seerrTrending:
-            seerrTrendingShelf(width: width, margin: margin, wide: wide, lead: lead, trail: trail)
+            seerrTrendingShelf(width: width, margin: margin, wide: wide, lead: lead, trail: trail, fit: fit)
         case .seerrRequests:
-            seerrActiveRequestsShelf(width: width, margin: margin, wide: wide, lead: lead, trail: trail)
+            seerrActiveRequestsShelf(width: width, margin: margin, wide: wide, lead: lead, trail: trail, fit: fit)
         }
     }
 
-    @ViewBuilder private func seerrTrendingShelf(width: CGFloat, margin: CGFloat, wide: Bool, lead: CGFloat, trail: CGFloat) -> some View {
+    @ViewBuilder private func seerrTrendingShelf(width: CGFloat, margin: CGFloat, wide: Bool, lead: CGFloat, trail: CGFloat, fit: CardFit? = nil) -> some View {
         if let api = seerr?.api, let user = seerr?.connection?.user {
-            let filtered = seerrTrending.filter { title in
-                switch category {
-                case "Movies": return title.kind == .movie
-                case "Series": return title.kind == .tv
-                default: return true
-                }
-            }
+            let filtered = filteredSeerrTrending
             if !filtered.isEmpty {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(spacing: 6) {
@@ -442,7 +568,7 @@ struct HomeView: View {
                                     SeerrPosterCard(
                                         title: title,
                                         accountID: session.account?.id ?? "",
-                                        width: posterWidth(width, margin: margin, wide: wide)
+                                        width: fit?.poster ?? posterWidth(width, margin: margin, wide: wide)
                                     )
                                 }
                                 .buttonStyle(ReelCardButtonStyle())
@@ -461,9 +587,9 @@ struct HomeView: View {
         }
     }
 
-    @ViewBuilder private func seerrActiveRequestsShelf(width: CGFloat, margin: CGFloat, wide: Bool, lead: CGFloat, trail: CGFloat) -> some View {
+    @ViewBuilder private func seerrActiveRequestsShelf(width: CGFloat, margin: CGFloat, wide: Bool, lead: CGFloat, trail: CGFloat, fit: CardFit? = nil) -> some View {
         if let api = seerr?.api, let user = seerr?.connection?.user, !seerrRequests.isEmpty {
-            let cardWidth = landscapeWidth(width, margin: margin, wide: wide)
+            let cardWidth = fit?.landscape ?? landscapeWidth(width, margin: margin, wide: wide)
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 6) {
                     Image(systemName: "arrow.down.circle")
@@ -512,10 +638,11 @@ struct HomeView: View {
     private func seerrRequestHomeCard(request: SeerrRequest, title: SeerrTitle?, width: CGFloat) -> some View {
         let badge = SeerrStatusPalette.requestBadge(for: request)
         let downloads = request.media?.activeDownloads ?? []
+        let compact = width < 220
         return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 12) {
+            HStack(spacing: compact ? 10 : 12) {
                 SeerrArtwork(path: title?.posterPath, accountID: session.account?.id ?? "")
-                    .frame(width: 52, height: 78)
+                    .frame(width: compact ? 44 : 52, height: compact ? 66 : 78)
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 VStack(alignment: .leading, spacing: 6) {
                     Text(title?.displayTitle ?? "\(request.kind?.label ?? "Media") request #\(request.id)")
@@ -547,7 +674,7 @@ struct HomeView: View {
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.reelHairline, lineWidth: 1))
     }
 
-    @ViewBuilder private func pinnedShelfRow(_ pin: PinnedSmartShelf, items: [MediaItem], width: CGFloat, margin: CGFloat, wide: Bool, lead: CGFloat, trail: CGFloat) -> some View {
+    @ViewBuilder private func pinnedShelfRow(_ pin: PinnedSmartShelf, items: [MediaItem], width: CGFloat, margin: CGFloat, wide: Bool, lead: CGFloat, trail: CGFloat, fit: CardFit? = nil) -> some View {
         if !items.isEmpty {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 8) {
@@ -575,8 +702,8 @@ struct HomeView: View {
                                 if item.isContainer { LibraryView(mode: .library, parent: item) }
                                 else { DetailView(item: item) }
                             } label: {
-                                if item.Type == "Episode" { EpisodeCard(item: item, width: landscapeWidth(width, margin: margin, wide: wide)) }
-                                else { PosterCard(item: item, width: posterWidth(width, margin: margin, wide: wide)) }
+                                if item.Type == "Episode" { EpisodeCard(item: item, width: fit?.landscape ?? landscapeWidth(width, margin: margin, wide: wide)) }
+                                else { PosterCard(item: item, width: fit?.poster ?? posterWidth(width, margin: margin, wide: wide)) }
                             }
                             .buttonStyle(ReelCardButtonStyle())
                             .mediaCardQuickActions(for: item)
@@ -775,7 +902,7 @@ struct HomeView: View {
         }
     }
 
-    @ViewBuilder private func row(_ title: String, items: [MediaItem], key: String, filter: String? = nil, width: CGFloat, margin: CGFloat, wide: Bool, lead: CGFloat, trail: CGFloat) -> some View {
+    @ViewBuilder private func row(_ title: String, items: [MediaItem], key: String, filter: String? = nil, width: CGFloat, margin: CGFloat, wide: Bool, lead: CGFloat, trail: CGFloat, fit: CardFit? = nil) -> some View {
         if !items.isEmpty {
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
@@ -792,8 +919,8 @@ struct HomeView: View {
                     LazyHStack(alignment: .top, spacing: 14) {
                         ForEach(items) { item in
                             NavigationLink(value: item) {
-                                if item.Type == "Episode" { EpisodeCard(item: item, width: landscapeWidth(width, margin: margin, wide: wide)) }
-                                else { PosterCard(item: item, width: posterWidth(width, margin: margin, wide: wide)) }
+                                if item.Type == "Episode" { EpisodeCard(item: item, width: fit?.landscape ?? landscapeWidth(width, margin: margin, wide: wide)) }
+                                else { PosterCard(item: item, width: fit?.poster ?? posterWidth(width, margin: margin, wide: wide)) }
                             }
                             .buttonStyle(ReelCardButtonStyle())
                             .mediaCardQuickActions(for: item)
@@ -927,28 +1054,41 @@ struct HomeSkeleton: View {
     var margin: CGFloat = 20
     var top: CGFloat = 0
     var height: CGFloat = 460
+    /// The left page's usable width when the phone is held like a book.
+    var page: CGFloat?
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 VStack(alignment: .leading, spacing: 12) {
-                    RoundedRectangle(cornerRadius: 4).fill(Color.reelSurfaceRaised).frame(width: wide ? 320 : 220, height: 30)
+                    RoundedRectangle(cornerRadius: 4).fill(Color.reelSurfaceRaised).frame(width: wide ? min(320, max(160, (page ?? 360) - margin * 2)) : 220, height: 30)
                     RoundedRectangle(cornerRadius: 4).fill(Color.reelSurfaceRaised).frame(width: 160, height: 14)
                     HStack(spacing: 10) {
                         ForEach(0..<2, id: \.self) { _ in
                             RoundedRectangle(cornerRadius: ReelRadius.control).fill(Color.reelSurfaceRaised).frame(maxWidth: wide ? 140 : .infinity).frame(height: 50)
                         }
-                    }.frame(maxWidth: wide ? 300 : .infinity, alignment: .leading).padding(.top, 8)
+                    }.frame(maxWidth: wide ? min(300, max(180, (page ?? 360) - margin * 2)) : .infinity, alignment: .leading).padding(.top, 8)
                 }
                 .padding(.horizontal, margin).padding(.bottom, wide ? 28 : 12)
-                .frame(maxWidth: .infinity, minHeight: height, alignment: .bottomLeading)
+                .frame(maxWidth: page ?? .infinity, minHeight: height, alignment: .bottomLeading)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .overlay(alignment: .topLeading) {
                     HStack(spacing: 8) { ForEach([88, 76, 72], id: \.self) { Capsule().fill(Color.reelSurfaceRaised).frame(width: CGFloat($0), height: 44) } }
                         .padding(.horizontal, margin).padding(.top, top + 8)
+                        .frame(maxWidth: page ?? .infinity, alignment: .topLeading)
+                        .clipped()
                 }
                 .background(LinearGradient(colors: [Color.reelSurface, Color.reelBackground], startPoint: .top, endPoint: .bottom))
                 .modifier(ReelShimmer())
                 RoundedRectangle(cornerRadius: 4).fill(Color.reelSurface).frame(width: 160, height: 18).padding(.horizontal, margin).modifier(ReelShimmer())
-                SkeletonRow(count: 5, width: wide ? 168 : 140).padding(.horizontal, margin)
+                if let page {
+                    // Held like a book: as many placeholders as the left page's first shelf will show.
+                    SkeletonRow(count: 3, width: HomeView.CardFit(page: page - margin).poster)
+                        .padding(.leading, margin)
+                        .frame(width: page, alignment: .leading)
+                        .clipped()
+                } else {
+                    SkeletonRow(count: 5, width: wide ? 168 : 140).padding(.horizontal, margin)
+                }
             }
         }
         .ignoresSafeArea(edges: .top)

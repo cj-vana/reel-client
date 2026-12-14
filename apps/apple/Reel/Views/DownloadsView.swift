@@ -147,7 +147,7 @@ struct DownloadsView: View {
                     }.buttonStyle(PrimaryButton()).frame(maxWidth: 280).accessibilityIdentifier("downloadsBrowseLibrary")
                 }
                 .frame(maxWidth: 400).padding(.horizontal, 24).padding(.vertical, 32)
-                .frame(width: spread?.leadingWidth)
+                .frame(width: spread.map { max(0, $0.leadingWidth - FoldSpread.gutter) })
                 .frame(minHeight: geometry.size.height)
                 .frame(maxWidth: .infinity, alignment: spread == nil ? .center : .leading)
             }

@@ -48,7 +48,7 @@ struct ConnectView: View {
                     try await session.accept(account, localServer: parsedLocal, backend: backend)
                     if addingServer { dismiss() }
                 }
-            }
+            }.clearOfCrease()
         }
         .onChange(of: server) { _, _ in error = nil }
         .onChange(of: localServer) { _, newValue in
