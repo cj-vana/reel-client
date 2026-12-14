@@ -348,6 +348,8 @@ html:not([data-layout="tv"]) .player-header {
 .pro-subtitle-row > div { min-width: 0; display: grid; gap: 2px; }
 .pro-subtitle-row strong { font-size: .8125rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pro-subtitle-row small { color: var(--text-2); font-size: .75rem; }
+.pro-seerr-issue-form { display: grid; gap: 8px; }
+.pro-seerr-issue-form input { width: 100%; min-width: 0; min-height: 40px; padding: 0 12px; border: 1px solid var(--hairline); border-radius: var(--radius-control); background: var(--raised-2); color: var(--text); font-size: .875rem; }
 
 .player-shortcuts-modal {
   position: absolute;
