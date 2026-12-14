@@ -1,11 +1,56 @@
 import Foundation
+import Network
 import Observation
 import Security
 
 struct AccountVault: Codable, Equatable, Sendable {
     var accounts: [Account] = []
     var activeID: String?
+    var localServers: [String: URL] = [:]
+    var backends: [String: ServerBackend] = [:]
     var active: Account? { accounts.first { $0.id == activeID } }
+
+    init(accounts: [Account] = [], activeID: String? = nil, localServers: [String: URL] = [:], backends: [String: ServerBackend] = [:]) {
+        self.accounts = accounts
+        self.activeID = activeID
+        self.localServers = localServers
+        self.backends = backends
+    }
+
+    private enum CodingKeys: String, CodingKey { case accounts, activeID, localServers, backends }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        accounts = try container.decode([Account].self, forKey: .accounts)
+        activeID = try container.decodeIfPresent(String.self, forKey: .activeID)
+        let validIDs = Set(accounts.map(\.id))
+        let decodedLocals = try container.decodeIfPresent([String: URL].self, forKey: .localServers) ?? [:]
+        localServers = decodedLocals.filter { validIDs.contains($0.key) }
+        let decodedBackends = try container.decodeIfPresent([String: ServerBackend].self, forKey: .backends) ?? [:]
+        backends = decodedBackends.filter { validIDs.contains($0.key) && $0.value != .jellyfin }
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(accounts, forKey: .accounts)
+        try container.encodeIfPresent(activeID, forKey: .activeID)
+        if !localServers.isEmpty { try container.encode(localServers, forKey: .localServers) }
+        let nonDefaultBackends = backends.filter { $0.value != .jellyfin }
+        if !nonDefaultBackends.isEmpty { try container.encode(nonDefaultBackends, forKey: .backends) }
+    }
+
+    func localServer(for id: String) -> URL? { localServers[id] }
+    mutating func setLocalServer(_ url: URL?, for id: String) {
+        guard accounts.contains(where: { $0.id == id }) else { return }
+        if let url { localServers[id] = url }
+        else { localServers.removeValue(forKey: id) }
+    }
+    func backend(for id: String) -> ServerBackend { backends[id] ?? .jellyfin }
+    mutating func setBackend(_ backend: ServerBackend, for id: String) {
+        guard accounts.contains(where: { $0.id == id }) else { return }
+        if backend == .jellyfin { backends.removeValue(forKey: id) }
+        else { backends[id] = backend }
+    }
 
     mutating func remember(_ account: Account) {
         if let index = accounts.firstIndex(where: { $0.id == account.id }) { accounts[index] = account }
@@ -18,6 +63,8 @@ struct AccountVault: Codable, Equatable, Sendable {
     }
     mutating func remove(_ id: String) {
         accounts.removeAll { $0.id == id }
+        localServers.removeValue(forKey: id)
+        backends.removeValue(forKey: id)
         if activeID == id { activeID = accounts.first?.id }
     }
     static func decode(_ data: Data) throws -> AccountVault {
@@ -144,8 +191,18 @@ enum SavedAccountStorageError: LocalizedError {
 @MainActor @Observable final class Session {
     private(set) var vault = AccountVault()
     private(set) var savedAccountsAvailable = false
+    private(set) var activeRoute: ServerRoute = .remote
     var account: Account? { savedAccountsAvailable ? vault.active : nil }
     var accounts: [Account] { savedAccountsAvailable ? vault.accounts : [] }
+    func localServer(for account: Account) -> URL? { savedAccountsAvailable ? vault.localServer(for: account.id) : nil }
+    func backend(for account: Account) -> ServerBackend { savedAccountsAvailable ? vault.backend(for: account.id) : .jellyfin }
+    var activeServerURL: URL? {
+        guard let account else { return nil }
+        if case let .local(localURL) = activeRoute, vault.localServer(for: account.id) == localURL {
+            return localURL
+        }
+        return account.server
+    }
     var notice: String?
     func appendNotice(_ message: String) {
         let existing = notice?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -166,11 +223,19 @@ enum SavedAccountStorageError: LocalizedError {
         didSet { defaults.set(privateViewing, forKey: "privateViewing") }
     }
     let deviceID: String
+    @ObservationIgnored var routeProber: @Sendable (URL, String, ServerBackend, TimeInterval) async -> Bool = { url, deviceID, backend, timeout in
+        await ServerRouteProber.probe(localServer: url, deviceID: deviceID, backend: backend, timeout: timeout)
+    }
     @ObservationIgnored private let storage: any AccountVaultStorage
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let services: SessionAccountServices
     @ObservationIgnored private var mutationGeneration = UUID()
     @ObservationIgnored private var pendingReset: Bool
+    @ObservationIgnored private var routeProbeTask: Task<Void, Never>?
+    @ObservationIgnored private var routeProbeGeneration = UUID()
+    @ObservationIgnored private var pathMonitor: NWPathMonitor?
+    @ObservationIgnored private var monitoredAccountID: String?
+    @ObservationIgnored private var lastPathFingerprint: String?
 
     convenience init() {
         #if DEBUG && targetEnvironment(simulator)
@@ -204,16 +269,23 @@ enum SavedAccountStorageError: LocalizedError {
             }
             let stored = try storage.read()
             let becameAvailable = !savedAccountsAvailable
+            let activeChanged = stored.active != vault.active || becameAvailable
+            let activeLocalChanged = stored.active.map { stored.localServer(for: $0.id) } != vault.active.map { vault.localServer(for: $0.id) }
             if stored != vault || becameAvailable { mutationGeneration = UUID() }
-            if stored.active != vault.active || becameAvailable { revision = UUID() }
+            if activeChanged { revision = UUID() }
             vault = stored
             savedAccountsAvailable = true
+            if activeChanged || activeLocalChanged {
+                resetActiveRouteAndMonitor()
+            }
         } catch {
             if savedAccountsAvailable {
                 mutationGeneration = UUID()
                 revision = UUID()
             }
             savedAccountsAvailable = false
+            stopRouteMonitoring()
+            activeRoute = .remote
             throw SavedAccountStorageError.unavailable
         }
     }
@@ -223,18 +295,115 @@ enum SavedAccountStorageError: LocalizedError {
         try retrySavedAccounts()
     }
     var api: JellyfinAPI? {
-        account.map { JellyfinAPI(server: $0.server, token: $0.token, userID: $0.userID, deviceID: deviceID, historyEnabled: !privateViewing) }
+        account.map {
+            JellyfinAPI(server: activeServerURL ?? $0.server, token: $0.token, userID: $0.userID,
+                        deviceID: deviceID, historyEnabled: !privateViewing, backend: backend(for: $0))
+        }
     }
-    func signIn(server: String, username: String, password: String) async throws {
+
+    func setLocalServer(_ raw: String?, for account: Account) async throws {
+        try prepareMutation()
+        guard vault.accounts.contains(where: { $0.id == account.id }) else { return }
+        let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let parsed: URL? = trimmed.isEmpty ? nil : try ServerRouteProber.normalizeLocal(trimmed, remote: account.server)
+        var updated = vault
+        updated.setLocalServer(parsed, for: account.id)
+        try storage.save(updated)
+        vault = updated
+        mutationGeneration = UUID()
+        if vault.activeID == account.id {
+            resetActiveRouteAndMonitor(scheduleImmediately: false)
+            await probeActiveServer()
+        }
+    }
+
+    func probeActiveServer(timeout: TimeInterval = 1.5) async {
+        routeProbeTask?.cancel()
+        routeProbeTask = nil
+        routeProbeGeneration = UUID()
+        let current = routeProbeGeneration
+        guard let active = account, let localURL = vault.localServer(for: active.id) else {
+            activeRoute = .remote
+            return
+        }
+        let accountID = active.id
+        let remoteURL = active.server
+        let backendKind = vault.backend(for: active.id)
+        let prober = routeProber
+        let id = deviceID
+        activeRoute = .probing
+        let (_, route) = await ServerRouteProber.resolve(remote: remoteURL, local: localURL, deviceID: id, backend: backendKind, timeout: timeout, prober: prober)
+        guard !Task.isCancelled, routeProbeGeneration == current, self.account?.id == accountID,
+              vault.localServer(for: accountID) == localURL else { return }
+        activeRoute = route
+    }
+
+    private func scheduleActiveServerProbe() {
+        routeProbeTask?.cancel()
+        routeProbeTask = Task { [weak self] in
+            await self?.probeActiveServer()
+        }
+    }
+
+    private func stopRouteMonitoring() {
+        routeProbeTask?.cancel()
+        routeProbeTask = nil
+        routeProbeGeneration = UUID()
+        pathMonitor?.cancel()
+        pathMonitor = nil
+        monitoredAccountID = nil
+        lastPathFingerprint = nil
+    }
+
+    private func resetActiveRouteAndMonitor(scheduleImmediately: Bool = true) {
+        routeProbeTask?.cancel()
+        routeProbeTask = nil
+        routeProbeGeneration = UUID()
+        activeRoute = .remote
+        guard let active = account, vault.localServer(for: active.id) != nil else {
+            stopRouteMonitoring()
+            return
+        }
+        if monitoredAccountID != active.id || pathMonitor == nil {
+            pathMonitor?.cancel()
+            let monitor = NWPathMonitor()
+            monitoredAccountID = active.id
+            lastPathFingerprint = nil
+            monitor.pathUpdateHandler = { [weak self] path in
+                let fingerprint = "\(path.status)-\(path.usesInterfaceType(.wifi))-\(path.usesInterfaceType(.wiredEthernet))-\(path.usesInterfaceType(.cellular))"
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    let changed = self.lastPathFingerprint != nil && self.lastPathFingerprint != fingerprint
+                    self.lastPathFingerprint = fingerprint
+                    if changed { self.scheduleActiveServerProbe() }
+                }
+            }
+            monitor.start(queue: DispatchQueue(label: "app.reelclient.routeMonitor", qos: .utility))
+            pathMonitor = monitor
+        }
+        if scheduleImmediately {
+            scheduleActiveServerProbe()
+        }
+    }
+
+    func signIn(server: String, username: String, password: String, localServer: String? = nil, backend: ServerBackend = .jellyfin) async throws {
         try prepareMutation()
         let generation = mutationGeneration
         let protectedAccounts = vault.accounts
         let url = try JellyfinAPI.normalize(server)
-        let result = try await services.authenticate(url, username.trimmingCharacters(in: .whitespacesAndNewlines), password, deviceID)
+        let trimmedLocal = localServer?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let parsedLocal: URL? = trimmedLocal.isEmpty ? nil : try ServerRouteProber.normalizeLocal(trimmedLocal, remote: url)
+        let trimmedUsername = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        let result: Account
+        if backend == .emby {
+            result = try await JellyfinAPI(server: url, deviceID: deviceID, backend: .emby).authenticate(username: trimmedUsername, password: password)
+        } else {
+            result = try await services.authenticate(url, trimmedUsername, password, deviceID)
+        }
         do {
             try Task.checkCancellation()
             guard mutationGeneration == generation else { throw CancellationError() }
-            try await accept(result)
+            try await accept(result, localServer: parsedLocal, clearLocalServer: localServer != nil && parsedLocal == nil, backend: backend)
         } catch {
             await Task { @MainActor in
                 do {
@@ -243,8 +412,14 @@ enum SavedAccountStorageError: LocalizedError {
                     try retrySavedAccounts()
                     let references = AccountVault(accounts: protectedAccounts + vault.accounts)
                     if try !SessionAccountServices.hasRemainingTokenReference(result, remaining: references) {
-                        do { try await services.revoke(result, deviceID) }
-                        catch { appendNotice("Sign-in did not finish. Cleanup of its returned server session could not be confirmed.") }
+                        do {
+                            if backend == .emby {
+                                let api = JellyfinAPI(server: result.server, token: result.token, userID: result.userID, deviceID: deviceID, backend: .emby)
+                                try await api.post("Sessions/Logout")
+                            } else {
+                                try await services.revoke(result, deviceID)
+                            }
+                        } catch { appendNotice("Sign-in did not finish. Cleanup of its returned server session could not be confirmed.") }
                     }
                 } catch {
                     appendNotice("Sign-in did not finish. Its server session was not revoked because saved connection references could not be verified.")
@@ -253,16 +428,26 @@ enum SavedAccountStorageError: LocalizedError {
             throw error
         }
     }
-    func accept(_ result: Account) async throws {
+    func accept(_ result: Account, localServer: URL? = nil, clearLocalServer: Bool = false, backend: ServerBackend? = nil) async throws {
         try prepareMutation()
         let url = result.server
         var updated = vault
         updated.remember(result)
+        if let localServer {
+            let normalizedLocal = try ServerRouteProber.normalizeLocal(localServer.absoluteString, remote: url)
+            updated.setLocalServer(normalizedLocal, for: result.id)
+        } else if clearLocalServer {
+            updated.setLocalServer(nil, for: result.id)
+        }
+        if let backend {
+            updated.setBackend(backend, for: result.id)
+        }
         try storage.save(updated)
         defaults.set(url.absoluteString, forKey: "lastServer")
         vault = updated
         mutationGeneration = UUID()
         revision = UUID()
+        resetActiveRouteAndMonitor()
         await ArtworkPipeline.shared.clear()
     }
     func select(_ account: Account) async throws {
@@ -272,9 +457,11 @@ enum SavedAccountStorageError: LocalizedError {
         var updated = vault
         updated.select(account.id)
         try storage.save(updated)
+        defaults.set(account.server.absoluteString, forKey: "lastServer")
         vault = updated
         mutationGeneration = UUID()
         revision = UUID()
+        resetActiveRouteAndMonitor()
         await ArtworkPipeline.shared.clear()
     }
     func remove(_ account: Account, localCleanup: () -> Void = {}) async throws {
@@ -290,6 +477,8 @@ enum SavedAccountStorageError: LocalizedError {
         try retrySavedAccounts()
         guard vault.accounts.first(where: { $0.id == storedAccount.id }) == storedAccount else { throw CancellationError() }
         let wasActive = vault.activeID == storedAccount.id
+        let removedLocalServer = vault.localServer(for: storedAccount.id)
+        let removedBackend = vault.backend(for: storedAccount.id)
         var updated = vault
         updated.remove(storedAccount.id)
         try storage.save(updated)
@@ -297,11 +486,20 @@ enum SavedAccountStorageError: LocalizedError {
         mutationGeneration = UUID()
         do {
             try services.removeCredentials(storedAccount, updated)
-        } catch { notice = "The Jellyfin sign-in was removed, but additional saved credentials need another cleanup attempt: " + error.localizedDescription }
+            if let removedLocalServer {
+                let key = try JellyfinAPI.normalize(removedLocalServer.absoluteString).absoluteString
+                let stillUsed = updated.accounts.contains { (try? JellyfinAPI.normalize($0.server.absoluteString).absoluteString) == key }
+                    || updated.localServers.values.contains { (try? JellyfinAPI.normalize($0.absoluteString).absoluteString) == key }
+                if !stillUsed { try? GatewayHeaderStore.remove(for: removedLocalServer) }
+            }
+        } catch { appendNotice("The sign-in was removed, but additional saved credentials need another cleanup attempt: " + error.localizedDescription) }
         localCleanup()
         MarkerStore.shared.forget(accountID: storedAccount.id)
         afterRemove?(storedAccount)
-        if wasActive { revision = UUID() }
+        if wasActive {
+            revision = UUID()
+            resetActiveRouteAndMonitor()
+        }
         await ArtworkPipeline.shared.clear()
         URLCache.shared.removeAllCachedResponses()
         let stillReferenced: Bool
@@ -313,8 +511,14 @@ enum SavedAccountStorageError: LocalizedError {
             return
         }
         if !stillReferenced {
-            do { try await services.revoke(storedAccount, deviceID) }
-            catch { appendNotice("Removed from this device. The server was unavailable to revoke its session.") }
+            do {
+                if removedBackend == .emby {
+                    let api = JellyfinAPI(server: storedAccount.server, token: storedAccount.token, userID: storedAccount.userID, deviceID: deviceID, backend: .emby)
+                    try await api.post("Sessions/Logout")
+                } else {
+                    try await services.revoke(storedAccount, deviceID)
+                }
+            } catch { appendNotice("Removed from this device. The server was unavailable to revoke its session.") }
         }
     }
     func signOut(localCleanup: () -> Void = {}) async throws {

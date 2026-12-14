@@ -7,7 +7,7 @@ import Synchronization
 
 enum ServerConnectionError: LocalizedError, Equatable {
     case invalidHeader, reservedHeader, duplicateHeader, tooManyHeaders, insecureHeaders, headerDestination, headerStorage
-    case quickConnectDisabled, quickConnectExpired, invalidQuickConnect, discoveryUnavailable
+    case quickConnectDisabled, quickConnectExpired, invalidQuickConnect, discoveryUnavailable, duplicateLocalAddress
 
     var errorDescription: String? {
         switch self {
@@ -22,7 +22,63 @@ enum ServerConnectionError: LocalizedError, Equatable {
         case .quickConnectExpired: "This Quick Connect code expired. Request a new code and try again."
         case .invalidQuickConnect: "The server returned an invalid Quick Connect response. Try password sign-in."
         case .discoveryUnavailable: "Discovery couldn’t use the local network. Check Local Network access in Settings, connect to Wi-Fi, or enter the server address manually."
+        case .duplicateLocalAddress: "The local LAN address must be different from your primary server address."
         }
+    }
+}
+
+enum ServerRoute: Equatable, Sendable {
+    case remote
+    case local(URL)
+    case probing
+
+    var isLocal: Bool {
+        if case .local = self { return true }
+        return false
+    }
+
+    var label: String {
+        switch self {
+        case .remote: "Remote"
+        case .local: "Local LAN"
+        case .probing: "Checking…"
+        }
+    }
+}
+
+enum ServerRouteProber {
+    static func normalizeLocal(_ raw: String, remote: URL? = nil) throws -> URL {
+        let normalized = try JellyfinAPI.normalize(raw)
+        if let remote, normalized == remote { throw ServerConnectionError.duplicateLocalAddress }
+        return normalized
+    }
+
+    static func probe(localServer: URL, deviceID: String, backend: ServerBackend = .jellyfin, timeout: TimeInterval = 1.5, transport: URLSession? = nil) async -> Bool {
+        guard let normalized = try? JellyfinAPI.normalize(localServer.absoluteString) else { return false }
+        let clampedTimeout = min(5, max(0.25, timeout))
+        let api = JellyfinAPI(server: normalized, deviceID: deviceID, backend: backend)
+        var request = api.request("System/Info/Public")
+        request.timeoutInterval = clampedTimeout
+        do {
+            let session = transport ?? JellyfinAPI.transport
+            let (data, response) = try await session.data(for: request, delegate: SameOriginRedirects(server: normalized))
+            try Task.checkCancellation()
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return false }
+            let info = try JSONDecoder().decode(ServerInfo.self, from: data)
+            return !info.ServerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        } catch {
+            return false
+        }
+    }
+
+    static func resolve(remote: URL, local: URL?, deviceID: String, backend: ServerBackend = .jellyfin, timeout: TimeInterval = 1.5,
+                        prober: (@Sendable (URL, String, ServerBackend, TimeInterval) async -> Bool)? = nil) async -> (url: URL, route: ServerRoute) {
+        guard let local, local != remote else { return (remote, .remote) }
+        let check = prober ?? { url, id, kind, limit in await Self.probe(localServer: url, deviceID: id, backend: kind, timeout: limit) }
+        if await check(local, deviceID, backend, timeout) {
+            return (local, .local(local))
+        }
+        return (remote, .remote)
     }
 }
 
@@ -118,7 +174,9 @@ enum GatewayHeaderStore {
     static func apply(_ rows: [GatewayHeader], to request: inout URLRequest, server: URL) throws {
         let rows = try validated(rows)
         guard rows.isEmpty || server.scheme?.lowercased() == "https" || isLoopback(server.host) else { throw ServerConnectionError.insecureHeaders }
-        guard let destination = request.url, JellyfinAPI.sameOrigin(destination, server) else { throw ServerConnectionError.headerDestination }
+        guard let destination = request.url, JellyfinAPI.sameOrigin(destination, server),
+              let components = URLComponents(url: destination, resolvingAgainstBaseURL: false),
+              components.user == nil, components.password == nil else { throw ServerConnectionError.headerDestination }
         let basePath = server.standardized.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let targetPath = destination.standardized.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard !destination.path.split(separator: "/").contains(".."),
@@ -198,13 +256,19 @@ extension JellyfinAPI {
                 let clock = ContinuousClock()
                 let deadline = clock.now.advanced(by: lifetime)
                 var authenticated = request.Authenticated
+                var transientFailures = 0
                 while !authenticated {
                     guard clock.now < deadline else { throw ServerConnectionError.quickConnectExpired }
                     try await Task.sleep(for: pollInterval)
                     try Task.checkCancellation()
-                    let state = try await api.quickConnectState(secret: request.Secret)
-                    guard generation == current else { return }
-                    authenticated = state.Authenticated
+                    do {
+                        let state = try await api.quickConnectState(secret: request.Secret)
+                        guard generation == current else { return }
+                        transientFailures = 0
+                        authenticated = state.Authenticated
+                    } catch ReelError.unavailable where transientFailures < 3 {
+                        transientFailures += 1
+                    }
                 }
                 status = .completing
                 let account = try await api.authenticateQuickConnect(secret: request.Secret)
@@ -424,7 +488,9 @@ private final class DiscoveryDatagrams: @unchecked Sendable {
                     var hostBuffer = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
                     let hostCapacity = socklen_t(hostBuffer.count)
                     guard inet_ntop(AF_INET, &sender.sin_addr, &hostBuffer, hostCapacity) != nil else { continue }
-                    onPacket(Data(buffer.prefix(count)), String(cString: hostBuffer))
+                    let hostLength = hostBuffer.firstIndex(of: 0) ?? hostBuffer.count
+                    let responder = String(decoding: hostBuffer.prefix(hostLength).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+                    onPacket(Data(buffer.prefix(count)), responder)
                 }
             }
             source.resume()
@@ -448,6 +514,7 @@ private final class DiscoveryDatagrams: @unchecked Sendable {
         guard getifaddrs(&first) == 0 else { return nil }
         defer { freeifaddrs(first) }
         var current = first
+        var fallback: UInt32?
         while let interface = current {
             defer { current = interface.pointee.ifa_next }
             let value = interface.pointee
@@ -458,8 +525,16 @@ private final class DiscoveryDatagrams: @unchecked Sendable {
             // en* covers Apple Wi-Fi and Ethernet interfaces; pdp_ip* cellular is excluded.
             guard name.hasPrefix("en") else { continue }
             let index = if_nametoindex(value.ifa_name)
-            if index != 0 { return index }
+            guard index != 0 else { continue }
+            let sin = address.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
+            let octets = withUnsafeBytes(of: sin.sin_addr.s_addr) { Array($0) }
+            let isLinkLocal = octets.count == 4 && octets[0] == 169 && octets[1] == 254
+            let isUnspecified = sin.sin_addr.s_addr == 0
+            if value.ifa_flags & UInt32(IFF_RUNNING) != 0 && !isLinkLocal && !isUnspecified {
+                return index
+            }
+            if fallback == nil { fallback = index }
         }
-        return nil
+        return fallback
     }
 }

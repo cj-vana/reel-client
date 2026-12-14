@@ -1,4 +1,29 @@
 import Foundation
+import Network
+
+enum ServerBackend: String, Codable, CaseIterable, Equatable, Hashable, Sendable {
+    case jellyfin
+    case emby
+
+    var displayName: String {
+        switch self {
+        case .jellyfin: "Jellyfin"
+        case .emby: "Emby"
+        }
+    }
+}
+
+struct PublicServerProbe: Decodable, Sendable {
+    let ServerName: String
+    let Version: String?
+    let ProductName: String?
+    let Id: String?
+
+    var detectedBackend: ServerBackend {
+        if ProductName?.lowercased().contains("emby") == true { return .emby }
+        return .jellyfin
+    }
+}
 
 final class SameOriginRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     let server: URL?
@@ -10,7 +35,8 @@ final class SameOriginRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         if let server {
             let base = server.standardized.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             let target = to.standardized.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            guard base.isEmpty || target == base || target.hasPrefix(base + "/") else { completionHandler(nil); return }
+            guard !to.path.split(separator: "/").contains(".."),
+                  base.isEmpty || target == base || target.hasPrefix(base + "/") else { completionHandler(nil); return }
         }
         completionHandler(request)
     }
@@ -22,6 +48,7 @@ struct JellyfinAPI: Sendable {
     let userID: String?
     let deviceID: String
     let historyEnabled: Bool
+    let backend: ServerBackend
     let gatewayHeaders: [GatewayHeader]
     var isSimulatorPreview: Bool { Self.previewProtected(server: server) }
     static func previewProtected(server: URL) -> Bool {
@@ -41,16 +68,20 @@ struct JellyfinAPI: Sendable {
     }()
     static let fields = "Overview,Genres"
 
-    init(server: URL, token: String? = nil, userID: String? = nil, deviceID: String, historyEnabled: Bool = true) {
-        self.server = server; self.token = token; self.userID = userID; self.deviceID = deviceID; self.historyEnabled = historyEnabled
+    init(server: URL, token: String? = nil, userID: String? = nil, deviceID: String, historyEnabled: Bool = true, backend: ServerBackend = .jellyfin) {
+        self.server = server; self.token = token; self.userID = userID; self.deviceID = deviceID; self.historyEnabled = historyEnabled; self.backend = backend
         gatewayHeaders = (try? GatewayHeaderStore.read(for: server)) ?? []
     }
 
     static func normalize(_ raw: String) throws -> URL {
-        guard var parts = URLComponents(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !trimmed.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
+              var parts = URLComponents(string: trimmed),
               ["https", "http"].contains(parts.scheme?.lowercased() ?? ""),
               let host = parts.host, !host.isEmpty, parts.user == nil, parts.password == nil,
-              parts.query == nil, parts.fragment == nil else { throw ReelError.invalidServer }
+              parts.query == nil, parts.fragment == nil,
+              !parts.path.split(separator: "/").contains("..") else { throw ReelError.invalidServer }
         parts.scheme = parts.scheme?.lowercased()
         parts.host = host.lowercased()
         if (parts.scheme == "https" && parts.port == 443) || (parts.scheme == "http" && parts.port == 80) { parts.port = nil }
@@ -61,8 +92,15 @@ struct JellyfinAPI: Sendable {
     }
 
     static func isPrivateHost(_ host: String) -> Bool {
-        let h = host.lowercased()
+        let h = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
         if h == "localhost" || h == "::1" || h.hasSuffix(".local") || h.hasSuffix(".ts.net") { return true }
+        if let ipv6 = IPv6Address(h) {
+            let bytes = Array(ipv6.rawValue)
+            if ipv6.isLoopback || ipv6.isLinkLocal { return true }
+            // Unique local IPv6 addresses (fc00::/7).
+            if bytes.count == 16 && (bytes[0] & 0xfe) == 0xfc { return true }
+            return false
+        }
         let components = h.split(separator: ".", omittingEmptySubsequences: false)
         guard components.count == 4,
               components.allSatisfy({ !$0.isEmpty && $0.allSatisfy({ $0.isASCII && $0.isNumber }) }) else { return false }
@@ -79,16 +117,22 @@ struct JellyfinAPI: Sendable {
 
     var authorization: String {
         func clean(_ s: String) -> String { s.filter { $0 != "\"" && $0 != "\\" && !$0.isNewline && !$0.isASCIIControl } }
-        var value = "MediaBrowser Client=\"Reel\", Device=\"iPhone\", DeviceId=\"\(clean(deviceID))\", Version=\"1.0.0\""
+        #if os(tvOS)
+        let device = "Apple TV"
+        #else
+        let device = "iPhone"
+        #endif
+        var value = "MediaBrowser Client=\"Reel\", Device=\"\(device)\", DeviceId=\"\(clean(deviceID))\", Version=\"1.0.0\""
         if let token { value += ", Token=\"\(clean(token))\"" }
         return value
     }
 
     func url(_ path: String, query: [String: String] = [:]) -> URL {
-        var parts = URLComponents(url: server, resolvingAgainstBaseURL: false)!
-        parts.path += "/" + path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard var parts = URLComponents(url: server, resolvingAgainstBaseURL: false) else { return server }
+        let trimmed = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if !trimmed.isEmpty { parts.path += "/" + trimmed }
         if !query.isEmpty { parts.queryItems = query.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) } }
-        return parts.url!
+        return parts.url ?? server
     }
 
     func request(_ path: String, query: [String: String] = [:], method: String = "GET", body: Data? = nil) -> URLRequest {
@@ -96,10 +140,41 @@ struct JellyfinAPI: Sendable {
         request.httpMethod = method
         request.timeoutInterval = 18
         request.setValue(authorization, forHTTPHeaderField: "Authorization")
+        if backend == .emby {
+            request.setValue(authorization, forHTTPHeaderField: "X-Emby-Authorization")
+            if let token, !token.isEmpty { request.setValue(token, forHTTPHeaderField: "X-Emby-Token") }
+        }
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let body { request.httpBody = body; request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
         try? GatewayHeaderStore.apply(gatewayHeaders, to: &request, server: server)
         return request
+    }
+
+    static func probePublicServer(at server: URL, deviceID: String, preferredBackend: ServerBackend = .jellyfin, timeout: TimeInterval = 5) async throws -> (server: URL, info: PublicServerProbe, backend: ServerBackend) {
+        let clampedTimeout = min(15, max(0.5, timeout))
+        let primary = JellyfinAPI(server: server, deviceID: deviceID, backend: preferredBackend)
+        var primaryRequest = primary.request("System/Info/Public")
+        primaryRequest.timeoutInterval = clampedTimeout
+        do {
+            let info: PublicServerProbe = try await primary.decode(primaryRequest)
+            let resolvedBackend: ServerBackend = (preferredBackend == .emby || info.detectedBackend == .emby) ? .emby : .jellyfin
+            return (server, info, resolvedBackend)
+        } catch let firstError {
+            // Many Emby servers mount their API under /emby.
+            let lowerPath = server.path.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            guard !lowerPath.hasSuffix("emby"), var components = URLComponents(url: server, resolvingAgainstBaseURL: false) else {
+                throw firstError
+            }
+            components.path = (components.path.hasSuffix("/") ? components.path : components.path + "/") + "emby"
+            guard let embyURL = components.url, let normalized = try? Self.normalize(embyURL.absoluteString) else {
+                throw firstError
+            }
+            let embyAPI = JellyfinAPI(server: normalized, deviceID: deviceID, backend: .emby)
+            var embyRequest = embyAPI.request("System/Info/Public")
+            embyRequest.timeoutInterval = clampedTimeout
+            let info: PublicServerProbe = try await embyAPI.decode(embyRequest)
+            return (normalized, info, .emby)
+        }
     }
 
     func send(_ request: URLRequest) async throws -> Data {
@@ -186,24 +261,33 @@ struct JellyfinAPI: Sendable {
             endpoint = url("Videos/\(item.id)/stream", query: ["static": "true", "mediaSourceId": source.Id, "playSessionId": sessionID, "deviceId": deviceID])
             method = "DirectPlay"; offset = 0
         } else if let path = source.TranscodingUrl, let parsed = URLComponents(string: path) {
+            guard !parsed.path.split(separator: "/").contains("..") else { throw ReelError.unsafeStream }
             if parsed.scheme != nil || parsed.host != nil {
                 guard let absolute = parsed.url else { throw ReelError.noStream }
                 endpoint = absolute
             } else {
-                var target = URLComponents(url: server, resolvingAgainstBaseURL: false)!
+                guard var target = URLComponents(url: server, resolvingAgainstBaseURL: false) else { throw ReelError.noStream }
                 let base = server.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
                 let relative = parsed.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
                 target.path = "/" + ((!base.isEmpty && relative != base && !relative.hasPrefix(base + "/")) ? base + "/" + relative : relative)
                 target.percentEncodedQuery = parsed.percentEncodedQuery
-                endpoint = target.url!
+                guard let built = target.url else { throw ReelError.noStream }
+                endpoint = built
             }
             method = "Transcode"; offset = 0
         } else { throw ReelError.noStream }
-        guard Self.sameOrigin(server, endpoint), var parts = URLComponents(url: endpoint, resolvingAgainstBaseURL: false),
+        let basePath = server.standardized.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let targetPath = endpoint.standardized.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard Self.sameOrigin(server, endpoint),
+              !endpoint.path.split(separator: "/").contains(".."),
+              basePath.isEmpty || targetPath == basePath || targetPath.hasPrefix(basePath + "/"),
+              var parts = URLComponents(url: endpoint, resolvingAgainstBaseURL: false),
               parts.user == nil, parts.password == nil else { throw ReelError.unsafeStream }
-        // AVPlayer loads HLS subresources itself; Jellyfin's native stream authentication uses ApiKey.
+        // AVPlayer loads HLS subresources itself; native stream authentication uses ApiKey (Jellyfin) or api_key (Emby).
         parts.queryItems = (parts.queryItems ?? []).filter { !["apikey", "api_key"].contains($0.name.lowercased()) }
-        parts.queryItems?.append(URLQueryItem(name: "ApiKey", value: token))
+        if let token, !token.isEmpty {
+            parts.queryItems?.append(URLQueryItem(name: backend == .emby ? "api_key" : "ApiKey", value: token))
+        }
         guard let authenticated = parts.url else { throw ReelError.noStream }
         return (authenticated, method, offset)
     }
