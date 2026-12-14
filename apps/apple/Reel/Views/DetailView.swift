@@ -2,9 +2,11 @@ import SwiftUI
 
 struct DetailView: View {
     let item: MediaItem
+    var embeddedInSplitView = false
     @Environment(Session.self) private var session
     @Environment(PlaybackController.self) private var playback
     @Environment(Downloads.self) private var downloads
+    @Environment(\.openURL) private var openURL
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.foldCrease) private var foldCrease
@@ -25,6 +27,10 @@ struct DetailView: View {
     @State private var loadingEpisodes = false
     @State private var loadedSeason = ""
     @State private var savingFavorite = false
+    @State private var pickingRandomEpisode = false
+    @State private var actionNotice: String?
+    @State private var noticeTask: Task<Void, Never>?
+    @State private var anchorRestoreTask: Task<Void, Never>?
     @State private var audio: Int?
     @State private var subtitle: Int?
     @State private var related: [MediaItem] = []
@@ -54,27 +60,48 @@ struct DetailView: View {
     }
 
     var body: some View {
-        GeometryReader { geometry in
-            let spread = FoldSpread(crease: foldCrease, in: geometry.frame(in: .global))
-            Group {
-                if let spread { spreadLayout(geometry, spread: spread) } else { singleLayout(geometry) }
+        Group {
+            if embeddedInSplitView {
+                GeometryReader { geometry in
+                    singleLayout(geometry)
+                }
+                .reelCanvas()
+            } else {
+                GeometryReader { geometry in
+                    let spread = FoldSpread(crease: foldCrease, in: geometry.frame(in: .global))
+                    Group {
+                        if let spread { spreadLayout(geometry, spread: spread) } else { singleLayout(geometry) }
+                    }
+                    .onChange(of: spread != nil, initial: true) { _, value in onSpread = value }
+                }
+                .reelCanvas()
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    // The bar spans both pages of a spread, so its centered title would sit on the crease.
+                    ToolbarItem(placement: .principal) {
+                        Text(current.Name).font(.headline).lineLimit(1).opacity(condensed && !onSpread ? 1 : 0)
+                            .accessibilityHidden(!condensed || onSpread)
+                    }
+                }
+                .toolbarBackground(Color.reelBackground, for: .navigationBar)
+                .toolbarBackgroundVisibility(condensed ? .visible : .hidden, for: .navigationBar)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: condensed)
             }
-            .onChange(of: spread != nil, initial: true) { _, value in onSpread = value }
         }
-        .reelCanvas()
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            // The bar spans both pages of a spread, so its centered title would sit on the crease.
-            ToolbarItem(placement: .principal) {
-                Text(current.Name).font(.headline).lineLimit(1).opacity(condensed && !onSpread ? 1 : 0)
-                    .accessibilityHidden(!condensed || onSpread)
-            }
-        }
-        .toolbarBackground(Color.reelBackground, for: .navigationBar)
-        .toolbarBackgroundVisibility(condensed ? .visible : .hidden, for: .navigationBar)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: condensed)
         .sheet(isPresented: $showingRemote) { NavigationStack { RemoteSessionsView(selectedItem: current) } }
         .onChange(of: sourceID) { _, _ in audio = nil; subtitle = nil }
+        .onChange(of: season) { _, _ in
+            // Discard episode reading anchors belonging to the previous season.
+            let staticAnchors: Set<String> = ["header", "episodes", "cast", "related"]
+            visibleAnchors = visibleAnchors.filter { staticAnchors.contains($0.id) }
+            if let anchor = readingAnchor, !staticAnchors.contains(anchor) {
+                readingAnchor = "episodes"
+            }
+        }
+        .onDisappear {
+            anchorRestoreTask?.cancel()
+            noticeTask?.cancel()
+        }
         .task(id: session.libraryRevision) { await load() }
         .task(id: EpisodeLoadIdentity(season: season, revision: session.libraryRevision)) { if !season.isEmpty { await loadEpisodes() } }
         .onChange(of: playback.activeItem == nil) { _, closed in
@@ -92,13 +119,13 @@ struct DetailView: View {
 
     /// iPhone, iPad, and a foldable without a usable crease: one scrolling column.
     private func singleLayout(_ geometry: GeometryProxy) -> some View {
-        let regular = AdaptiveLayout.detailsSideBySide(horizontalSizeClass, accessibility: dynamicTypeSize.isAccessibilitySize, width: geometry.size.width)
-        let margin = AdaptiveLayout.margin(regular: regular, width: geometry.size.width)
+        let regular = !embeddedInSplitView && AdaptiveLayout.detailsSideBySide(horizontalSizeClass, accessibility: dynamicTypeSize.isAccessibilitySize, width: geometry.size.width)
+        let margin = embeddedInSplitView ? 20 : AdaptiveLayout.margin(regular: regular, width: geometry.size.width)
         // The page spans the screen's side insets, such as the strip beside a foldable's screen, so
         // the backdrop and rows reach the edge; words keep clear of the strip.
-        let lead = max(geometry.safeAreaInsets.leading, screenInsets.leading)
-        let trail = max(geometry.safeAreaInsets.trailing, screenInsets.trailing)
-        let full = geometry.size.width + geometry.safeAreaInsets.leading + geometry.safeAreaInsets.trailing
+        let lead = embeddedInSplitView ? 0 : max(geometry.safeAreaInsets.leading, screenInsets.leading)
+        let trail = embeddedInSplitView ? 0 : max(geometry.safeAreaInsets.trailing, screenInsets.trailing)
+        let full = embeddedInSplitView ? geometry.size.width : (geometry.size.width + geometry.safeAreaInsets.leading + geometry.safeAreaInsets.trailing)
         return ScrollViewReader { reader in
             ScrollView {
                 VStack(alignment: .leading, spacing: regular ? 40 : 32) {
@@ -112,16 +139,16 @@ struct DetailView: View {
                     errorSection(margin: margin, lead: lead, trail: trail)
                 }.frame(width: full, alignment: .leading).padding(.bottom, 40)
             }
-            .ignoresSafeArea(edges: [.top, .horizontal])
+            .ignoresSafeArea(edges: embeddedInSplitView ? [] : [.top, .horizontal])
             // The backdrop runs under the bar; the bar's own edge appears once the title condenses.
-            .scrollEdgeEffectHidden(!condensed, for: .top)
+            .scrollEdgeEffectHidden(!condensed && !embeddedInSplitView, for: .top)
             .onScrollGeometryChange(for: CGFloat.self) { max(0, -($0.contentOffset.y + $0.contentInsets.top)) } action: { _, value in pull = value }
             .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > (regular ? geometry.size.height * 0.22 : geometry.size.width * 0.62) } action: { _, value in condensed = value }
             .onScrollPhaseChange { _, phase in
                 if phase == .idle { readingAnchor = anchorOrder.first { visibleAnchors.contains(ReadingAnchor(regular: regular, id: $0)) } }
             }
             .onChange(of: regular) { _, _ in returnToReadingAnchor(reader) }
-            .accessibilityIdentifier("detailScroll").refreshable { await load() }
+            .accessibilityIdentifier(embeddedInSplitView ? "detailSplitScroll" : "detailScroll").refreshable { await load() }
         }
     }
 
@@ -132,11 +159,16 @@ struct DetailView: View {
         let top = geometry.safeAreaInsets.top
         let margin = AdaptiveLayout.margin(regular: true, width: spread.leadingWidth)
         let trail = max(geometry.safeAreaInsets.trailing, screenInsets.trailing)
+        let backdropWidth = geometry.size.width + geometry.safeAreaInsets.trailing
+        let backdropHeight = top + geometry.size.height * 0.62
+        let stretch = reduceMotion ? 0 : min(240, max(0, pull))
         return ZStack(alignment: .topLeading) {
-            spreadBackdrop(page: spread.trailingStart / max(1, geometry.size.width + geometry.safeAreaInsets.trailing))
-                .frame(width: geometry.size.width + geometry.safeAreaInsets.trailing, height: top + geometry.size.height * 0.62)
-                .scaleEffect(1 + pull / 600, anchor: .bottom)
+            spreadBackdrop(page: spread.trailingStart / max(1, backdropWidth))
+                .frame(width: backdropWidth, height: backdropHeight + stretch)
+                .clipped()
+                .offset(y: -stretch)
                 .ignoresSafeArea(edges: [.top, .trailing])
+                .allowsHitTesting(false)
             HStack(alignment: .top, spacing: 0) {
                 ScrollView {
                     information(regular: false, titleSize: titleSize, notes: current.isSeries)
@@ -223,9 +255,11 @@ struct DetailView: View {
 
     /// Scrolls the new layout to where the reader was in the old one, once it has laid out.
     private func returnToReadingAnchor(_ reader: ScrollViewProxy) {
-        guard let anchor = readingAnchor, anchor != "header" else { return }
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(80))
+        anchorRestoreTask?.cancel()
+        guard let anchor = readingAnchor, anchor != "header", anchorOrder.contains(anchor) else { return }
+        anchorRestoreTask = Task { @MainActor in
+            do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
+            guard !Task.isCancelled, readingAnchor == anchor, anchorOrder.contains(anchor) else { return }
             // A little below the top, clear of the navigation bar.
             reader.scrollTo(anchor, anchor: UnitPoint(x: 0.5, y: 0.12))
         }
@@ -235,20 +269,45 @@ struct DetailView: View {
 
     /// iPhone: a backdrop that stretches when pulled down, with the title over its lower edge.
     private func compactHeader(_ geometry: GeometryProxy, margin: CGFloat, lead: CGFloat, trail: CGFloat, full: CGFloat) -> some View {
-        let top = geometry.safeAreaInsets.top
-        let visual = min(geometry.size.width * 0.66, max(200, geometry.size.height * 0.5))
+        let top = embeddedInSplitView ? 0 : geometry.safeAreaInsets.top
+        let visual = embeddedInSplitView
+            ? min(220, max(160, geometry.size.width * 0.52))
+            : min(geometry.size.width * 0.66, max(200, geometry.size.height * 0.5))
+        let headerHeight = top + visual
+        let stretch = reduceMotion ? 0 : min(240, max(0, pull))
         return VStack(alignment: .leading, spacing: 0) {
-            Artwork(item: current, backdrop: true, width: 1400)
-                .frame(width: full, height: top + visual)
-                .overlay {
-                    LinearGradient(stops: [.init(color: .black.opacity(0.45), location: 0), .init(color: .clear, location: 0.3),
-                                           .init(color: Color.reelBackground.opacity(0.55), location: 0.65), .init(color: Color.reelBackground, location: 1)],
-                                   startPoint: .top, endPoint: .bottom)
+            Color.clear
+                .frame(width: full, height: headerHeight)
+                .overlay(alignment: .top) {
+                    Artwork(item: current, backdrop: true, width: 1400)
+                        .frame(width: full, height: headerHeight + stretch)
+                        .overlay {
+                            LinearGradient(stops: [.init(color: .black.opacity(0.45), location: 0), .init(color: .clear, location: 0.3),
+                                                   .init(color: Color.reelBackground.opacity(0.55), location: 0.65), .init(color: Color.reelBackground, location: 1)],
+                                           startPoint: .top, endPoint: .bottom)
+                        }
+                        .clipped()
+                        .offset(y: -stretch)
+                        .allowsHitTesting(false)
                 }
-                .clipped()
-                .scaleEffect(1 + pull / max(1, top + visual), anchor: .bottom)
-            information(regular: false, titleSize: titleSize)
-                .padding(.leading, margin + lead).padding(.trailing, margin + trail).padding(.top, -72)
+                .overlay(alignment: .topTrailing) {
+                    if embeddedInSplitView {
+                        NavigationLink { DetailView(item: current) } label: {
+                            Label("Full page", systemImage: "arrow.up.left.and.arrow.down.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color.reelText)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(.ultraThinMaterial, in: Capsule())
+                                .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 1))
+                        }
+                        .buttonStyle(ReelCardButtonStyle(scale: 0.96))
+                        .padding(14)
+                        .accessibilityIdentifier("splitOpenFullDetails")
+                    }
+                }
+            information(regular: false, titleSize: embeddedInSplitView ? 28 : titleSize)
+                .padding(.leading, margin + lead).padding(.trailing, margin + trail).padding(.top, embeddedInSplitView ? -48 : -72)
         }
     }
 
@@ -258,6 +317,7 @@ struct DetailView: View {
     private func regularHeader(_ geometry: GeometryProxy, margin: CGFloat, lead: CGFloat, trail: CGFloat, full: CGFloat) -> some View {
         let roomy = geometry.size.width >= AdaptiveLayout.roomyWidth
         let posterWidth = min(260, max(AdaptiveLayout.Details.posterMinimum, geometry.size.width * 0.24))
+        let stretch = reduceMotion ? 0 : min(240, max(0, pull))
         return HStack(alignment: .top, spacing: roomy ? 36 : AdaptiveLayout.Details.spacing) {
             Artwork(item: current, width: 600)
                 .frame(width: posterWidth, height: posterWidth * 1.5)
@@ -271,22 +331,26 @@ struct DetailView: View {
         .padding(.top, geometry.safeAreaInsets.top + max(48, geometry.size.height * 0.16))
         .padding(.bottom, 8)
         .frame(width: full, alignment: .leading)
-        .background(alignment: .top) {
+        .background {
             // Text sits over most of this image, so it is dimmed throughout,
             // darker on the reading side and fading into the canvas below.
-            Artwork(item: current, backdrop: true, width: 2000)
-                .overlay {
-                    LinearGradient(stops: [.init(color: Color.reelBackground.opacity(0.88), location: 0), .init(color: Color.reelBackground.opacity(0.68), location: 0.6),
-                                           .init(color: Color.reelBackground.opacity(0.42), location: 1)],
-                                   startPoint: .leading, endPoint: .trailing)
-                }
-                .overlay {
-                    LinearGradient(stops: [.init(color: .black.opacity(0.3), location: 0), .init(color: .clear, location: 0.22),
-                                           .init(color: .clear, location: 0.55), .init(color: Color.reelBackground, location: 1)],
-                                   startPoint: .top, endPoint: .bottom)
-                }
-                .clipped()
-                .scaleEffect(1 + pull / 600, anchor: .bottom)
+            GeometryReader { background in
+                Artwork(item: current, backdrop: true, width: 2000)
+                    .frame(width: background.size.width, height: background.size.height + stretch)
+                    .overlay {
+                        LinearGradient(stops: [.init(color: Color.reelBackground.opacity(0.88), location: 0), .init(color: Color.reelBackground.opacity(0.68), location: 0.6),
+                                               .init(color: Color.reelBackground.opacity(0.42), location: 1)],
+                                       startPoint: .leading, endPoint: .trailing)
+                    }
+                    .overlay {
+                        LinearGradient(stops: [.init(color: .black.opacity(0.3), location: 0), .init(color: .clear, location: 0.22),
+                                               .init(color: .clear, location: 0.55), .init(color: Color.reelBackground, location: 1)],
+                                       startPoint: .top, endPoint: .bottom)
+                    }
+                    .clipped()
+                    .offset(y: -stretch)
+            }
+            .allowsHitTesting(false)
         }
     }
 
@@ -353,6 +417,12 @@ struct DetailView: View {
             if !current.isSeries, let account = session.account, let message = downloads.errors[Downloads.key(account: account, item: current)] {
                 Label(message, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(Color.reelMuted)
             }
+            if let actionNotice {
+                Label(actionNotice, systemImage: "info.circle")
+                    .font(.footnote)
+                    .foregroundStyle(Color.reelBlue)
+                    .accessibilityIdentifier("detailActionNotice")
+            }
         }
     }
 
@@ -389,14 +459,168 @@ struct DetailView: View {
             .accessibilityLabel(current.isFavorite ? "Remove favorite" : "Add favorite").accessibilityIdentifier("favorite")
         watched.frame(width: tileWidth)
         downloadAction(tileWidth: tileWidth)
-        if !current.isSeries {
+        if current.isSeries {
+            seriesRandomAction(tileWidth: tileWidth)
+            seriesDownloadNextAction(tileWidth: tileWidth)
+        } else {
             Menu {
                 Button { showingRemote = true } label: {
                     Label("Play on another device", systemImage: "airplay.video")
                     Text("Or start a watch together session")
                 }.accessibilityIdentifier("remotePlayback")
+                if let api = session.api,
+                   let streamURL = ExternalPlayerApp.directStreamURL(item: current, source: selectedSource, api: api) {
+                    Section("Open in external player") {
+                        ForEach(ExternalPlayerApp.allCases) { player in
+                            Button {
+                                openInExternalPlayer(player, streamURL: streamURL)
+                            } label: {
+                                Label("Open in \(player.name)", systemImage: player.symbol)
+                            }
+                            .accessibilityIdentifier("openExternal-\(player.rawValue)")
+                        }
+                    }
+                }
             } label: { ActionTile(title: "More", systemImage: "ellipsis") }
                 .frame(width: tileWidth).accessibilityIdentifier("detailMore").accessibilityLabel("More options")
+        }
+    }
+
+    @ViewBuilder private func seriesRandomAction(tileWidth: CGFloat?) -> some View {
+        let ready = !loadingEpisodes && !episodes.isEmpty && !pickingRandomEpisode
+        if seasons.count > 1 {
+            Menu {
+                Button {
+                    playRandomFromCurrentSeason()
+                } label: {
+                    Label("Random from \(seasons.first { $0.id == season }?.Name ?? "this season")", systemImage: "shuffle")
+                }
+                .accessibilityIdentifier("randomSeasonEpisode")
+                Button {
+                    Task { await playRandomFromSeries() }
+                } label: {
+                    Label("Random from entire series", systemImage: "die.face.5")
+                }
+                .accessibilityIdentifier("randomSeriesEpisode")
+            } label: {
+                ActionTile(title: "Random", systemImage: "shuffle")
+            }
+            .disabled(!ready)
+            .frame(width: tileWidth)
+            .accessibilityIdentifier("seriesRandomEpisode")
+            .accessibilityLabel("Random episode")
+        } else {
+            Button {
+                playRandomFromCurrentSeason()
+            } label: {
+                ActionTile(title: "Random", systemImage: "shuffle")
+            }
+            .buttonStyle(ReelCardButtonStyle(scale: 0.95))
+            .disabled(!ready)
+            .frame(width: tileWidth)
+            .accessibilityIdentifier("seriesRandomEpisode")
+            .accessibilityLabel("Random episode")
+        }
+    }
+
+    @ViewBuilder private func seriesDownloadNextAction(tileWidth: CGFloat?) -> some View {
+        if let account = session.account, let api = session.api, !api.isSimulatorPreview, !loadingEpisodes {
+            let optimizable = downloads.nextUnwatchedEpisodes(from: episodes, limit: 3, account: account)
+                .filter { Downloads.canOptimize($0) }
+            let original = downloads.nextUnwatchedEpisodes(from: episodes, limit: 3, account: account, compatibleOnly: true)
+            if !optimizable.isEmpty || !original.isEmpty {
+                Menu {
+                    if !original.isEmpty {
+                        Button {
+                            queueNextUnwatched(account: account, api: api, optimized: false, size: .standard)
+                        } label: {
+                            Label {
+                                Text("Download next \(original.count) unwatched (Original)")
+                                Text("Full size. External subtitles aren’t included.")
+                            } icon: { Image(systemName: "arrow.down.circle") }
+                        }
+                        .accessibilityIdentifier("downloadNextUnwatchedOriginal")
+                    }
+                    if !optimizable.isEmpty {
+                        Section("Converted by your server") {
+                            ForEach(DownloadSize.allCases) { size in
+                                Button {
+                                    queueNextUnwatched(account: account, api: api, optimized: true, size: size)
+                                } label: {
+                                    Label {
+                                        Text("Next \(optimizable.count) unwatched · \(size.title)")
+                                        Text(size.perHour)
+                                    } icon: { Image(systemName: "arrow.down.circle.dotted") }
+                                }
+                                .accessibilityIdentifier("downloadNextUnwatched-\(size.rawValue)")
+                            }
+                        }
+                    }
+                } label: {
+                    ActionTile(title: "Download", systemImage: "arrow.down.circle")
+                }
+                .frame(width: tileWidth)
+                .accessibilityIdentifier("seriesDownloadMenu")
+                .accessibilityLabel("Download next unwatched episodes")
+            }
+        }
+    }
+
+    private func playRandomFromCurrentSeason() {
+        let pool = episodes
+        let alternate = pool.count > 1 ? pool.filter { $0.id != featuredEpisode?.id }.randomElement() : nil
+        guard let chosen = alternate ?? pool.randomElement() else { return }
+        ReelHaptics.light()
+        playback.present(chosen)
+    }
+
+    private func playRandomFromSeries() async {
+        guard let api = session.api else { return }
+        pickingRandomEpisode = true
+        defer { pickingRandomEpisode = false }
+        do {
+            let page = try await api.page("Shows/\(item.id)/Episodes", query: ["isMissing": "false", "limit": "500"])
+            let pool = page.Items.isEmpty ? episodes : page.Items
+            guard let chosen = pool.randomElement() else {
+                showActionNotice("No episodes are available to play.")
+                return
+            }
+            ReelHaptics.light()
+            playback.present(chosen)
+        } catch {
+            playRandomFromCurrentSeason()
+        }
+    }
+
+    private func queueNextUnwatched(account: Account, api: JellyfinAPI, optimized: Bool, size: DownloadSize) {
+        let count = downloads.downloadNextUnwatched(episodes, count: 3, account: account, api: api, optimized: optimized, size: size)
+        if count > 0 {
+            ReelHaptics.success()
+            showActionNotice(count == 1 ? "Queued 1 episode for offline viewing." : "Queued \(count) episodes for offline viewing.")
+        } else {
+            showActionNotice("No new unwatched episodes could be queued.")
+        }
+    }
+
+    private func openInExternalPlayer(_ player: ExternalPlayerApp, streamURL: URL) {
+        guard let url = player.handoffURL(for: streamURL) else {
+            showActionNotice("Couldn’t build a link for \(player.name).")
+            return
+        }
+        ReelHaptics.light()
+        openURL(url) { accepted in
+            if !accepted {
+                showActionNotice("\(player.name) isn’t installed on this device.")
+            }
+        }
+    }
+
+    private func showActionNotice(_ message: String) {
+        noticeTask?.cancel()
+        actionNotice = message
+        noticeTask = Task { @MainActor in
+            do { try await Task.sleep(for: .seconds(4)) } catch { return }
+            actionNotice = nil
         }
     }
 
@@ -629,21 +853,29 @@ struct DetailView: View {
                 ScrollView(.horizontal) {
                     LazyHStack(alignment: .top, spacing: 16) {
                         ForEach(people.prefix(24)) { person in
-                            VStack(alignment: large ? .leading : .center, spacing: 8) {
-                                Group {
-                                    if person.PrimaryImageTag != nil {
-                                        Artwork(item: MediaItem(Id: person.Id, Name: person.Name, ImageTags: person.PrimaryImageTag.map { ["Primary": $0] }), width: 250)
-                                    } else {
-                                        // No photo on the server: the person's initials, not a film placeholder.
-                                        Circle().fill(Color.reelSurface)
-                                            .overlay { Text(Self.initials(person.Name)).font(.title2.weight(.semibold)).foregroundStyle(Color.reelMuted) }
+                            NavigationLink { PersonDetailView(person: person) } label: {
+                                VStack(alignment: large ? .leading : .center, spacing: 8) {
+                                    Group {
+                                        if person.PrimaryImageTag != nil {
+                                            Artwork(item: MediaItem(Id: person.Id, Name: person.Name, Type: "Person", ImageTags: person.PrimaryImageTag.map { ["Primary": $0] }), width: 250, placeholderSymbol: "person.fill")
+                                        } else {
+                                            // No photo on the server: the person's initials, not a film placeholder.
+                                            Circle().fill(Color.reelSurface)
+                                                .overlay { Text(Self.initials(person.Name)).font(.title2.weight(.semibold)).foregroundStyle(Color.reelMuted) }
+                                        }
                                     }
-                                }
                                     .frame(width: 84, height: 84).clipShape(Circle())
                                     .overlay(Circle().strokeBorder(Color.reelHairline, lineWidth: 1))
-                                Text(person.Name).font(.subheadline.weight(.semibold)).lineLimit(large ? 3 : 2).multilineTextAlignment(large ? .leading : .center)
-                                Text(person.Role ?? "").font(.caption).foregroundStyle(Color.reelMuted).lineLimit(2).multilineTextAlignment(large ? .leading : .center)
-                            }.frame(width: large ? castCellWidth : 100, alignment: large ? .leading : .center).accessibilityElement(children: .combine)
+                                    Text(person.Name).font(.subheadline.weight(.semibold)).foregroundStyle(Color.reelText).lineLimit(large ? 3 : 2).multilineTextAlignment(large ? .leading : .center)
+                                    Text(person.Role ?? "").font(.caption).foregroundStyle(Color.reelMuted).lineLimit(2).multilineTextAlignment(large ? .leading : .center)
+                                }
+                                .frame(width: large ? castCellWidth : 100, alignment: large ? .leading : .center)
+                                .contentShape(Rectangle())
+                                .accessibilityElement(children: .combine)
+                            }
+                            .buttonStyle(ReelCardButtonStyle(scale: 0.95))
+                            .accessibilityIdentifier("person-\(person.id)")
+                            .accessibilityHint("View filmography in your library")
                         }
                     }.scrollTargetLayout()
                 }

@@ -9,6 +9,8 @@ struct MainView: View {
     @Environment(SyncPlayClient.self) private var syncPlay
     @State private var playback = PlaybackController()
     @State private var selectedTab = RootTab.home
+    @State private var activePinnedShelfID: String?
+    @State private var finishedOfflineTarget: (accountID: String, itemID: String)?
     @State private var sidebarVisible = false
     @State private var foldable = false
     /// Every fold band the screen reports, in global coordinates.
@@ -16,6 +18,7 @@ struct MainView: View {
     @State private var screenInsets = EdgeInsets()
     @State private var windowWidth: CGFloat = 0
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     #if DEBUG
     @Environment(\.simulatedFoldDivisions) private var simulatedFoldDivisions
@@ -42,16 +45,17 @@ struct MainView: View {
         let sidebarWidth = sidebarWidth(in: windowWidth)
         HStack(spacing: 0) {
             if let sidebarWidth {
-                ReelSidebar(selection: $selectedTab)
+                ReelSidebar(selection: $selectedTab, activePinnedID: $activePinnedShelfID)
                     .frame(width: sidebarWidth)
                     .transition(.move(edge: .leading).combined(with: .opacity))
             }
             tabs(hidesTabBar: sidebarWidth != nil)
         }
-        .animation(.smooth(duration: 0.3), value: sidebarWidth == nil)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: sidebarWidth == nil)
         // The sidebar lists More's destinations itself, and the tab bar reaches them through More.
         .onChange(of: sidebarWidth == nil) { _, tabBar in
             if tabBar, [.media, .liveTV, .requests, .devices, .settings].contains(selectedTab) { selectedTab = .more }
+            if tabBar, selectedTab == .pinned { activePinnedShelfID = nil; selectedTab = .library }
             if !tabBar, selectedTab == .more { selectedTab = .home }
         }
         // Only the width decides the layout. The keyboard changes the height, and drawing the tabs again
@@ -100,6 +104,22 @@ struct MainView: View {
             }
         }
         .onChange(of: selectedTab) { _, _ in ReelHaptics.selection() }
+        .onChange(of: playback.ended) { _, ended in
+            if ended {
+                if playback.method == "Offline", let accountID = session.account?.id, let itemID = playback.activeItem?.id {
+                    finishedOfflineTarget = (accountID, itemID)
+                }
+            } else {
+                // The viewer replayed or scrubbed back into the video; keep the download.
+                finishedOfflineTarget = nil
+            }
+        }
+        .onChange(of: playback.activeItem?.id) { _, activeID in
+            if let finished = finishedOfflineTarget, activeID != finished.itemID {
+                finishedOfflineTarget = nil
+                downloads.removeIfAutoDeleteEnabled(accountID: finished.accountID, itemID: finished.itemID)
+            }
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active, let api = session.api { Task { await playback.retryReports(api: api); session.libraryRevision += 1 } }
         }
@@ -120,6 +140,14 @@ struct MainView: View {
                 Tab(value: RootTab.requests) { NavigationStack { RequestsView() }.modifier(style) } label: { tabLabel("Requests", systemImage: "sparkle.magnifyingglass", tab: .requests) }
                 Tab(value: RootTab.devices) { NavigationStack { RemoteSessionsView() }.modifier(style) } label: { tabLabel("Devices", systemImage: "airplay.video", tab: .devices) }
                 Tab(value: RootTab.settings) { NavigationStack { SettingsView() }.modifier(style) } label: { tabLabel("Settings", systemImage: "slider.horizontal.3", tab: .settings) }
+                Tab(value: RootTab.pinned) {
+                    NavigationStack {
+                        PinnedShelfHostView(shelfID: activePinnedShelfID) {
+                            activePinnedShelfID = nil
+                            selectedTab = .library
+                        }
+                    }.modifier(style)
+                } label: { tabLabel("Pinned", systemImage: "pin", tab: .pinned) }
             } else {
                 Tab(value: RootTab.more) { NavigationStack { MoreView() }.modifier(style) } label: { tabLabel("More", systemImage: "ellipsis.circle", tab: .more) }
             }
@@ -179,6 +207,31 @@ private struct TabContentStyle: ViewModifier {
             .onChange(of: placement, initial: true) { _, placement in
                 sidebarVisible = placement == .sidebar
             }
+    }
+}
+
+private struct PinnedShelfHostView: View {
+    let shelfID: String?
+    let fallbackToLibrary: () -> Void
+    @Environment(Session.self) private var session
+    private let homePreferences = HomePreferencesStore.shared
+
+    var body: some View {
+        let shelves = homePreferences.config(for: session.account?.id).sidebarPinnedShelves
+        if let shelfID, let shelf = shelves.first(where: { $0.id == shelfID }) {
+            LibraryView(mode: .library, pinnedShelf: shelf)
+                .id(shelf.id)
+        } else {
+            ContentUnavailableView {
+                Label("Pinned view removed", systemImage: "pin.slash")
+            } description: {
+                Text("This pinned filter or collection is no longer in your sidebar.")
+            } actions: {
+                Button("Open Library", action: fallbackToLibrary)
+                    .buttonStyle(PrimaryButton())
+            }
+            .reelCanvas()
+        }
     }
 }
 

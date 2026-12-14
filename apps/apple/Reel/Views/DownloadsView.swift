@@ -6,6 +6,8 @@ struct DownloadsView: View {
     @Environment(Downloads.self) private var downloads
     @Environment(PlaybackController.self) private var playback
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.foldCrease) private var foldCrease
+    @AppStorage(Downloads.autoDeleteWatchedKey) private var autoDeleteWatched = false
     @State private var removing: DownloadedItem?
     @State private var error: String?
 
@@ -28,6 +30,19 @@ struct DownloadsView: View {
             if showsInvitation { emptyLibrary } else { list }
         }
         .reelCanvas().navigationTitle("Downloads").navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Toggle("Auto-delete watched downloads", isOn: $autoDeleteWatched)
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("downloadsOptions")
+                .accessibilityLabel("Download options")
+            }
+        }
         .confirmationDialog("Remove this download?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible, presenting: removing) { item in
             Button("Remove download", role: .destructive) {
                 guard session.account?.id == item.accountID else { removing = nil; return }
@@ -86,6 +101,17 @@ struct DownloadsView: View {
             }
 
             Section {
+                Toggle("Auto-delete watched downloads", isOn: $autoDeleteWatched)
+                    .tint(Color.reelBlue)
+                    .accessibilityIdentifier("autoDeleteWatchedDownloads")
+            } header: {
+                Text("Offline options")
+            } footer: {
+                Text("Remove finished offline downloads from this device after you finish watching them.")
+            }
+            .listRowBackground(Color.reelSurface)
+
+            Section {
                 Label {
                     Text("Saved on this device. Offline progress stays local and never changes your server’s history.")
                         .font(.footnote).fixedSize(horizontal: false, vertical: true)
@@ -95,11 +121,12 @@ struct DownloadsView: View {
             }.listRowBackground(Color.clear)
         }
         .listStyle(.insetGrouped).scrollContentBackground(.hidden)
-        .frame(maxWidth: 860).frame(maxWidth: .infinity)
+        .modifier(ReadableColumn())
     }
 
     private var emptyLibrary: some View {
         GeometryReader { geometry in
+            let spread = FoldSpread(crease: foldCrease, in: geometry.frame(in: .global))
             ScrollView {
                 VStack(spacing: 24) {
                     Image(systemName: "arrow.down.circle")
@@ -120,7 +147,9 @@ struct DownloadsView: View {
                     }.buttonStyle(PrimaryButton()).frame(maxWidth: 280).accessibilityIdentifier("downloadsBrowseLibrary")
                 }
                 .frame(maxWidth: 400).padding(.horizontal, 24).padding(.vertical, 32)
-                .frame(maxWidth: .infinity, minHeight: geometry.size.height)
+                .frame(width: spread?.leadingWidth)
+                .frame(minHeight: geometry.size.height)
+                .frame(maxWidth: .infinity, alignment: spread == nil ? .center : .leading)
             }
         }
     }
@@ -161,12 +190,24 @@ struct DownloadsView: View {
             if let message = downloads.errors[key] {
                 Label("Download interrupted", systemImage: "exclamationmark.circle").font(.caption.weight(.medium)).foregroundStyle(.orange)
                 Text(message).font(.footnote).foregroundStyle(Color.reelMuted)
-                Button("Retry download") {
-                    guard let account = session.account, let api = session.api,
-                          key.hasPrefix(account.id + "|"), let item = downloads.requested[key] else { return }
-                    downloads.download(item, account: account, api: api, optimized: downloads.optimized.contains(key))
-                }.buttonStyle(QuietButton()).accessibilityIdentifier("retryDownload")
-                    .disabled(session.api == nil)
+                HStack(spacing: 10) {
+                    Button("Retry download") {
+                        guard let account = session.account, let api = session.api,
+                              key.hasPrefix(account.id + "|"), let item = downloads.requested[key] else { return }
+                        downloads.download(
+                            item,
+                            account: account,
+                            api: api,
+                            optimized: downloads.optimized.contains(key),
+                            size: downloads.sizes[key] ?? .standard
+                        )
+                    }.buttonStyle(QuietButton()).accessibilityIdentifier("retryDownload")
+                        .disabled(session.api == nil)
+                    Button("Dismiss") {
+                        guard let account = session.account, key.hasPrefix(account.id + "|") else { return }
+                        downloads.cancel(key)
+                    }.buttonStyle(QuietButton()).accessibilityIdentifier("dismissFailedDownload")
+                }
             } else {
                 HStack(spacing: 12) {
                     if let progress = downloads.progress[key] {

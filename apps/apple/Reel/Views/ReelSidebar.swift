@@ -1,15 +1,26 @@
 import SwiftUI
 
 /// Every destination in the app, shown as tab bar items on iPhone and as sidebar rows on iPad.
-enum RootTab: Hashable { case home, library, search, downloads, more, media, liveTV, requests, devices, settings }
+enum RootTab: Hashable { case home, library, search, downloads, more, media, liveTV, requests, devices, settings, pinned }
 
 /// The iPad sidebar. It sits on the app's own canvas, like the web app's sidebar, lists every
 /// destination instead of hiding some behind More, and keeps Settings and the signed-in account at
 /// its foot.
 struct ReelSidebar: View {
     @Binding var selection: RootTab
+    @Binding var activePinnedID: String?
     @Environment(Session.self) private var session
     @State private var showingServers = false
+    private let homePreferences = HomePreferencesStore.shared
+
+    init(selection: Binding<RootTab>, activePinnedID: Binding<String?> = .constant(nil)) {
+        _selection = selection
+        _activePinnedID = activePinnedID
+    }
+
+    private var pinnedShelves: [PinnedSmartShelf] {
+        homePreferences.config(for: session.account?.id).sidebarPinnedShelves
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -20,6 +31,12 @@ struct ReelSidebar: View {
                     row(.home, "Home", icon: "house")
                     row(.library, "Library", icon: "square.grid.2x2")
                     row(.downloads, "Downloads", icon: "arrow.down.circle")
+                    if !pinnedShelves.isEmpty {
+                        sectionTitle("Pinned")
+                        ForEach(pinnedShelves) { shelf in
+                            pinnedRow(shelf)
+                        }
+                    }
                     sectionTitle("Explore")
                     row(.media, "Media", icon: "rectangle.stack")
                     row(.liveTV, "Live TV", icon: "tv")
@@ -47,7 +64,7 @@ struct ReelSidebar: View {
     /// Looks like a search field and opens Search, where the real field takes the keyboard.
     private var searchField: some View {
         let selected = selection == .search
-        return Button { selection = .search } label: {
+        return Button { activePinnedID = nil; selection = .search } label: {
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass").font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(selected ? Color.reelBlue : Color.reelMuted)
@@ -69,7 +86,7 @@ struct ReelSidebar: View {
 
     private func row(_ tab: RootTab, _ title: String, icon: String) -> some View {
         let selected = selection == tab
-        return Button { selection = tab } label: {
+        return Button { activePinnedID = nil; selection = tab } label: {
             HStack(spacing: 14) {
                 Image(systemName: icon)
                     .symbolVariant(selected ? .fill : .none)
@@ -98,6 +115,57 @@ struct ReelSidebar: View {
         .hoverEffect(.highlight)
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier(title)
+    }
+
+    private func pinnedRow(_ shelf: PinnedSmartShelf) -> some View {
+        let selected = selection == .pinned && activePinnedID == shelf.id
+        return Button {
+            activePinnedID = shelf.id
+            selection = .pinned
+        } label: {
+            HStack(spacing: 14) {
+                Image(systemName: shelf.symbol)
+                    .font(.system(size: 17, weight: selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? Color.reelBlue : Color.reelMuted)
+                    .frame(width: 26)
+                Text(shelf.title)
+                    .font(.body.weight(selected ? .semibold : .medium))
+                    .foregroundStyle(selected ? Color.reelText : Color.reelText.opacity(0.84))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 12).frame(minHeight: 44)
+            .background {
+                if selected {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.reelSurfaceRaised)
+                        .overlay { RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.reelHairline) }
+                        .overlay(alignment: .leading) {
+                            RoundedRectangle(cornerRadius: 2).fill(Color.reelBlue).frame(width: 3, height: 18).padding(.leading, 2)
+                        }
+                }
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(SidebarPressStyle())
+        .hoverEffect(.highlight)
+        .contextMenu {
+            if let accountID = session.account?.id {
+                Button {
+                    if selected { activePinnedID = nil; selection = .library }
+                    homePreferences.setPinDestinations(id: shelf.id, home: shelf.pinToHome, sidebar: false, for: accountID)
+                } label: {
+                    Label("Remove from Sidebar", systemImage: "sidebar.left")
+                }
+                Button(role: .destructive) {
+                    if selected { activePinnedID = nil; selection = .library }
+                    homePreferences.unpin(id: shelf.id, for: accountID)
+                } label: {
+                    Label("Unpin everywhere", systemImage: "pin.slash")
+                }
+            }
+        }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("sidebarPinned-\(shelf.id)")
     }
 
     private func sectionTitle(_ title: String) -> some View {
