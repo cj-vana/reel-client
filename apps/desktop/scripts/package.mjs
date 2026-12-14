@@ -3,6 +3,7 @@ import { readFile, writeFile, mkdir, cp, rm } from 'node:fs/promises';
 import { resolve, relative, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { packager } from '@electron/packager';
+import { downloadArtifact } from '@electron/get';
 import { flipFuses, getCurrentFuseWire, FuseVersion, FuseV1Options } from '@electron/fuses';
 import { listPackage, extractFile, statFile } from '@electron/asar';
 import { packageManifest } from './package-manifest.mjs';
@@ -24,12 +25,16 @@ const zipDir = resolve(root, '.cache/electron'), zipName = `electron-v${electron
 await mkdir(zipDir, { recursive: true });
 let zipBytes;
 try { zipBytes = await readFile(zip); } catch {
-  const response = await fetch(`https://github.com/electron/electron/releases/download/v${encodeURIComponent(electronVersion)}/${encodeURIComponent(zipName)}`, { signal: AbortSignal.timeout(180000) });
-  if (!response.ok) throw new Error('Electron download failed');
-  const downloaded = Buffer.from(await response.arrayBuffer());
-  if (createHash('sha256').update(downloaded).digest('hex') !== expectedRuntimeSha) throw new Error('Electron archive checksum mismatch');
-  await writeFile(zip, downloaded, { flag: 'wx' });
-  zipBytes = downloaded;
+  const cached = await downloadArtifact({
+    version: electronVersion,
+    artifactName: 'electron',
+    platform,
+    arch,
+    checksums: { [zipName]: expectedRuntimeSha }
+  });
+  zipBytes = await readFile(cached);
+  if (createHash('sha256').update(zipBytes).digest('hex') !== expectedRuntimeSha) throw new Error('Electron archive checksum mismatch');
+  await cp(cached, zip);
 }
 const runtimeSha256 = createHash('sha256').update(zipBytes).digest('hex');
 if (runtimeSha256 !== expectedRuntimeSha) throw new Error('Electron archive checksum mismatch');
