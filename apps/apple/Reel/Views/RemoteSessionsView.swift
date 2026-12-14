@@ -6,9 +6,30 @@ struct RemoteSessionsView: View {
     @Environment(PlaybackController.self) private var playback
     @Environment(RemoteSessions.self) private var remote
     @Environment(SyncPlayClient.self) private var sync
+    @Environment(\.foldCrease) private var foldCrease
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var groupName = ""
 
     var body: some View {
+        GeometryReader { geometry in
+            let spread = dynamicTypeSize.isAccessibilitySize
+                ? nil
+                : FoldSpread(crease: foldCrease, in: geometry.frame(in: .global))
+            if let spread {
+                spreadLayout(width: geometry.size.width, spread: spread)
+            } else {
+                listLayout
+            }
+        }
+        .reelCanvas()
+        .navigationTitle("Players & watch together")
+        .task(id: session.revision) {
+            sync.configure(api: session.api, playback: playback)
+            await refreshAll()
+        }
+    }
+
+    private var listLayout: some View {
         List {
             if session.api?.isSimulatorPreview == true {
                 Section {
@@ -98,18 +119,260 @@ struct RemoteSessionsView: View {
                     .foregroundStyle(Color.reelMuted)
             }
         }
-        .scrollContentBackground(.hidden).background(Color.reelBackground)
-        .navigationTitle("Players & watch together")
-        .task(id: session.revision) {
-            sync.configure(api: session.api, playback: playback)
-            if let api = session.api {
-                async let players: Void = remote.refresh(api: api)
-                async let groups: Void = sync.refresh()
-                _ = await (players, groups)
+        .modifier(ReadableColumn())
+        .scrollContentBackground(.hidden)
+        .refreshable { await refreshAll() }
+    }
+
+    private func spreadLayout(width: CGFloat, spread: FoldSpread) -> some View {
+        let leftWidth = max(0, spread.leadingWidth - FoldSpread.gutter)
+        let hingeWidth = spread.crease.width + 2 * FoldSpread.gutter
+        let rightWidth = max(0, width - spread.trailingStart - FoldSpread.gutter)
+        let outerPadding: CGFloat = min(leftWidth, rightWidth) < 360 ? 16 : 24
+
+        return HStack(alignment: .top, spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if session.api?.isSimulatorPreview == true {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Label("Preview protects every player", systemImage: "eye")
+                                .font(.subheadline.weight(.semibold)).foregroundStyle(Color.reelText)
+                            Text("Players and groups can be viewed. Remote commands and group changes are disabled for real servers in the simulator.")
+                                .font(.footnote).foregroundStyle(Color.reelMuted)
+                        }
+                        .padding(16)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.reelSurface, in: RoundedRectangle(cornerRadius: 16))
+                        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.reelHairline, lineWidth: 1))
+                    }
+
+                    if let selectedItem {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Eyebrow(text: "Selected title").padding(.horizontal, 4)
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(selectedItem.title).font(.headline).foregroundStyle(Color.reelText)
+                                Text(selectedItem.subtitle).font(.subheadline).foregroundStyle(Color.reelMuted)
+                            }
+                            .padding(16)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.reelSurface, in: RoundedRectangle(cornerRadius: 16))
+                            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.reelHairline, lineWidth: 1))
+                        }
+                    }
+
+                    Eyebrow(text: "Other players").padding(.horizontal, 4)
+
+                    if remote.loading && remote.sessions.isEmpty {
+                        ProgressView("Finding players…")
+                            .padding(18)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.reelSurface, in: RoundedRectangle(cornerRadius: 16))
+                            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.reelHairline, lineWidth: 1))
+                    } else if remote.sessions.isEmpty {
+                        Text("No controllable players are online. Open Jellyfin on a TV or another device with remote control enabled for your account.")
+                            .font(.subheadline).foregroundStyle(Color.reelMuted)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(16)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.reelSurface, in: RoundedRectangle(cornerRadius: 16))
+                            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.reelHairline, lineWidth: 1))
+                    }
+
+                    ForEach(remote.sessions) { player in
+                        sessionContent(player)
+                            .padding(16)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.reelSurface, in: RoundedRectangle(cornerRadius: 16))
+                            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.reelHairline, lineWidth: 1))
+                    }
+
+                    if let error = remote.error {
+                        Text(error).foregroundStyle(.orange).font(.footnote)
+                            .padding(.horizontal, 4).accessibilityIdentifier("remoteError")
+                    }
+                    if let notice = remote.notice {
+                        Text(notice).font(.footnote).foregroundStyle(Color.reelBlue)
+                            .padding(.horizontal, 4).accessibilityIdentifier("remoteNotice")
+                    }
+
+                    Button {
+                        Task { if let api = session.api { await remote.refresh(api: api) } }
+                    } label: {
+                        Label("Refresh players", systemImage: "arrow.clockwise").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(QuietButton())
+                    .accessibilityIdentifier("refreshRemote")
+
+                    Text("Commands control the selected device and can change its watch history. A sent command confirms server acceptance; the receiver controls playback.")
+                        .font(.footnote).foregroundStyle(Color.reelMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 4)
+                }
+                .padding(.leading, outerPadding)
+                .padding(.trailing, 0)
+                .padding(.vertical, 16)
             }
+            .frame(width: leftWidth)
+            .refreshable { await refreshAll() }
+
+            Color.clear.frame(width: hingeWidth)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Eyebrow(text: "Watch together").padding(.horizontal, 4)
+
+                    if let group = sync.group {
+                        VStack(alignment: .leading, spacing: 14) {
+                            HStack {
+                                Label(group.GroupName, systemImage: "person.2.wave.2")
+                                    .font(.headline).foregroundStyle(Color.reelText)
+                                Spacer()
+                                Text(sync.state).font(.subheadline.weight(.semibold)).foregroundStyle(Color.reelBlue)
+                            }.accessibilityIdentifier("activeSyncGroup")
+                            Text("Connected · \(Int(sync.latency * 1_000)) ms round trip")
+                                .font(.caption).foregroundStyle(Color.reelMuted)
+                            if let selectedItem {
+                                VStack(spacing: 10) {
+                                    Button("Play selected title together") { Task { await sync.setQueue(selectedItem) } }
+                                        .buttonStyle(PrimaryButton())
+                                        .frame(maxWidth: .infinity)
+                                        .accessibilityIdentifier("syncPlaySelected")
+                                    Button("Add selected title to group queue") { Task { await sync.enqueue(selectedItem) } }
+                                        .buttonStyle(QuietButton())
+                                        .frame(maxWidth: .infinity)
+                                        .accessibilityIdentifier("syncQueueSelected")
+                                }
+                            }
+                            HStack {
+                                Button("Pause") { Task { await sync.request("Pause") } }.accessibilityIdentifier("syncPause")
+                                Spacer()
+                                Button("Resume") { Task { await sync.request("Unpause") } }.accessibilityIdentifier("syncUnpause")
+                                Spacer()
+                                Button("Stop") { Task { await sync.request("Stop") } }.accessibilityIdentifier("syncStop")
+                            }
+                            .buttonStyle(.borderless)
+                            .padding(.vertical, 4)
+                            HStack {
+                                Button("Previous item") { Task { await sync.request("PreviousItem") } }.accessibilityIdentifier("syncPrevious")
+                                Spacer()
+                                Button("Next item") { Task { await sync.request("NextItem") } }.accessibilityIdentifier("syncNext")
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(sync.currentEntry == nil)
+                            Rectangle().fill(Color.reelHairline).frame(height: 1)
+                            Button("Leave group", role: .destructive) { Task { await sync.leave() } }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .accessibilityIdentifier("syncLeave")
+                        }
+                        .padding(16)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.reelSurface, in: RoundedRectangle(cornerRadius: 16))
+                        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.reelHairline, lineWidth: 1))
+                    } else {
+                        if sync.loading && sync.groups.isEmpty {
+                            ProgressView("Loading groups…")
+                                .padding(18)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Color.reelSurface, in: RoundedRectangle(cornerRadius: 16))
+                                .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.reelHairline, lineWidth: 1))
+                        }
+
+                        if !sync.groups.isEmpty {
+                            VStack(spacing: 10) {
+                                ForEach(sync.groups) { group in
+                                    Button {
+                                        Task { await sync.join(group) }
+                                    } label: {
+                                        HStack {
+                                            VStack(alignment: .leading, spacing: 4) {
+                                                Text(group.GroupName).font(.headline).foregroundStyle(Color.reelText)
+                                                Text("\(group.Participants.count) participants · \(group.State)").font(.caption).foregroundStyle(Color.reelMuted)
+                                            }
+                                            Spacer()
+                                            Text("Join")
+                                                .font(.subheadline.weight(.semibold))
+                                                .foregroundStyle(Color.reelBlue)
+                                        }
+                                        .padding(16)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(Color.reelSurface, in: RoundedRectangle(cornerRadius: 16))
+                                        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.reelHairline, lineWidth: 1))
+                                        .contentShape(RoundedRectangle(cornerRadius: 16))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(sync.busy || !sync.canJoin || protected)
+                                    .accessibilityIdentifier("syncJoin-\(group.id)")
+                                }
+                            }
+                        } else if !sync.loading {
+                            Text("No groups are available.")
+                                .font(.subheadline).foregroundStyle(Color.reelMuted)
+                                .padding(16)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Color.reelSurface, in: RoundedRectangle(cornerRadius: 16))
+                                .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.reelHairline, lineWidth: 1))
+                        }
+
+                        VStack(alignment: .leading, spacing: 12) {
+                            TextField("Group name", text: $groupName)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 12)
+                                .background(Color.reelFill, in: RoundedRectangle(cornerRadius: ReelRadius.control))
+                                .accessibilityIdentifier("syncGroupName")
+                            Button {
+                                Task { await sync.create(name: groupName) }
+                            } label: {
+                                Label(sync.busy ? "Connecting…" : "Create a group", systemImage: "plus.circle")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(PrimaryButton())
+                            .disabled(sync.busy || !sync.canCreate || protected)
+                            .accessibilityIdentifier("syncCreate")
+                            if !sync.canJoin && !sync.loading {
+                                Text("SyncPlay needs playback and group access in your Jellyfin user permissions.")
+                                    .font(.footnote).foregroundStyle(Color.reelMuted)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .padding(16)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.reelSurface, in: RoundedRectangle(cornerRadius: 16))
+                        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.reelHairline, lineWidth: 1))
+                    }
+
+                    if let error = sync.error {
+                        Text(error).font(.footnote).foregroundStyle(.orange)
+                            .padding(.horizontal, 4).accessibilityIdentifier("syncError")
+                    }
+
+                    Button {
+                        Task { await sync.refresh() }
+                    } label: {
+                        Label("Refresh groups", systemImage: "arrow.clockwise").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(QuietButton())
+                    .accessibilityIdentifier("refreshSyncGroups")
+
+                    Text("SyncPlay uses Jellyfin’s live group events and server clock to schedule native playback. Leaving stops your local group playback; it does not stop other participants.")
+                        .font(.footnote).foregroundStyle(Color.reelMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 4)
+                }
+                .padding(.leading, 0)
+                .padding(.trailing, outerPadding)
+                .padding(.vertical, 16)
+            }
+            .frame(width: rightWidth)
+            .refreshable { await refreshAll() }
         }
-        .refreshable {
-            if let api = session.api { await remote.refresh(api: api) }
+    }
+
+    private func refreshAll() async {
+        if let api = session.api {
+            async let players: Void = remote.refresh(api: api)
+            async let groups: Void = sync.refresh()
+            _ = await (players, groups)
+        } else {
             await sync.refresh()
         }
     }
@@ -117,6 +380,10 @@ struct RemoteSessionsView: View {
     private var protected: Bool { session.api?.isSimulatorPreview != false }
 
     private func sessionRow(_ player: RemoteSession) -> some View {
+        sessionContent(player).padding(.vertical, 8).listRowBackground(Color.reelSurface)
+    }
+
+    private func sessionContent(_ player: RemoteSession) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
                 Image(systemName: "tv").font(.title2).foregroundStyle(Color.reelBlue)
@@ -146,7 +413,7 @@ struct RemoteSessionsView: View {
                     Button("Queue") { play(selectedItem, player: player, mode: "PlayLast") }.accessibilityIdentifier("remote-queue-\(player.id)")
                 }.disabled(!player.acceptsVideo || remote.busy || protected).buttonStyle(.borderless).font(.subheadline)
             }
-        }.padding(.vertical, 8).listRowBackground(Color.reelSurface)
+        }
     }
 
     private func command(_ command: String, player: RemoteSession, offset: Double = 0) {

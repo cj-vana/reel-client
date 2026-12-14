@@ -961,9 +961,9 @@ final class ReelTests: XCTestCase {
         window.windowLevel = .normal + 1
         defer { window.isHidden = true; window.rootViewController = nil }
 
-        func show(_ view: some View, on screen: Screen, as name: String, settle: Double) async throws {
+        func show(_ view: some View, on screen: Screen, as name: String, settle: Double, seerrStore: SeerrStore? = nil) async throws {
             let root = view.environment(downloads).environment(preferences).environment(mediaHub)
-                .environment(remoteSessions).environment(syncPlay).environment(seerr)
+                .environment(remoteSessions).environment(syncPlay).environment(seerrStore ?? seerr)
                 .preferredColorScheme(.dark).tint(Color.reelBlue).foregroundStyle(Color.reelText)
             let hosting = UIHostingController(rootView: root)
             hosting.traitOverrides.horizontalSizeClass = screen.sizeClass
@@ -991,8 +991,8 @@ final class ReelTests: XCTestCase {
             Screen(label: "phone-largetext-402x874", size: CGSize(width: 402, height: 874), sizeClass: .compact, fold: nil,
                    browseOnly: true, contentSize: .accessibilityExtraExtraExtraLarge),
         ]
-        // Library renders across Flat, Book, Outer folded, and Phone postures.
-        let libraryScreens: [(screen: Screen, onFoldable: Bool)] = [
+        // Flat, Book, Outer folded, and Phone postures shared by Requests and Library captures.
+        let postureScreens: [(screen: Screen, onFoldable: Bool)] = [
             (Screen(label: "flat-951x669", size: CGSize(width: 951, height: 669), sizeClass: .regular, fold: nil, spread: nil), true),
             (Screen(label: "book-951x669", size: CGSize(width: 951, height: 669), sizeClass: .regular, fold: nil,
                     spread: CGRect(x: 471, y: 0, width: 9, height: 669)), true),
@@ -1002,7 +1002,87 @@ final class ReelTests: XCTestCase {
             (Screen(label: "outer-466x678", size: CGSize(width: 466, height: 678), sizeClass: .compact, fold: nil, spread: nil), false),
             (Screen(label: "phone-402x874", size: CGSize(width: 402, height: 874), sizeClass: .compact, fold: nil, spread: nil), false),
         ]
-        for target in libraryScreens {
+
+        if let seerrAddress = environment["REEL_RENDER_SEERR_SERVER"],
+           let seerrURL = URL(string: seerrAddress), seerrURL.host == "127.0.0.1" {
+            seerr.restore(accountID: account.id)
+            defer {
+                try? seerr.disconnect()
+                SeerrArtworkCache.shared.clear()
+            }
+            try await seerr.connect(server: seerrAddress, key: "fixture-seerr", username: "", password: "", usingKey: true, accountID: account.id)
+            await seerr.refreshPendingCount()
+            if let seerrAPI = seerr.api, let seerrUser = seerr.connection?.user {
+                let existing = (try? await seerrAPI.myRequests(userID: seerrUser.id))?.results ?? []
+                if existing.isEmpty {
+                    _ = try? await seerrAPI.create(
+                        title: SeerrTitle(id: 101, mediaType: "movie"),
+                        kind: .movie,
+                        seasons: [],
+                        is4k: false,
+                        user: seerrUser
+                    )
+                }
+            }
+            let bookScreens = postureScreens.filter { $0.screen.spread != nil }
+            for target in postureScreens {
+                try await show(
+                    NavigationStack { RequestsView() }
+                        .environment(session)
+                        .environment(PlaybackController())
+                        .environment(\.foldCrease, target.screen.spread)
+                        .environment(\.onFoldable, target.onFoldable),
+                    on: target.screen,
+                    as: "requests-discover",
+                    settle: 3.0
+                )
+            }
+            for target in bookScreens {
+                try await show(
+                    NavigationStack { RequestsView(initialSection: "My requests") }
+                        .environment(session)
+                        .environment(PlaybackController())
+                        .environment(\.foldCrease, target.screen.spread)
+                        .environment(\.onFoldable, target.onFoldable),
+                    on: target.screen,
+                    as: "requests-my",
+                    settle: 3.0
+                )
+            }
+            if let landscapeBook = bookScreens.first {
+                try await show(
+                    NavigationStack { RequestsView() }
+                        .environment(session)
+                        .environment(PlaybackController())
+                        .environment(\.foldCrease, landscapeBook.screen.spread)
+                        .environment(\.onFoldable, landscapeBook.onFoldable),
+                    on: landscapeBook.screen,
+                    as: "requests-connect",
+                    settle: 2.0,
+                    seerrStore: SeerrStore()
+                )
+            }
+            for target in bookScreens {
+                let divisions: [CGRect] = target.screen.spread.map { [$0] } ?? []
+                try await show(
+                    MainView(initialTab: .more)
+                        .environment(session)
+                        .environment(\.simulatedFoldDivisions, divisions),
+                    on: target.screen,
+                    as: "more",
+                    settle: 2.5
+                )
+            }
+        }
+        if environment["REEL_RENDER_REQUESTS_ONLY"] != nil {
+            if environment["REEL_RENDER_SEERR_SERVER"] == nil {
+                throw XCTSkip("Set a loopback TEST_RUNNER_REEL_RENDER_SEERR_SERVER with REEL_RENDER_REQUESTS_ONLY.")
+            }
+            return
+        }
+
+        // Library renders across Flat, Book, Outer folded, and Phone postures.
+        for target in postureScreens {
             try await show(
                 NavigationStack { LibraryView(mode: .library) }
                     .environment(session)
@@ -1015,7 +1095,7 @@ final class ReelTests: XCTestCase {
             )
         }
         // Full MainView(initialTab: .library) captures to verify TabView + NavigationStack + Library chrome together.
-        for target in libraryScreens.prefix(4) {
+        for target in postureScreens.prefix(4) {
             let divisions: [CGRect] = target.screen.spread.map { [$0] } ?? []
             try await show(
                 MainView(initialTab: .library)
