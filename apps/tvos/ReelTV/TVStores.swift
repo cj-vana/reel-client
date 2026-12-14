@@ -2,8 +2,8 @@ import Foundation
 import AVFoundation
 import Observation
 
-enum TVTab: Hashable { case home, movies, shows, search, library, settings }
-enum TVRoute: Hashable { case detail(String), library(TVLibraryDestination) }
+enum TVTab: Hashable { case home, movies, shows, search, library, requests, settings }
+enum TVRoute: Hashable { case detail(String), library(TVLibraryDestination), person(Person) }
 enum TVFilter: String, CaseIterable { case all = "All", movies = "Movies", series = "Series" }
 
 @MainActor @Observable final class TVCoordinator {
@@ -12,6 +12,11 @@ enum TVFilter: String, CaseIterable { case all = "All", movies = "Movies", serie
     let preferences = ServerPreferences()
     let watchedLane = TVWatchedLane()
     let removedBrowseCleanup: RemovedBrowsePreferencesCleanup
+    let seerr = SeerrStore()
+    let homeLayout = TVHomeLayoutStore()
+    let localServers = TVLocalServerStore()
+    let introMemory = TVIntroSkipMemory()
+    var pendingSeerrQuery: String?
     var tab = TVTab.home
     /// Fixed so the Movies and Shows tabs keep their browse state while the app runs.
     let moviesTab = TVLibraryDestination(category: "Movies", sort: nil, parent: nil)
@@ -44,17 +49,29 @@ enum TVFilter: String, CaseIterable { case all = "All", movies = "Movies", serie
         removedBrowseCleanup.install(on: session)
     }
 
+    var activeAPI: JellyfinAPI? {
+        guard let account = session.account else { return nil }
+        let server = localServers.effectiveServer(for: account)
+        if server == account.server, let api = session.api { return api }
+        return JellyfinAPI(server: server, token: account.token, userID: account.userID, deviceID: session.deviceID, historyEnabled: !session.privateViewing)
+    }
+
     func activated() async {
+        TVImageCache.shared.sync(revision: session.revision)
         let interruptedSubtitleChange = changingSubtitles
         cancelSubtitleChange()
         if interruptedSubtitleChange { playback.stop(); await playback.flushReports() }
         path = []; tab = .home
+        homeLayout.activate(accountID: session.account?.id)
         session.beforeRemove = { [weak self] account in
             guard let self else { return }
             if account.id == self.session.account?.id { await self.closePlayback() }
             else { await self.playback.flushReports() }
         }
-        if let account = session.account, let api = session.api {
+        if let account = session.account {
+            seerr.restore(accountID: account.id)
+            _ = await localServers.resolve(account: account)
+            guard !Task.isCancelled, session.account?.id == account.id, let api = activeAPI else { return }
             PlaybackReporter.updatePrivacy(api: api)
             await preferences.activate(accountID: account.id, api: api)
             guard !Task.isCancelled, session.account?.id == account.id else { return }
@@ -65,6 +82,16 @@ enum TVFilter: String, CaseIterable { case all = "All", movies = "Movies", serie
     func detail(_ item: MediaItem) {
         if item.isContainer { openLibrary(parent: item) }
         else { path.append(.detail(item.id)) }
+    }
+
+    func openPerson(_ person: Person) {
+        path.append(.person(person))
+    }
+
+    func openSeerrSearch(_ query: String) {
+        pendingSeerrQuery = query
+        path = []
+        tab = .requests
     }
 
     func openLibrary(category: String? = nil, sort: LibrarySort? = nil, parent: MediaItem? = nil) {
@@ -85,7 +112,7 @@ enum TVFilter: String, CaseIterable { case all = "All", movies = "Movies", serie
     }
 
     func startPlayback(id: UUID) {
-        guard presentationID == id, showingPlayer, let api = session.api else { return }
+        guard presentationID == id, showingPlayer, let api = activeAPI else { return }
         playback.speed = preferences.playbackRate()
         playback.start(api: api, quality: quality, bitrate: preferences.bitrate(local: quality.rawValue))
         loadSubtitleMetadata()
@@ -136,7 +163,7 @@ enum TVFilter: String, CaseIterable { case all = "All", movies = "Movies", serie
     }
 
     func retryPlayback(id: UUID? = nil) {
-        guard id == nil || presentationID == id, showingPlayer, let api = session.api else { return }
+        guard id == nil || presentationID == id, showingPlayer, let api = activeAPI else { return }
         cancelSubtitleChange()
         subtitleError = nil
         playback.retry(api: api, quality: quality, bitrate: preferences.bitrate(local: quality.rawValue))
@@ -144,7 +171,7 @@ enum TVFilter: String, CaseIterable { case all = "All", movies = "Movies", serie
 
     func replayPlayback(id requestedID: UUID? = nil, endedID: UUID? = nil) async {
         guard requestedID == nil || presentationID == requestedID, playback.activeItem != nil,
-              showingPlayer, !transitioning, !changingSubtitles, let api = session.api else { return }
+              showingPlayer, !transitioning, !changingSubtitles, let api = activeAPI else { return }
         if let endedID { guard playback.endedSessionID == endedID else { return } }
         transitioning = true
         defer { transitioning = false }
@@ -166,7 +193,7 @@ enum TVFilter: String, CaseIterable { case all = "All", movies = "Movies", serie
     }
 
     func loadSubtitleMetadata(force: Bool = false) {
-        guard showingPlayer, let item = playback.activeItem, let api = session.api, let account = session.account?.id else { return }
+        guard showingPlayer, let item = playback.activeItem, let api = activeAPI, let account = session.account?.id else { return }
         cancelSubtitleMetadata()
         if !force, item.MediaSources != nil { subtitleMetadata = item; return }
         let generation = UUID(), id = presentationID, revision = session.revision
@@ -179,7 +206,7 @@ enum TVFilter: String, CaseIterable { case all = "All", movies = "Movies", serie
             @MainActor func current() -> Bool {
                 !Task.isCancelled && self.subtitleMetadataGeneration == generation && self.presentationID == id && self.showingPlayer
                     && self.playback.activeItem?.id == item.id && self.session.account?.id == account && self.session.revision == revision
-                    && self.session.api?.server == api.server && self.session.api?.userID == api.userID && self.session.api?.token == api.token
+                    && self.activeAPI?.server == api.server && self.activeAPI?.userID == api.userID && self.activeAPI?.token == api.token
             }
             do {
                 let updated = try await api.item(item.id)
@@ -196,7 +223,7 @@ enum TVFilter: String, CaseIterable { case all = "All", movies = "Movies", serie
               playback.activeItem?.id == itemID, playback.currentSourceID == sourceID else { return }
         guard !playback.preparing, !playback.ended, playback.error == nil,
               nativeItem.status == .readyToPlay,
-              var item = playback.activeItem, let sourceID, let api = session.api,
+              var item = playback.activeItem, let sourceID, let api = activeAPI,
               let accountID = session.account?.id else {
             subtitleError = "Playback isn’t ready to change subtitles. Continue playback and try again."
             return
@@ -250,7 +277,7 @@ enum TVFilter: String, CaseIterable { case all = "All", movies = "Movies", serie
     private func ownsSubtitleChange(_ generation: UUID, presentation: UUID, item: String, account: String, revision: UUID, api: JellyfinAPI) -> Bool {
         !Task.isCancelled && subtitleGeneration == generation && presentationID == presentation && showingPlayer
             && playback.activeItem?.id == item && session.account?.id == account && session.revision == revision
-            && session.api?.server == api.server && session.api?.userID == api.userID && session.api?.token == api.token
+            && activeAPI?.server == api.server && activeAPI?.userID == api.userID && activeAPI?.token == api.token
     }
 
     private func cancelSubtitleChange() {
@@ -272,7 +299,8 @@ enum TVFilter: String, CaseIterable { case all = "All", movies = "Movies", serie
 
     func setPrivateViewing(_ enabled: Bool) {
         session.privateViewing = enabled
-        if let api = session.api { PlaybackReporter.updatePrivacy(api: api) }
+        if let api = activeAPI { PlaybackReporter.updatePrivacy(api: api) }
+        if let api = session.api, api.server != activeAPI?.server { PlaybackReporter.updatePrivacy(api: api) }
     }
 
     func select(_ account: Account) async {
@@ -289,7 +317,13 @@ enum TVFilter: String, CaseIterable { case all = "All", movies = "Movies", serie
         transitioning = true
         defer { transitioning = false }
         do {
-            try await session.remove(account) { self.preferences.clear(accountID: account.id) }
+            try await session.remove(account) {
+                self.preferences.clear(accountID: account.id)
+                self.homeLayout.clear(accountID: account.id)
+                self.localServers.clear(accountID: account.id)
+                self.introMemory.clear(accountID: account.id)
+                TVImageCache.shared.clear()
+            }
         } catch { self.error = error.localizedDescription }
     }
 }
@@ -305,6 +339,7 @@ enum TVFilter: String, CaseIterable { case all = "All", movies = "Movies", serie
     private(set) var error: String?
     private(set) var episodeError: String?
     var seasonID = ""
+    private(set) var loadedSeasonID = ""
     var sourceID = ""
     var audio: Int?
     var subtitle: Int?
@@ -317,7 +352,7 @@ enum TVFilter: String, CaseIterable { case all = "All", movies = "Movies", serie
         userDataGeneration = UUID(); userDataRefreshing = false; userDataError = nil
         episodeGeneration = UUID(); episodeLoading = false; episodeError = nil
         loading = true; error = nil; favoriteError = nil
-        item = nil; seasons = []; episodes = []; nextUp = nil; seasonID = ""; sourceID = ""; audio = nil; subtitle = nil
+        item = nil; seasons = []; episodes = []; nextUp = nil; seasonID = ""; loadedSeasonID = ""; sourceID = ""; audio = nil; subtitle = nil
         do {
             let item = try await api.item(id)
             try Task.checkCancellation()
@@ -339,9 +374,10 @@ enum TVFilter: String, CaseIterable { case all = "All", movies = "Movies", serie
     }
 
     func loadEpisodes(api: JellyfinAPI) async {
-        guard let item, !seasonID.isEmpty else { episodes = []; return }
+        guard let item, !seasonID.isEmpty else { episodes = []; loadedSeasonID = ""; return }
         let parent = generation, parentID = item.id, requestedSeason = seasonID
         let current = UUID(); episodeGeneration = current
+        loadedSeasonID = requestedSeason
         episodeLoading = true; episodeError = nil
         episodes = []
         do {

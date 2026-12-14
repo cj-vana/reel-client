@@ -5,6 +5,8 @@ struct TVConnectView: View {
     @Environment(TVCoordinator.self) private var coordinator
     @Environment(\.dismiss) private var dismiss
     @State private var server = ""
+    @State private var localServer = ""
+    @State private var showingLocalServer = false
     @State private var username = ""
     @State private var password = ""
     @State private var busy = false
@@ -49,6 +51,17 @@ struct TVConnectView: View {
                     }.disabled(busy).focused($signInFocused).accessibilityIdentifier("connect")
                     if addingServer || busy { Button("Cancel") { cancelConnection() }.accessibilityIdentifier("cancelConnection") }
                 }.padding(.top, 18)
+                if showingLocalServer {
+                    field("Local LAN address (optional)") {
+                        TextField("", text: $localServer, prompt: prompt("http://jellyfin.local:8096"))
+                            .textContentType(.URL).accessibilityIdentifier("connectLocalServer")
+                    }
+                } else {
+                    Button("Add local LAN address (optional)") { showingLocalServer = true }
+                        .font(.system(size: 22, weight: .medium))
+                        .disabled(busy)
+                        .accessibilityIdentifier("showConnectLocalServer")
+                }
             }
             .font(.system(size: 26, weight: .semibold))
             .frame(width: 700)
@@ -91,12 +104,20 @@ struct TVConnectView: View {
         }
         busy = true; error = nil
         let current = UUID(); attemptID = current
-        let address = server, name = username, secret = password
+        let address = server, localAddress = localServer.trimmingCharacters(in: .whitespacesAndNewlines), name = username, secret = password
+        if !localAddress.isEmpty {
+            do { _ = try JellyfinAPI.normalize(localAddress) }
+            catch { self.error = error.localizedDescription; busy = false; return }
+        }
         task = Task {
             defer { if attemptID == current { busy = false } }
             do {
                 try await coordinator.session.signIn(server: address, username: name, password: secret)
                 guard attemptID == current, !Task.isCancelled else { return }
+                if !localAddress.isEmpty, let account = coordinator.session.account {
+                    _ = try? coordinator.localServers.setLocalURL(localAddress, for: account.id)
+                    _ = await coordinator.localServers.resolve(account: account)
+                }
                 password = ""
                 if addingServer { dismiss() }
             } catch is CancellationError { }

@@ -18,12 +18,14 @@ struct TVRootView: View {
                 }
                 Tab("Search", systemImage: "magnifyingglass", value: TVTab.search) { TVLibraryView(searching: true).id(coordinator.session.revision) }
                 Tab("Library", systemImage: "square.grid.2x2", value: TVTab.library) { TVLibraryView().id(coordinator.session.revision) }
+                Tab("Requests", systemImage: "sparkles.tv", value: TVTab.requests) { TVRequestsView().id(coordinator.session.revision) }
                 Tab("Settings", systemImage: "gearshape", value: TVTab.settings) { TVSettingsView() }
             }
             .navigationDestination(for: TVRoute.self) { route in
                 switch route {
                 case .detail(let id): TVDetailView(id: id)
                 case .library(let destination): TVLibraryView(destination: destination).id(coordinator.session.revision)
+                case .person(let person): TVPersonView(person: person)
                 }
             }
         }
@@ -34,7 +36,12 @@ struct TVRootView: View {
         .task(id: coordinator.session.revision) { await coordinator.activated() }
         .onChange(of: phase) { _, value in
             if value == .background { coordinator.playback.player.pause(); coordinator.playback.reportPauseState() }
-            if value == .active, let api = coordinator.session.api { Task { await coordinator.playback.retryReports(api: api) } }
+            if value == .active, let account = coordinator.session.account {
+                Task {
+                    _ = await coordinator.localServers.resolve(account: account)
+                    if let api = coordinator.activeAPI { await coordinator.playback.retryReports(api: api) }
+                }
+            }
         }
     }
 }
