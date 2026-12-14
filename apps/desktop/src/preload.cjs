@@ -96,3 +96,16 @@ contextBridge.exposeInMainWorld('ReelUpdates',Object.freeze({
   return dispose;
  }
 }));
+
+// External player handoff: strict allowlist of MPV, VLC and IINA with validated same-origin URLs.
+const externalPlayerChannel='reel:external-player:v1';
+const externalPlayerInvoke=message=>ipcRenderer.invoke(externalPlayerChannel,message);
+const externalPlayerValid=request=>request!==null&&typeof request==='object'&&!Array.isArray(request)
+ &&['mpv','vlc','iina'].includes(request.player)
+ &&typeof request.url==='string'&&request.url.length>0&&request.url.length<=4096&&!/[\x00-\x1f\x7f\s]/.test(request.url)
+ &&typeof request.server==='string'&&request.server.length>0&&request.server.length<=2048&&!/[\x00-\x1f\x7f]/.test(request.server)
+ &&typeof request.title==='string'&&request.title.length<=300&&!/[\x00-\x1f\x7f]/.test(request.title);
+contextBridge.exposeInMainWorld('ReelExternalPlayer',Object.freeze({
+ available:()=>externalPlayerInvoke({operation:'available'}),
+ launch:request=>externalPlayerValid(request)?externalPlayerInvoke({operation:'launch',request:{player:request.player,url:request.url,server:request.server,title:request.title}}):Promise.resolve({ok:false,code:'invalid'})
+}));

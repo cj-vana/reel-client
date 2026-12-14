@@ -16,10 +16,31 @@ export interface MediaStream {
   AudioSpatialFormat?: string; Profile?: string; DvBlSignalCompatibilityId?: number; Hdr10PlusPresentFlag?: boolean;
 }
 
+export interface TrickplayInfo {
+  Width: number;
+  Height: number;
+  TileWidth: number;
+  TileHeight: number;
+  ThumbnailCount: number;
+  Interval: number;
+  Bandwidth?: number;
+}
+
+export interface RemoteSubtitleInfo {
+  Id: string;
+  Name?: string;
+  ProviderName?: string;
+  ThreeLetterISOLanguageName?: string;
+  Format?: string;
+  CommunityRating?: number;
+  DownloadCount?: number;
+  IsHashMatch?: boolean;
+}
+
 export interface MediaSource {
   Id: string; Container?: string; SupportsDirectPlay?: boolean;
   SupportsDirectStream?: boolean; TranscodingUrl?: string;
-  RunTimeTicks?: number; MediaStreams?: MediaStream[];
+  RunTimeTicks?: number; Bitrate?: number; MediaStreams?: MediaStream[];
   DefaultAudioStreamIndex?: number; DefaultSubtitleStreamIndex?: number;
   LiveStreamId?: string;
 }
@@ -36,6 +57,8 @@ export interface MediaItem {
   MediaSources?: MediaSource[]; CollectionType?: string;
   People?: Array<{ Id: string; Name: string; Role?: string; Type?: string }>;
   Chapters?: Array<{ Name?: string; StartPositionTicks: number }>;
+  Trickplay?: Record<string, Record<string, TrickplayInfo>>;
+  ProviderIds?: Record<string, string>;
 }
 
 export interface ItemPage { Items: MediaItem[]; TotalRecordCount?: number }

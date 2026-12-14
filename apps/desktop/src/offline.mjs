@@ -206,6 +206,7 @@ export class OfflineDownloads {
   }
 
   async #saveSegment(response, path, signal) {
+    if (!response.body) throw new DownloadError('Your server returned an empty segment.');
     const partial = path + '.part', file = await open(partial, 'w', 0o600);
     let bytes = 0;
     try {
@@ -213,7 +214,12 @@ export class OfflineDownloads {
         if (signal.aborted) throw new Error('Cancelled');
         await file.write(chunk); bytes += chunk.byteLength;
       }
-    } finally { await file.close(); }
+    } catch (error) {
+      await file.close().catch(() => {});
+      await rm(partial, { force: true }).catch(() => {});
+      throw error;
+    }
+    await file.close();
     await rename(partial, path);
     return bytes;
   }

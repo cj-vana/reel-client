@@ -884,7 +884,8 @@ html:not([data-layout="tv"]) .detail-notes:empty + .cast { margin-top: 0; }
   scrollbar-width: none;
 }
 .cast > div::-webkit-scrollbar { display: none; }
-.cast article {
+.cast article,
+.cast .cast-card {
   display: grid;
   flex: 0 0 168px;
   align-content: start;
@@ -892,6 +893,12 @@ html:not([data-layout="tv"]) .detail-notes:empty + .cast { margin-top: 0; }
   padding: 14px 16px;
   border-radius: var(--radius-control);
   background: var(--raised);
+  color: var(--text);
+  text-align: left;
+  transition: background var(--fast) var(--ease);
+}
+@media (hover: hover) {
+  .cast .cast-card:hover { background: var(--raised-2); }
 }
 .cast strong { font-size: .875rem; }
 .cast small { color: var(--text-2); font-size: .8125rem; }
@@ -1131,7 +1138,7 @@ html[data-layout="tv"] .connection-brand { display: inline-flex; }
 .download-size small { color: var(--text-3); font-size: .8125rem; }
 .download-list { display: grid; gap: 12px; max-width: 920px; padding: 0 var(--gutter) 56px; }
 .download-row { display: grid; grid-template-columns: 160px minmax(0, 1fr) auto; align-items: center; gap: 18px; padding: 12px; border-radius: var(--radius-panel); background: var(--raised); }
-.download-art { display: grid; place-items: center; width: 160px; aspect-ratio: 16 / 9; object-fit: cover; border-radius: var(--radius-art); background: var(--raised-2); color: var(--text-3); }
+.download-art { display: grid; place-items: center; width: 160px; height: 90px; object-fit: cover; border-radius: var(--radius-art); background: var(--raised-2); color: var(--text-3); }
 .download-art svg { width: 28px; height: 28px; }
 .download-text { display: grid; gap: 4px; min-width: 0; }
 .download-text strong, .download-text span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1144,7 +1151,7 @@ html[data-layout="tv"] .connection-brand { display: inline-flex; }
 .downloads-empty p { color: var(--text-2); line-height: 1.6; }
 @media (max-width: 640px) {
   .download-row { grid-template-columns: 96px minmax(0, 1fr); }
-  .download-art { width: 96px; }
+  .download-art { width: 96px; height: 54px; }
   .download-actions { grid-column: 1 / -1; }
 }
 /* Desktop: the update status and its one action share a row. */
@@ -1195,3 +1202,157 @@ html:not([data-layout="tv"]) .settings-panel .checkbox.switch + p { margin-top: 
 @media (max-width: 767px), (hover: none) and (pointer: coarse) {
   html:not([data-layout="tv"]) .keyboard-help { display: none; }
 }
+
+/* 1-tap library switcher pills & A-Z quick-jump bar. */
+.browse-library-pills,
+.iptv-groups {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 6px 0 2px;
+  scrollbar-width: none;
+}
+.browse-library-pills::-webkit-scrollbar,
+.iptv-groups::-webkit-scrollbar { display: none; }
+.browse-library-pill {
+  flex: 0 0 auto;
+  min-height: 36px;
+  padding: 0 14px;
+  border-radius: var(--radius-pill);
+  background: var(--raised);
+  color: var(--text-2);
+  font-size: .8125rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.browse-library-pill.is-current { background: var(--primary); color: var(--on-primary); }
+.browse-results-wrap { position: relative; }
+.browse-az {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 2px;
+  overflow-x: auto;
+  margin: 0 var(--gutter) 12px;
+  padding: 4px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--raised);
+  scrollbar-width: none;
+}
+.browse-az::-webkit-scrollbar { display: none; }
+.browse-az-key {
+  flex: 1 0 24px;
+  min-height: 28px;
+  padding: 0 4px;
+  border-radius: var(--radius-pill);
+  color: var(--text-3);
+  font-size: .75rem;
+  font-weight: 600;
+  text-align: center;
+}
+.browse-az-key.has-items { color: var(--text); }
+@media (hover: hover) {
+  .browse-az-key:hover { background: var(--raised-2); color: var(--text); }
+}
+@media (max-width: 500px) {
+  .browse-surprise-btn { display: none; }
+}
+
+/* Cast & Crew Filmography page. */
+.person-page { padding-bottom: 56px; }
+.person-header { display: grid; gap: 18px; padding: 24px var(--gutter) 28px; }
+.person-header > .button { justify-self: start; }
+.person-hero { display: flex; flex-wrap: wrap; align-items: center; gap: 24px; }
+.person-portrait { flex: 0 0 140px; width: 140px; border-radius: var(--radius-panel); overflow: hidden; }
+.person-portrait::before { padding-top: 150%; }
+.person-initials { display: grid; place-items: center; flex: 0 0 96px; width: 96px; height: 96px; border-radius: 50%; background: var(--raised-2); color: var(--accent); font-size: 2rem; font-weight: 700; }
+.person-copy { flex: 1 1 280px; min-width: 0; display: grid; gap: 8px; }
+.person-copy h1 { font-size: 2.25rem; letter-spacing: -.03em; }
+.person-bio { max-width: 68ch; color: var(--text-2); font-size: .9375rem; line-height: 1.6; }
+
+/* Other sources, LAN auto-switching, Home customization, Trakt, IPTV & Seerr Requests. */
+.other-sources-panel { display: grid; gap: 16px; }
+.source-card { display: grid; gap: 12px; padding: 20px; border: 1px solid var(--hairline); border-radius: var(--radius-panel); background: var(--raised); }
+.source-card h3 { font-size: 1rem; }
+.inline-source-form { display: grid; gap: 12px; }
+.inline-source-form label { display: grid; gap: 6px; font-size: .875rem; color: var(--text-2); }
+.inline-source-form textarea { padding: 10px 12px; border: 1px solid var(--hairline-strong); border-radius: var(--radius-control); background: var(--raised-2); color: var(--text); font: inherit; resize: vertical; }
+.lan-meta { display: block; color: var(--accent); font-size: .75rem; }
+.external-source-list,
+.source-entry-list { display: grid; gap: 8px; }
+.source-entry-list { padding: 0 var(--gutter) 56px; max-width: 880px; }
+.external-source-row,
+.source-entry-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 12px 14px;
+  border-radius: var(--radius-control);
+  background: var(--raised-2);
+  color: var(--text);
+  text-align: left;
+}
+.source-entry-row { justify-content: flex-start; background: var(--raised); }
+.source-entry-row > svg { flex: 0 0 20px; width: 20px; height: 20px; color: var(--accent); }
+.source-entry-row > div,
+.external-source-row > div { min-width: 0; display: grid; gap: 2px; }
+.source-entry-row strong,
+.external-source-row strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.source-entry-row small,
+.external-source-row small { color: var(--text-2); font-size: .8125rem; }
+.source-add-disclosure > summary,
+.iptv-add-panel > summary { list-style: none; display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
+.source-add-disclosure > summary::-webkit-details-marker,
+.iptv-add-panel > summary::-webkit-details-marker { display: none; }
+.source-add-disclosure > form,
+.iptv-add-panel > form { margin-top: 12px; }
+
+.home-row-editor,
+.pinned-editor,
+.trakt-watchlist { display: grid; gap: 8px; }
+.home-row-item,
+.trakt-watchlist-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 12px; border-radius: var(--radius-control); background: var(--raised-2); }
+.home-row-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.home-row-actions .button { min-height: 36px; padding: 0 12px; font-size: .8125rem; }
+.pinned-editor h3 { font-size: .875rem; color: var(--text-2); margin-top: 4px; }
+
+/* IPTV section & EPG guide bars inside Live TV. */
+.iptv-section { padding-top: 8px; }
+.iptv-playlist-list { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 var(--gutter) 10px; }
+.iptv-playlist-chip { display: inline-flex; align-items: center; gap: 8px; padding: 4px 12px; border-radius: var(--radius-pill); background: var(--raised); font-size: .8125rem; }
+.iptv-section .iptv-groups { padding: 0 var(--gutter) 12px; }
+.iptv-add-panel { padding: 14px var(--gutter) 24px; max-width: 680px; }
+.iptv-channel-card .channel-copy { min-width: 0; display: grid; gap: 3px; }
+.epg-now { color: var(--accent); font-size: .75rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.epg-next { color: var(--text-3); font-size: .75rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.epg-bar { display: block; height: 3px; border-radius: 999px; background: var(--raised-3); overflow: hidden; }
+.epg-bar > span { display: block; height: 100%; background: var(--accent); }
+
+/* Seerr Requests page & inline Search request cards. */
+.requests-page { padding-bottom: 56px; }
+.requests-bar { display: grid; gap: 12px; padding: 0 var(--gutter) 20px; max-width: 720px; }
+.seerr-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 16px; padding: 0 var(--gutter); }
+.seerr-card { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 14px; padding: 12px; border-radius: var(--radius-panel); background: var(--raised); }
+.seerr-card-art { width: 92px; height: 138px; border-radius: var(--radius-art); overflow: hidden; background: var(--raised-2); display: grid; place-items: center; }
+.seerr-card-art img { width: 100%; height: 100%; object-fit: cover; }
+.seerr-card-body { display: grid; align-content: start; gap: 6px; min-width: 0; }
+.seerr-card-body strong { font-size: .9375rem; }
+.seerr-card-body small { color: var(--text-2); font-size: .8125rem; }
+.seerr-card-body p { color: var(--text-3); font-size: .8125rem; line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.seerr-card-body .button { justify-self: start; min-height: 36px; padding: 0 14px; font-size: .8125rem; }
+.seerr-request-list { display: grid; gap: 8px; padding: 0 var(--gutter); max-width: 760px; }
+.seerr-request-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; border-radius: var(--radius-control); background: var(--raised); }
+.seerr-request-row > div { display: grid; gap: 2px; }
+.seerr-request-row small { color: var(--accent); font-size: .8125rem; }
+.search-seerr-prompt { width: 100%; max-width: 760px; margin-top: 20px; text-align: left; }
+.seerr-inline-card { display: grid; gap: 12px; padding: 18px; border: 1px solid var(--hairline); border-radius: var(--radius-panel); background: var(--raised); }
+.seerr-inline-card h3 { font-size: 1rem; }
+.seerr-inline-grid { display: grid; gap: 10px; }
+.seerr-mini-card { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 8px; border-radius: var(--radius-control); background: var(--raised-2); }
+.seerr-mini-card img,
+.seerr-mini-art { width: 44px; height: 64px; border-radius: 6px; object-fit: cover; background: var(--raised-3); display: grid; place-items: center; }
+.seerr-mini-card > div { min-width: 0; display: grid; gap: 2px; }
+.seerr-mini-card strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .875rem; }
+.seerr-mini-card small { color: var(--text-2); font-size: .75rem; }

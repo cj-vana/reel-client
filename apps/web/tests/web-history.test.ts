@@ -5,13 +5,16 @@ import { addressRoute, routeAddress, ScreenHistory } from '../src/web-history.ts
 const ID = '0123456789abcdef0123456789abcdef';
 
 test('every screen with an address reads back as the same screen', () => {
-  for (const name of ['Home', 'Library', 'Favorites', 'Search', 'Music', 'Photos', 'Books', 'Live TV', 'Devices', 'Settings', 'Connections']) {
+  for (const name of ['Home', 'Library', 'Favorites', 'Search', 'Music', 'Photos', 'Books', 'Live TV', 'Devices', 'Requests', 'Settings', 'Connections']) {
     assert.deepEqual(addressRoute(routeAddress({ name })), { name }, name);
   }
   assert.equal(routeAddress({ name: 'Home' }), '#/');
   assert.equal(routeAddress({ name: 'Live TV' }), '#/live-tv');
+  assert.equal(routeAddress({ name: 'Requests' }), '#/requests');
   assert.equal(routeAddress({ name: 'Details', item: ID }), '#/title/' + ID);
   assert.deepEqual(addressRoute('#/title/' + ID), { name: 'Details', item: ID });
+  assert.equal(routeAddress({ name: 'Person', item: ID }), '#/person/' + ID);
+  assert.deepEqual(addressRoute('#/person/' + ID), { name: 'Person', item: ID });
   assert.deepEqual(addressRoute(''), { name: 'Home' }, 'the bare page is Home');
   assert.deepEqual(addressRoute('#'), { name: 'Home' });
 });

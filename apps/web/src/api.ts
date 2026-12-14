@@ -1,5 +1,5 @@
 import { playbackProfile, probeEngine, type EngineCapabilities } from './media-capabilities.ts';
-import { type Account, type ItemPage, type MediaItem, type MediaSource, type PlaybackInfo, TICKS } from './types.ts';
+import { type Account, type ItemPage, type MediaItem, type MediaSource, type PlaybackInfo, type RemoteSubtitleInfo, TICKS } from './types.ts';
 
 // poster: 2:3 cover. landscape: a 16:9 card. backdrop: full-bleed background art.
 export type ArtworkShape = 'poster' | 'landscape' | 'backdrop';
@@ -133,7 +133,23 @@ export class JellyfinAPI {
     return this.request(path, { query: { userId: this.account?.userId, fields: 'Overview,Genres', enableUserData: true, ...query }, signal });
   }
   item(id: string, signal?: AbortSignal): Promise<MediaItem> {
-    return this.request('Items/' + encodeURIComponent(id), { query: { userId: this.account?.userId, fields: 'Overview,Genres,MediaSources,People,Chapters', enableUserData: true }, signal });
+    return this.request('Items/' + encodeURIComponent(id), { query: { userId: this.account?.userId, fields: 'Overview,Genres,MediaSources,People,Chapters,Trickplay,ProviderIds', enableUserData: true }, signal });
+  }
+  personItems(personId: string, signal?: AbortSignal): Promise<ItemPage> {
+    return this.page('Items', { personIds: personId, recursive: true, includeItemTypes: 'Movie,Series,Episode', sortBy: 'ProductionYear,SortName', sortOrder: 'Descending', fields: 'Overview,Genres,ProductionYear', limit: 100 }, signal);
+  }
+  async trickplayImage(itemId: string, width: number, index: number, mediaSourceId?: string, signal?: AbortSignal): Promise<Blob> {
+    const response = await this.request<Response>(`Videos/${encodeURIComponent(itemId)}/Trickplay/${Math.max(1, Math.round(width))}/${Math.max(0, Math.round(index))}.jpg`, { raw: true, query: mediaSourceId ? { mediaSourceId } : {}, signal });
+    const blob = await readBlob(response, 8 * 1024 * 1024, signal);
+    if (!blob.type.startsWith('image/') || blob.size > 8 * 1024 * 1024) throw new ApiError('Preview image could not be loaded.');
+    return blob;
+  }
+  searchSubtitles(itemId: string, language: string, signal?: AbortSignal): Promise<RemoteSubtitleInfo[]> {
+    const cleanLang = language.replace(/[^a-zA-Z]/g, '').slice(0, 8) || 'eng';
+    return this.request<RemoteSubtitleInfo[]>(`Items/${encodeURIComponent(itemId)}/RemoteSearch/Subtitles/${encodeURIComponent(cleanLang)}`, { signal });
+  }
+  async downloadSubtitle(itemId: string, subtitleId: string, signal?: AbortSignal): Promise<void> {
+    await this.request(`Items/${encodeURIComponent(itemId)}/RemoteSearch/Subtitles/${encodeURIComponent(subtitleId)}`, { method: 'POST', signal });
   }
   latest(type: string, signal?: AbortSignal): Promise<MediaItem[]> {
     return this.request('Items/Latest', { query: { userId: this.account?.userId, fields: 'Overview,Genres', includeItemTypes: type, groupItems: type === 'Episode' ? false : undefined, limit: 18, enableUserData: true }, signal });

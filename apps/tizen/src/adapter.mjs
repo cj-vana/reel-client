@@ -175,8 +175,13 @@ export function installTizenAdapter(win,doc) {
       const video=root.querySelector('#video');if(!video)return;
       if(action==='toggle'&&event.repeat)return;
       if((action==='forward'||action==='rewind')&&event.repeat&&time()-lastSeekTime<250)return;
+      const openPanel=root.querySelector('#player-format:not([hidden]),#player-pro-panel:not([hidden]),#player-shortcuts-modal:not([hidden])');
+      if(action==='stop'){stopPlayback();return;}
+      if(openPanel&&action!=='stop'){
+        if(action==='toggle'||action==='play'&&video.paused||action==='pause'&&!video.paused){try{if(video.paused)void video.play();else video.pause();}catch{}}
+        return;
+      }
       if(action==='toggle'||action==='play'&&video.paused||action==='pause'&&!video.paused)click(button('toggle-play'));
-      else if(action==='stop')stopPlayback();
       else if(action==='forward'||action==='rewind'){lastSeekTime=time();click(button(action==='forward'?'skip-forward':'skip-back'));}
       return;
     }
@@ -192,8 +197,10 @@ export function installTizenAdapter(win,doc) {
   function stopPlayback() {
     const root=player();if(!root)return;
     const video=root.querySelector('#video');try{if(video)video.pause();}catch{}
-    const format=root.querySelector('#player-format');
-    if(format&&!format.hidden)click(format.querySelector('[data-action="close-format"]'));
+    for(const [sel,closeAction] of [['#player-shortcuts-modal','close-shortcuts'],['#player-pro-panel','close-pro-tools'],['#player-format','close-format']]){
+      const panel=root.querySelector(sel);
+      if(panel&&!panel.hidden)click(panel.querySelector('[data-action="'+closeAction+'"]'));
+    }
     click(root.querySelector('[data-action="close-player"]'));
   }
   function hidden() {
