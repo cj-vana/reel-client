@@ -3,6 +3,7 @@ import SwiftUI
 /// Sheet for reordering and toggling Home shelves and managing pinned Library filters or collections.
 struct HomeLayoutEditorView: View {
     @Environment(Session.self) private var session
+    @Environment(SeerrStore.self) private var seerr: SeerrStore?
     @Environment(\.dismiss) private var dismiss
     @State private var editMode: EditMode = .inactive
     private let store = HomePreferencesStore.shared
@@ -14,23 +15,30 @@ struct HomeLayoutEditorView: View {
         NavigationStack {
             List {
                 Section {
-                    ForEach(config.shelfOrder) { shelf in
+                    ForEach(config.effectiveShelfOrder) { shelf in
                         HStack(spacing: 12) {
                             Image(systemName: shelf.symbol)
                                 .font(.body.weight(.medium))
                                 .foregroundStyle(Color.reelBlue)
                                 .frame(width: 24)
                             Toggle(isOn: Binding(
-                                get: { !config.hiddenShelves.contains(shelf) },
+                                get: { !config.isHidden(shelf) },
                                 set: { visible in
                                     guard let accountID else { return }
                                     ReelHaptics.selection()
-                                    store.setShelfVisible(shelf, visible: visible, for: accountID)
+                                    store.setShelfIDVisible(shelf, visible: visible, for: accountID)
                                 }
                             )) {
-                                Text(shelf.title)
-                                    .font(.body)
-                                    .foregroundStyle(Color.reelText)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(shelf.title)
+                                        .font(.body)
+                                        .foregroundStyle(Color.reelText)
+                                    if shelf.isSeerrShelf && seerr?.isConnected != true {
+                                        Text("Shown when Seerr is connected")
+                                            .font(.caption)
+                                            .foregroundStyle(Color.reelMuted)
+                                    }
+                                }
                             }
                             .tint(Color.reelBlue)
                             .accessibilityIdentifier("homeShelfToggle-\(shelf.rawValue)")
@@ -45,7 +53,7 @@ struct HomeLayoutEditorView: View {
                     .onMove { offsets, destination in
                         guard let accountID else { return }
                         ReelHaptics.selection()
-                        store.moveShelves(from: offsets, to: destination, for: accountID)
+                        store.moveShelfIDs(from: offsets, to: destination, for: accountID)
                     }
                 } header: {
                     HStack {
@@ -155,7 +163,7 @@ struct HomeLayoutEditorView: View {
                         ReelHaptics.light()
                         store.resetBuiltInShelves(for: accountID)
                     }
-                    .disabled(config.shelfOrder == HomeShelfKind.allCases && config.hiddenShelves.isEmpty)
+                    .disabled(config.effectiveShelfOrder == HomeShelfID.allCases && config.hiddenShelves.isEmpty && config.hiddenExtraShelves.isEmpty)
                     .accessibilityIdentifier("resetHomeShelves")
                 }
                 .listRowBackground(Color.reelSurface)
@@ -198,13 +206,13 @@ struct HomeLayoutEditorView: View {
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 
-    private func moveShelf(_ shelf: HomeShelfKind, offset: Int) {
+    private func moveShelf(_ shelf: HomeShelfID, offset: Int) {
         guard let accountID else { return }
-        var order = config.shelfOrder
+        var order = config.effectiveShelfOrder
         guard let current = order.firstIndex(of: shelf) else { return }
         let target = current + offset
         guard order.indices.contains(target) else { return }
         order.swapAt(current, target)
-        store.setShelfOrder(order, for: accountID)
+        store.setShelfIDOrder(order, for: accountID)
     }
 }

@@ -33,6 +33,68 @@ enum HomeShelfKind: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// Unified built-in Home shelf identifiers, including optional Seerr discovery and request shelves.
+enum HomeShelfID: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
+    case continueWatching
+    case upNext
+    case recentMovies
+    case recentSeries
+    case newEpisodes
+    case seerrTrending
+    case seerrRequests
+
+    var id: String { rawValue }
+
+    var isSeerrShelf: Bool {
+        self == .seerrTrending || self == .seerrRequests
+    }
+
+    var legacyKind: HomeShelfKind? {
+        switch self {
+        case .continueWatching: .continueWatching
+        case .upNext: .upNext
+        case .recentMovies: .recentMovies
+        case .recentSeries: .recentSeries
+        case .newEpisodes: .newEpisodes
+        case .seerrTrending, .seerrRequests: nil
+        }
+    }
+
+    init(kind: HomeShelfKind) {
+        switch kind {
+        case .continueWatching: self = .continueWatching
+        case .upNext: self = .upNext
+        case .recentMovies: self = .recentMovies
+        case .recentSeries: self = .recentSeries
+        case .newEpisodes: self = .newEpisodes
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .continueWatching: HomeShelfKind.continueWatching.title
+        case .upNext: HomeShelfKind.upNext.title
+        case .recentMovies: HomeShelfKind.recentMovies.title
+        case .recentSeries: HomeShelfKind.recentSeries.title
+        case .newEpisodes: HomeShelfKind.newEpisodes.title
+        case .seerrTrending: "Trending on Seerr"
+        case .seerrRequests: "Active Requests & Downloads"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .continueWatching: HomeShelfKind.continueWatching.symbol
+        case .upNext: HomeShelfKind.upNext.symbol
+        case .recentMovies: HomeShelfKind.recentMovies.symbol
+        case .recentSeries: HomeShelfKind.recentSeries.symbol
+        case .newEpisodes: HomeShelfKind.newEpisodes.symbol
+        case .seerrTrending: "sparkle.magnifyingglass"
+        case .seerrRequests: "arrow.down.circle"
+        }
+    }
+}
+
 /// A saved Library filter or Collection pinned to Home and/or the iPad sidebar.
 struct PinnedSmartShelf: Codable, Hashable, Identifiable, Sendable {
     let id: String
@@ -222,9 +284,60 @@ struct HomeLayoutConfig: Codable, Equatable, Sendable {
     var shelfOrder: [HomeShelfKind] = HomeShelfKind.allCases
     var hiddenShelves: Set<HomeShelfKind> = []
     var pinnedShelves: [PinnedSmartShelf] = []
+    var fullShelfOrder: [HomeShelfID]? = nil
+    var hiddenExtraShelves: Set<HomeShelfID> = []
+
+    enum CodingKeys: String, CodingKey {
+        case version, shelfOrder, hiddenShelves, pinnedShelves, fullShelfOrder, hiddenExtraShelves
+    }
+
+    init(
+        version: Int = 1,
+        shelfOrder: [HomeShelfKind] = HomeShelfKind.allCases,
+        hiddenShelves: Set<HomeShelfKind> = [],
+        pinnedShelves: [PinnedSmartShelf] = [],
+        fullShelfOrder: [HomeShelfID]? = nil,
+        hiddenExtraShelves: Set<HomeShelfID> = []
+    ) {
+        self.version = version
+        self.shelfOrder = shelfOrder
+        self.hiddenShelves = hiddenShelves
+        self.pinnedShelves = pinnedShelves
+        self.fullShelfOrder = fullShelfOrder
+        self.hiddenExtraShelves = hiddenExtraShelves
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        version = try container.decodeIfPresent(Int.self, forKey: .version) ?? 1
+        shelfOrder = try container.decodeIfPresent([HomeShelfKind].self, forKey: .shelfOrder) ?? HomeShelfKind.allCases
+        hiddenShelves = try container.decodeIfPresent(Set<HomeShelfKind>.self, forKey: .hiddenShelves) ?? []
+        pinnedShelves = try container.decodeIfPresent([PinnedSmartShelf].self, forKey: .pinnedShelves) ?? []
+        fullShelfOrder = try container.decodeIfPresent([HomeShelfID].self, forKey: .fullShelfOrder)
+        hiddenExtraShelves = try container.decodeIfPresent(Set<HomeShelfID>.self, forKey: .hiddenExtraShelves) ?? []
+    }
 
     var visibleShelves: [HomeShelfKind] {
         normalized().shelfOrder.filter { !hiddenShelves.contains($0) }
+    }
+
+    var effectiveShelfOrder: [HomeShelfID] {
+        let norm = normalized()
+        if let full = norm.fullShelfOrder {
+            return full
+        }
+        return norm.shelfOrder.map(HomeShelfID.init(kind:)) + [.seerrTrending, .seerrRequests]
+    }
+
+    func isHidden(_ shelf: HomeShelfID) -> Bool {
+        if let legacy = shelf.legacyKind {
+            return hiddenShelves.contains(legacy)
+        }
+        return hiddenExtraShelves.contains(shelf)
+    }
+
+    func visibleShelfIDs(seerrConnected: Bool) -> [HomeShelfID] {
+        effectiveShelfOrder.filter { !isHidden($0) && (seerrConnected || !$0.isSeerrShelf) }
     }
 
     var homePinnedShelves: [PinnedSmartShelf] {
@@ -238,15 +351,31 @@ struct HomeLayoutConfig: Codable, Equatable, Sendable {
     func normalized() -> HomeLayoutConfig {
         var copy = self
         copy.version = 1
-        var seen = Set<HomeShelfKind>()
-        var ordered: [HomeShelfKind] = []
-        for shelf in copy.shelfOrder where seen.insert(shelf).inserted {
-            ordered.append(shelf)
+
+        if let rawFull = copy.fullShelfOrder {
+            var seenIDs = Set<HomeShelfID>()
+            var orderedIDs: [HomeShelfID] = []
+            for id in rawFull where seenIDs.insert(id).inserted {
+                orderedIDs.append(id)
+            }
+            for id in HomeShelfID.allCases where seenIDs.insert(id).inserted {
+                orderedIDs.append(id)
+            }
+            copy.fullShelfOrder = orderedIDs
+            copy.shelfOrder = orderedIDs.compactMap(\.legacyKind)
+        } else {
+            var seen = Set<HomeShelfKind>()
+            var ordered: [HomeShelfKind] = []
+            for shelf in copy.shelfOrder where seen.insert(shelf).inserted {
+                ordered.append(shelf)
+            }
+            for shelf in HomeShelfKind.allCases where seen.insert(shelf).inserted {
+                ordered.append(shelf)
+            }
+            copy.shelfOrder = ordered
         }
-        for shelf in HomeShelfKind.allCases where seen.insert(shelf).inserted {
-            ordered.append(shelf)
-        }
-        copy.shelfOrder = ordered
+
+        copy.hiddenExtraShelves = copy.hiddenExtraShelves.filter(\.isSeerrShelf)
 
         var seenPins = Set<String>()
         var dedupedPins: [PinnedSmartShelf] = []
@@ -289,6 +418,7 @@ struct HomeLayoutConfig: Codable, Equatable, Sendable {
 
     func setShelfOrder(_ order: [HomeShelfKind], for accountID: String) {
         mutate(for: accountID) { config in
+            config.fullShelfOrder = nil
             config.shelfOrder = order
         }
     }
@@ -297,7 +427,33 @@ struct HomeLayoutConfig: Codable, Equatable, Sendable {
         mutate(for: accountID) { config in
             var order = config.normalized().shelfOrder
             moveElements(&order, from: offsets, to: destination)
+            config.fullShelfOrder = nil
             config.shelfOrder = order
+        }
+    }
+
+    func setShelfIDOrder(_ order: [HomeShelfID], for accountID: String) {
+        mutate(for: accountID) { config in
+            config.fullShelfOrder = order
+        }
+    }
+
+    func moveShelfIDs(from offsets: IndexSet, to destination: Int, for accountID: String) {
+        mutate(for: accountID) { config in
+            var order = config.effectiveShelfOrder
+            moveElements(&order, from: offsets, to: destination)
+            config.fullShelfOrder = order
+        }
+    }
+
+    func setShelfIDVisible(_ shelf: HomeShelfID, visible: Bool, for accountID: String) {
+        if let legacy = shelf.legacyKind {
+            setShelfVisible(legacy, visible: visible, for: accountID)
+        } else {
+            mutate(for: accountID) { config in
+                if visible { config.hiddenExtraShelves.remove(shelf) }
+                else { config.hiddenExtraShelves.insert(shelf) }
+            }
         }
     }
 
@@ -365,6 +521,8 @@ struct HomeLayoutConfig: Codable, Equatable, Sendable {
         mutate(for: accountID) { config in
             config.shelfOrder = HomeShelfKind.allCases
             config.hiddenShelves = []
+            config.fullShelfOrder = nil
+            config.hiddenExtraShelves = []
         }
     }
 

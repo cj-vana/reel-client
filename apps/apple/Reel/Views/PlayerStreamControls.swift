@@ -7,7 +7,10 @@ struct PlayerStreamControls: View {
     @Environment(Session.self) private var session
     @Environment(PlaybackController.self) private var playback
     @Environment(ServerPreferences.self) private var preferences
+    @Environment(SeerrStore.self) private var seerr: SeerrStore?
     @State private var metadata: MediaItem?
+    @State private var seriesTMDBID: Int?
+    @State private var showingSeerrIssue = false
     @State private var loading = false
     @State private var changing = false
     @State private var message: String?
@@ -36,6 +39,30 @@ struct PlayerStreamControls: View {
     private var versions: [MediaSource] {
         let sources = metadata?.MediaSources ?? []
         return sources.filter { source in !source.Id.isEmpty && sources.filter { $0.Id == source.Id }.count == 1 }
+    }
+
+    private var effectiveItem: MediaItem { metadata ?? item }
+    private var seerrTargetTMDBID: Int? {
+        if effectiveItem.Type == "Episode" {
+            return seriesTMDBID ?? effectiveItem.tmdbID
+        }
+        return effectiveItem.tmdbID
+    }
+    private var seerrTargetTitle: String {
+        effectiveItem.Type == "Episode" ? (effectiveItem.SeriesName ?? effectiveItem.Name) : effectiveItem.Name
+    }
+    private var canReportSeerrIssue: Bool {
+        guard let seerr,
+              seerr.isConnected,
+              let seerrAPI = seerr.api,
+              let seerrUser = seerr.connection?.user,
+              seerrUser.canCreateIssues,
+              !seerrAPI.isSimulatorPreview,
+              let api = session.api,
+              !api.isSimulatorPreview,
+              seerrTargetTMDBID != nil,
+              effectiveItem.seerrKind != nil else { return false }
+        return true
     }
 
     var body: some View {
@@ -90,6 +117,32 @@ struct PlayerStreamControls: View {
                             }
                         }
                     }
+                    if canReportSeerrIssue {
+                        rowDivider
+                        Button {
+                            ReelHaptics.light()
+                            showingSeerrIssue = true
+                        } label: {
+                            HStack(spacing: 14) {
+                                Image(systemName: "exclamationmark.bubble")
+                                    .font(.body.weight(.medium))
+                                    .foregroundStyle(Color.reelBlue)
+                                    .frame(width: 24)
+                                Text("Report issue to Seerr")
+                                    .font(.body.weight(.medium))
+                                    .foregroundStyle(Color.reelText)
+                                Spacer(minLength: 12)
+                                Image(systemName: "chevron.right")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(Color.reelTertiary)
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+                            .padding(.horizontal, 14)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("playerReportSeerrIssue")
+                    }
                 }
                 .background(Color.reelSurfaceRaised, in: RoundedRectangle(cornerRadius: 14))
                 .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.reelHairline, lineWidth: 1))
@@ -130,6 +183,20 @@ struct PlayerStreamControls: View {
             if !preparing { operation?.cancel(); operation = Task { await refreshSelections() } }
         }
         .onDisappear { operation?.cancel() }
+        .sheet(isPresented: $showingSeerrIssue) {
+            if let seerrAPI = seerr?.api,
+               let tmdbID = seerrTargetTMDBID,
+               let kind = effectiveItem.seerrKind {
+                SeerrReportIssueSheet(
+                    titleName: seerrTargetTitle,
+                    kind: kind,
+                    api: seerrAPI,
+                    tmdbID: tmdbID,
+                    problemSeason: effectiveItem.ParentIndexNumber ?? 0,
+                    problemEpisode: effectiveItem.IndexNumber ?? 0
+                )
+            }
+        }
     }
 
     /// The row a spinner replaces the chevron of while playback changes.
@@ -199,6 +266,13 @@ struct PlayerStreamControls: View {
             guard !Task.isCancelled, session.revision == revision, playback.activeItem?.id == item.id else { return }
             guard result.id == item.id else { throw ReelError.invalidResponse }
             metadata = result
+            if result.Type == "Episode", let seriesID = result.SeriesId, !seriesID.isEmpty, seerr?.isConnected == true {
+                if let series = try? await api.item(seriesID), !Task.isCancelled, session.revision == revision {
+                    seriesTMDBID = series.tmdbID
+                }
+            } else {
+                seriesTMDBID = nil
+            }
             await refreshSelections()
         } catch is CancellationError { }
         catch {

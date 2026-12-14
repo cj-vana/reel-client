@@ -6,6 +6,7 @@ struct DetailView: View {
     @Environment(Session.self) private var session
     @Environment(PlaybackController.self) private var playback
     @Environment(Downloads.self) private var downloads
+    @Environment(SeerrStore.self) private var seerr: SeerrStore?
     @Environment(\.openURL) private var openURL
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -34,6 +35,12 @@ struct DetailView: View {
     @State private var audio: Int?
     @State private var subtitle: Int?
     @State private var related: [MediaItem] = []
+    @State private var seerrDetail: SeerrTitle?
+    @State private var seerrRatings: SeerrCombinedRatings?
+    @State private var seerrCollection: SeerrCollectionDetail?
+    @State private var localTrailers: [MediaItem] = []
+    @State private var activeTrailerURL: URL?
+    @State private var reportingSeerrIssue = false
     @State private var sourceID: String?
     @State private var pull: CGFloat = 0
     @State private var condensed = false
@@ -89,6 +96,26 @@ struct DetailView: View {
             }
         }
         .sheet(isPresented: $showingRemote) { NavigationStack { RemoteSessionsView(selectedItem: current) } }
+        .sheet(isPresented: Binding(get: { activeTrailerURL != nil }, set: { if !$0 { activeTrailerURL = nil } })) {
+            if let url = activeTrailerURL {
+                SeerrTrailerSheet(url: url).ignoresSafeArea()
+            }
+        }
+        .sheet(isPresented: $reportingSeerrIssue) {
+            if let seerrAPI = seerr?.api, let kind = current.seerrKind, let mediaID = seerrDetail?.mediaInfo?.id {
+                SeerrReportIssueSheet(
+                    titleName: current.Type == "Episode" ? (current.SeriesName ?? current.Name) : current.Name,
+                    kind: kind,
+                    api: seerrAPI,
+                    mediaID: mediaID,
+                    tmdbID: current.tmdbID,
+                    problemSeason: current.Type == "Episode" ? (current.ParentIndexNumber ?? 0) : 0,
+                    problemEpisode: current.Type == "Episode" ? (current.IndexNumber ?? 0) : 0
+                ) {
+                    showActionNotice("Issue sent to Seerr.")
+                }
+            }
+        }
         .onChange(of: sourceID) { _, _ in audio = nil; subtitle = nil }
         .onChange(of: season) { _, _ in
             // Discard episode reading anchors belonging to the previous season.
@@ -104,6 +131,7 @@ struct DetailView: View {
         }
         .task(id: session.libraryRevision) { await load() }
         .task(id: EpisodeLoadIdentity(season: season, revision: session.libraryRevision)) { if !season.isEmpty { await loadEpisodes() } }
+        .task(id: seerrEnrichmentIdentity) { await loadSeerrEnrichment() }
         .onChange(of: playback.activeItem == nil) { _, closed in
             if closed {
                 Task {
@@ -133,8 +161,12 @@ struct DetailView: View {
                         if regular { regularHeader(geometry, margin: margin, lead: lead, trail: trail, full: full) }
                         else { compactHeader(geometry, margin: margin, lead: lead, trail: trail, full: full) }
                     }.readingAnchor("header") { noteAnchor("header", visible: $0, regular: regular) }
-                    if current.isSeries { episodeSection(regular: regular).padding(.leading, margin + lead).padding(.trailing, margin + trail) }
+                    if current.isSeries {
+                        missingSeasonsBanner.padding(.leading, margin + lead).padding(.trailing, margin + trail)
+                        episodeSection(regular: regular).padding(.leading, margin + lead).padding(.trailing, margin + trail)
+                    }
                     castSection(margin: margin, regular: regular, lead: lead, trail: trail)
+                    collectionSection(margin: margin, regular: regular, lead: lead, trail: trail)
                     relatedSection(margin: margin, regular: regular, lead: lead, trail: trail)
                     errorSection(margin: margin, lead: lead, trail: trail)
                 }.frame(width: full, alignment: .leading).padding(.bottom, 40)
@@ -189,7 +221,10 @@ struct DetailView: View {
                 // words stop short of the strip and its rows scroll beneath it.
                 ScrollView {
                     VStack(alignment: .leading, spacing: 32) {
-                        if current.isSeries { episodeSection(regular: false).padding(.leading, margin).padding(.trailing, margin + trail) }
+                        if current.isSeries {
+                            missingSeasonsBanner.padding(.leading, margin).padding(.trailing, margin + trail)
+                            episodeSection(regular: false).padding(.leading, margin).padding(.trailing, margin + trail)
+                        }
                         else {
                             VStack(alignment: .leading, spacing: 18) {
                                 overview
@@ -197,6 +232,7 @@ struct DetailView: View {
                             }.padding(.leading, margin).padding(.trailing, margin + trail)
                         }
                         castSection(margin: margin, regular: false, trail: trail)
+                        collectionSection(margin: margin, regular: false, trail: trail)
                         relatedSection(margin: margin, regular: false, trail: trail)
                         errorSection(margin: margin, trail: trail)
                     }
@@ -368,6 +404,9 @@ struct DetailView: View {
                     .foregroundStyle(Color.reelText)
                     .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("detailTitle")
                 MetadataLine(item: current, source: current.isSeries ? nil : selectedSource)
+                if let seerrRatings, seerrRatings.hasAnyRating {
+                    SeerrRatingsStrip(tmdbRating: nil, ratings: seerrRatings)
+                }
                 UnwatchedCountBadge(item: current)
                 if !current.isSeries, current.progress > 0, current.UserData?.Played != true {
                     HStack(spacing: 10) {
@@ -462,12 +501,31 @@ struct DetailView: View {
         if current.isSeries {
             seriesRandomAction(tileWidth: tileWidth)
             seriesDownloadNextAction(tileWidth: tileWidth)
+            if canReportSeerrIssue {
+                Menu {
+                    Button {
+                        reportingSeerrIssue = true
+                    } label: {
+                        Label("Report an issue to Seerr", systemImage: "exclamationmark.bubble")
+                    }
+                    .accessibilityIdentifier("detailReportSeerrIssue")
+                } label: { ActionTile(title: "More", systemImage: "ellipsis") }
+                    .frame(width: tileWidth).accessibilityIdentifier("detailMore").accessibilityLabel("More options")
+            }
         } else {
             Menu {
                 Button { showingRemote = true } label: {
                     Label("Play on another device", systemImage: "airplay.video")
                     Text("Or start a watch together session")
                 }.accessibilityIdentifier("remotePlayback")
+                if canReportSeerrIssue {
+                    Button {
+                        reportingSeerrIssue = true
+                    } label: {
+                        Label("Report an issue to Seerr", systemImage: "exclamationmark.bubble")
+                    }
+                    .accessibilityIdentifier("detailReportSeerrIssue")
+                }
                 if let api = session.api,
                    let streamURL = ExternalPlayerApp.directStreamURL(item: current, source: selectedSource, api: api) {
                     Section("Open in external player") {
@@ -712,12 +770,34 @@ struct DetailView: View {
     }
 
     @ViewBuilder private var optionChips: some View {
-        if !current.isSeries {
-            let sources = current.MediaSources ?? []
-            let streams = selectedSource?.MediaStreams
-            let chapters = current.Chapters ?? []
-            if sources.count > 1 || streams != nil || !chapters.isEmpty {
-                WrapLayout(spacing: 8, lineSpacing: 8) {
+        let sources = current.MediaSources ?? []
+        let streams = selectedSource?.MediaStreams
+        let chapters = current.Chapters ?? []
+        let showMediaOptions = !current.isSeries && (sources.count > 1 || streams != nil || !chapters.isEmpty)
+        if showMediaOptions || hasTrailer {
+            WrapLayout(spacing: 8, lineSpacing: 8) {
+                if hasTrailer {
+                    Button {
+                        playTrailer()
+                    } label: {
+                        HStack(spacing: 7) {
+                            Image(systemName: "play.rectangle.fill")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(Color.reelBlue)
+                            Text("Watch trailer")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Color.reelText)
+                        }
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 44)
+                        .background(Color.reelFill, in: Capsule())
+                        .overlay(Capsule().strokeBorder(Color.reelBlue.opacity(0.35), lineWidth: 1))
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(ReelCardButtonStyle(scale: 0.96))
+                    .accessibilityIdentifier("detailWatchTrailer")
+                }
+                if !current.isSeries {
                     if sources.count > 1 {
                         Menu {
                             Picker("Version", selection: Binding(get: { selectedSource?.Id }, set: { sourceID = $0 })) {
@@ -920,6 +1000,196 @@ struct DetailView: View {
     }
 
     private struct EpisodeLoadIdentity: Hashable { let season: String; let revision: Int }
+
+    private var hasTrailer: Bool {
+        !localTrailers.isEmpty || (seerrDetail?.officialTrailers.first?.embedURL ?? seerrDetail?.officialTrailers.first?.watchURL) != nil
+    }
+
+    private var canReportSeerrIssue: Bool {
+        guard let seerr,
+              let api = seerr.api,
+              let user = seerr.connection?.user,
+              !api.isSimulatorPreview,
+              user.canCreateIssues,
+              seerrDetail?.mediaInfo?.id != nil else { return false }
+        return true
+    }
+
+    private var missingSeerrSeasonsCount: Int {
+        guard current.isSeries, !loading, let seerrDetail else { return 0 }
+        let jellyfinSeasonNumbers = Set(seasons.compactMap(\.IndexNumber).filter { $0 > 0 })
+        let unavailable = seerrDetail.unavailableSeasons(is4k: false)
+        return (seerrDetail.seasons ?? []).filter { season in
+            season.seasonNumber > 0
+                && (season.episodeCount ?? 1) > 0
+                && !jellyfinSeasonNumbers.contains(season.seasonNumber)
+                && !unavailable.contains(season.seasonNumber)
+        }.count
+    }
+
+    private var seerrEnrichmentIdentity: String {
+        "\(current.id)|\(current.tmdbID ?? 0)|\(current.seerrKind?.rawValue ?? "")|\(seerr?.revision ?? 0)|\(session.revision)"
+    }
+
+    private func playTrailer() {
+        ReelHaptics.light()
+        if let local = localTrailers.first {
+            playback.present(local)
+        } else if let video = seerrDetail?.officialTrailers.first,
+                  let url = video.embedURL ?? video.watchURL {
+            activeTrailerURL = url
+        }
+    }
+
+    @ViewBuilder private var missingSeasonsBanner: some View {
+        let missingCount = missingSeerrSeasonsCount
+        if missingCount > 0,
+           let seerrDetail,
+           let seerrAPI = seerr?.api,
+           let seerrUser = seerr?.connection?.user,
+           seerrUser.canRequest(.tv) {
+            NavigationLink {
+                SeerrDetailView(
+                    initial: seerrDetail,
+                    api: seerrAPI,
+                    user: seerrUser,
+                    accountID: session.account?.id ?? ""
+                )
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "sparkle.magnifyingglass")
+                        .font(.headline)
+                        .foregroundStyle(Color.reelBlue)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(missingCount == 1
+                            ? "1 newer season available to request on Seerr"
+                            : "\(missingCount) newer seasons available to request on Seerr")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.reelText)
+                        Text("Open in Seerr to choose and request missing seasons.")
+                            .font(.caption)
+                            .foregroundStyle(Color.reelMuted)
+                    }
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(Color.reelBlue)
+                }
+                .padding(14)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.reelBlue.opacity(0.35), lineWidth: 1))
+            }
+            .buttonStyle(ReelCardButtonStyle(scale: 0.985))
+            .accessibilityIdentifier("detailMissingSeasonsBanner")
+        }
+    }
+
+    @ViewBuilder private func collectionSection(margin: CGFloat, regular: Bool, lead: CGFloat = 0, trail: CGFloat = 0) -> some View {
+        if !current.isSeries,
+           let collection = seerrCollection,
+           let parts = collection.parts,
+           parts.count >= 2,
+           let seerrAPI = seerr?.api,
+           let seerrUser = seerr?.connection?.user {
+            let ordered = parts.sorted { ($0.releaseDate ?? "9999-99-99") < ($1.releaseDate ?? "9999-99-99") }
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Text("Part of \(collection.name)")
+                        .font(.title3.weight(.bold))
+                        .tracking(-0.3)
+                        .lineLimit(1)
+                    Spacer()
+                    NavigationLink {
+                        SeerrCollectionView(
+                            collectionID: collection.id,
+                            initialName: collection.name,
+                            initialDetail: collection,
+                            api: seerrAPI,
+                            user: seerrUser,
+                            accountID: session.account?.id ?? ""
+                        )
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("See collection")
+                            Image(systemName: "chevron.right").font(.caption.weight(.bold))
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.reelMuted)
+                        .frame(minHeight: 44)
+                    }
+                }
+                .padding(.leading, margin + lead)
+                .padding(.trailing, margin + trail)
+
+                ScrollView(.horizontal) {
+                    LazyHStack(alignment: .top, spacing: 14) {
+                        ForEach(ordered, id: \.listingID) { part in
+                            NavigationLink {
+                                SeerrDetailView(
+                                    initial: part,
+                                    api: seerrAPI,
+                                    user: seerrUser,
+                                    accountID: session.account?.id ?? ""
+                                )
+                            } label: {
+                                SeerrPosterCard(
+                                    title: part,
+                                    accountID: session.account?.id ?? "",
+                                    width: regular ? 148 : 124
+                                )
+                            }
+                            .buttonStyle(ReelCardButtonStyle())
+                        }
+                    }
+                    .scrollTargetLayout()
+                }
+                .contentMargins(.leading, margin + lead, for: .scrollContent)
+                .contentMargins(.trailing, margin + trail, for: .scrollContent)
+                .scrollTargetBehavior(.viewAligned)
+                .scrollIndicators(.hidden)
+            }
+            .accessibilityIdentifier("detailSeerrCollection")
+        }
+    }
+
+    private func loadSeerrEnrichment() async {
+        let jellyfinAPI = session.api
+        let currentItem = current
+        let seerrAPI = seerr?.api
+        let isConnected = seerr?.isConnected == true
+
+        async let localTrailersTask: [MediaItem] = {
+            guard let jellyfinAPI, currentItem.Type == "Movie" || currentItem.Type == "Series" else { return [] }
+            return (try? await jellyfinAPI.localTrailers(currentItem.id)) ?? []
+        }()
+
+        guard isConnected, let seerrAPI, let tmdbID = currentItem.tmdbID, let kind = currentItem.seerrKind else {
+            let trailers = await localTrailersTask
+            guard !Task.isCancelled else { return }
+            localTrailers = trailers
+            seerrDetail = nil
+            seerrRatings = nil
+            seerrCollection = nil
+            return
+        }
+
+        async let detailTask = try? seerrAPI.detail(id: tmdbID, kind: kind)
+        async let ratingsTask = try? seerrAPI.ratings(id: tmdbID, kind: kind)
+        let (trailers, fetchedDetail, fetchedRatings) = await (localTrailersTask, detailTask, ratingsTask)
+        guard !Task.isCancelled else { return }
+
+        localTrailers = trailers
+        seerrDetail = fetchedDetail
+        seerrRatings = (fetchedRatings?.hasAnyRating == true) ? fetchedRatings : nil
+
+        if kind == .movie, let collectionID = fetchedDetail?.collection?.id {
+            let fetchedCollection = try? await seerrAPI.collection(id: collectionID)
+            guard !Task.isCancelled else { return }
+            seerrCollection = fetchedCollection
+        } else {
+            seerrCollection = nil
+        }
+    }
 
     private func load() async {
         guard let api = session.api else { return }

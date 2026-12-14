@@ -10,6 +10,7 @@ struct ReelSidebar: View {
     @Binding var selection: RootTab
     @Binding var activePinnedID: String?
     @Environment(Session.self) private var session
+    @Environment(SeerrStore.self) private var seerr: SeerrStore?
     @State private var showingServers = false
     private let homePreferences = HomePreferencesStore.shared
 
@@ -40,7 +41,7 @@ struct ReelSidebar: View {
                     sectionTitle("Explore")
                     row(.media, "Media", icon: "rectangle.stack")
                     row(.liveTV, "Live TV", icon: "tv")
-                    row(.requests, "Requests", icon: "sparkle.magnifyingglass")
+                    row(.requests, "Requests", icon: "sparkle.magnifyingglass", badgeCount: seerr?.pendingCount ?? 0)
                     row(.devices, "Devices", icon: "airplay.video")
                 }
                 .padding(.horizontal, 14)
@@ -84,7 +85,7 @@ struct ReelSidebar: View {
         .accessibilityIdentifier("Search")
     }
 
-    private func row(_ tab: RootTab, _ title: String, icon: String) -> some View {
+    private func row(_ tab: RootTab, _ title: String, icon: String, badgeCount: Int = 0) -> some View {
         let selected = selection == tab
         return Button { activePinnedID = nil; selection = tab } label: {
             HStack(spacing: 14) {
@@ -98,6 +99,16 @@ struct ReelSidebar: View {
                     .foregroundStyle(selected ? Color.reelText : Color.reelText.opacity(0.84))
                     .lineLimit(1)
                 Spacer(minLength: 0)
+                if badgeCount > 0 {
+                    Text(badgeCount > 99 ? "99+" : "\(badgeCount)")
+                        .font(.caption2.weight(.bold))
+                        .monospacedDigit()
+                        .foregroundStyle(Color.reelBackground)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Color.reelBlue, in: Capsule())
+                        .accessibilityIdentifier("seerrSidebarPendingBadge")
+                }
             }
             .padding(.horizontal, 12).frame(minHeight: 46)
             .background {
@@ -114,6 +125,7 @@ struct ReelSidebar: View {
         .buttonStyle(SidebarPressStyle())
         .hoverEffect(.highlight)
         .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityValue(badgeCount > 0 ? "\(badgeCount) pending" : "")
         .accessibilityIdentifier(title)
     }
 

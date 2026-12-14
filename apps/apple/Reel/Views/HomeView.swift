@@ -12,6 +12,7 @@ struct HomeData: Sendable {
 struct HomeView: View {
     @Environment(Session.self) private var session
     @Environment(PlaybackController.self) private var playback
+    @Environment(SeerrStore.self) private var seerr: SeerrStore?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -33,6 +34,9 @@ struct HomeView: View {
     @State private var showingLayoutEditor = false
     @State private var pinnedItems: [String: [MediaItem]] = [:]
     @State private var pinnedRequestID = UUID()
+    @State private var seerrTrending: [SeerrTitle] = []
+    @State private var seerrRequests: [SeerrRequest] = []
+    @State private var seerrRequestTitles: [Int: SeerrTitle] = [:]
     private let homePreferences = HomePreferencesStore.shared
     private var homeConfig: HomeLayoutConfig { homePreferences.config(for: session.account?.id) }
     private var featured: [MediaItem] {
@@ -162,14 +166,25 @@ struct HomeView: View {
         .sheet(isPresented: $showingLayoutEditor) { HomeLayoutEditorView() }
         .onAppear { isVisible = true; refresh() }
         .onDisappear { isVisible = false; cancelRefresh() }
+        .task(id: "\(session.revision)|\(seerr?.revision ?? 0)|\(isVisible)") {
+            await refreshSeerrShelves()
+        }
         .onChange(of: session.libraryRevision) { _, _ in if isVisible { refresh() } }
         .onChange(of: homePreferences.revision) { _, _ in
-            if isVisible { Task { await refreshPinnedShelves() } }
+            if isVisible {
+                Task {
+                    await refreshPinnedShelves()
+                    await refreshSeerrShelves()
+                }
+            }
         }
         .onChange(of: session.revision) { _, _ in
             cancelRefresh()
             data = HomeData()
             pinnedItems = [:]
+            seerrTrending = []
+            seerrRequests = []
+            seerrRequestTitles = [:]
             error = nil
             featuredID = nil
             category = "For you"
@@ -309,15 +324,17 @@ struct HomeView: View {
     /// `lead` and `trail` are the side insets from the screen's edges; the rows themselves span them.
     @ViewBuilder private func rows(width: CGFloat, margin: CGFloat, wide: Bool, lead: CGFloat, trail: CGFloat) -> some View {
         let config = homeConfig
+        let seerrConnected = seerr?.isConnected == true
+        let visibleShelves = config.visibleShelfIDs(seerrConnected: seerrConnected)
         let visiblePinned = config.homePinnedShelves.filter { pinMatchesCategory($0) }
         VStack(alignment: .leading, spacing: wide ? 32 : 24) {
-            ForEach(config.visibleShelves) { kind in
-                builtInShelf(kind, width: width, margin: margin, wide: wide, lead: lead, trail: trail)
+            ForEach(visibleShelves) { shelfID in
+                builtInShelf(shelfID, width: width, margin: margin, wide: wide, lead: lead, trail: trail)
             }
             ForEach(visiblePinned) { pin in
                 pinnedShelfRow(pin, items: pinnedItems[pin.id] ?? [], width: width, margin: margin, wide: wide, lead: lead, trail: trail)
             }
-            if config.visibleShelves.isEmpty && visiblePinned.isEmpty {
+            if visibleShelves.isEmpty && visiblePinned.isEmpty {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("All Home shelves are hidden.")
                         .font(.headline)
@@ -343,7 +360,7 @@ struct HomeView: View {
         }
     }
 
-    @ViewBuilder private func builtInShelf(_ kind: HomeShelfKind, width: CGFloat, margin: CGFloat, wide: Bool, lead: CGFloat, trail: CGFloat) -> some View {
+    @ViewBuilder private func builtInShelf(_ kind: HomeShelfID, width: CGFloat, margin: CGFloat, wide: Bool, lead: CGFloat, trail: CGFloat) -> some View {
         switch kind {
         case .continueWatching:
             if !data.resume.isEmpty {
@@ -380,7 +397,154 @@ struct HomeView: View {
             if category != "Movies" {
                 row(kind.title, items: data.episodes, key: "episodes", filter: "Episodes", width: width, margin: margin, wide: wide, lead: lead, trail: trail)
             }
+        case .seerrTrending:
+            seerrTrendingShelf(width: width, margin: margin, wide: wide, lead: lead, trail: trail)
+        case .seerrRequests:
+            seerrActiveRequestsShelf(width: width, margin: margin, wide: wide, lead: lead, trail: trail)
         }
+    }
+
+    @ViewBuilder private func seerrTrendingShelf(width: CGFloat, margin: CGFloat, wide: Bool, lead: CGFloat, trail: CGFloat) -> some View {
+        if let api = seerr?.api, let user = seerr?.connection?.user {
+            let filtered = seerrTrending.filter { title in
+                switch category {
+                case "Movies": return title.kind == .movie
+                case "Series": return title.kind == .tv
+                default: return true
+                }
+            }
+            if !filtered.isEmpty {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "sparkle.magnifyingglass")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.reelBlue)
+                            .accessibilityHidden(true)
+                        Text(HomeShelfID.seerrTrending.title)
+                            .font(.title3.weight(.bold))
+                            .tracking(-0.3)
+                        Spacer()
+                    }
+                    .padding(.leading, margin + lead)
+                    .padding(.trailing, margin + trail)
+
+                    ScrollView(.horizontal) {
+                        LazyHStack(alignment: .top, spacing: 14) {
+                            ForEach(filtered, id: \.listingID) { title in
+                                NavigationLink {
+                                    SeerrDetailView(
+                                        initial: title,
+                                        api: api,
+                                        user: user,
+                                        accountID: session.account?.id ?? ""
+                                    )
+                                } label: {
+                                    SeerrPosterCard(
+                                        title: title,
+                                        accountID: session.account?.id ?? "",
+                                        width: posterWidth(width, margin: margin, wide: wide)
+                                    )
+                                }
+                                .buttonStyle(ReelCardButtonStyle())
+                                .accessibilityIdentifier("homeSeerrTrending-\(title.listingID)")
+                            }
+                        }
+                        .scrollTargetLayout()
+                    }
+                    .contentMargins(.leading, margin + lead, for: .scrollContent)
+                    .contentMargins(.trailing, margin + trail, for: .scrollContent)
+                    .scrollTargetBehavior(.viewAligned)
+                    .scrollIndicators(.hidden)
+                }
+                .accessibilityIdentifier("homeSeerrTrendingShelf")
+            }
+        }
+    }
+
+    @ViewBuilder private func seerrActiveRequestsShelf(width: CGFloat, margin: CGFloat, wide: Bool, lead: CGFloat, trail: CGFloat) -> some View {
+        if let api = seerr?.api, let user = seerr?.connection?.user, !seerrRequests.isEmpty {
+            let cardWidth = landscapeWidth(width, margin: margin, wide: wide)
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.down.circle")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.reelBlue)
+                        .accessibilityHidden(true)
+                    Text(HomeShelfID.seerrRequests.title)
+                        .font(.title3.weight(.bold))
+                        .tracking(-0.3)
+                    Spacer()
+                }
+                .padding(.leading, margin + lead)
+                .padding(.trailing, margin + trail)
+
+                ScrollView(.horizontal) {
+                    LazyHStack(alignment: .top, spacing: 14) {
+                        ForEach(seerrRequests) { request in
+                            if let tmdbID = request.media?.tmdbId, let kind = request.kind {
+                                let resolvedTitle = seerrRequestTitles[request.id] ?? SeerrTitle(id: tmdbID, mediaType: kind.rawValue)
+                                NavigationLink {
+                                    SeerrDetailView(
+                                        initial: resolvedTitle,
+                                        api: api,
+                                        user: user,
+                                        accountID: session.account?.id ?? ""
+                                    )
+                                } label: {
+                                    seerrRequestHomeCard(request: request, title: seerrRequestTitles[request.id], width: cardWidth)
+                                }
+                                .buttonStyle(ReelCardButtonStyle())
+                                .accessibilityIdentifier("homeSeerrRequest-\(request.id)")
+                            }
+                        }
+                    }
+                    .scrollTargetLayout()
+                }
+                .contentMargins(.leading, margin + lead, for: .scrollContent)
+                .contentMargins(.trailing, margin + trail, for: .scrollContent)
+                .scrollTargetBehavior(.viewAligned)
+                .scrollIndicators(.hidden)
+            }
+            .accessibilityIdentifier("homeSeerrRequestsShelf")
+        }
+    }
+
+    private func seerrRequestHomeCard(request: SeerrRequest, title: SeerrTitle?, width: CGFloat) -> some View {
+        let badge = SeerrStatusPalette.requestBadge(for: request)
+        let downloads = request.media?.activeDownloads ?? []
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                SeerrArtwork(path: title?.posterPath, accountID: session.account?.id ?? "")
+                    .frame(width: 52, height: 78)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(title?.displayTitle ?? "\(request.kind?.label ?? "Media") request #\(request.id)")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.reelText)
+                        .lineLimit(2)
+                    HStack(spacing: 5) {
+                        SeerrGlassPill(text: request.statusLabel, symbol: badge.symbol, tint: badge.color)
+                        if request.is4k == true {
+                            SeerrGlassPill(text: "4K", tint: Color.reelBlue)
+                        }
+                    }
+                    if let seasons = request.seasons, !seasons.isEmpty {
+                        Text("Seasons " + seasons.map { String($0.seasonNumber) }.joined(separator: ", "))
+                            .font(.caption2)
+                            .foregroundStyle(Color.reelMuted)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            if !downloads.isEmpty {
+                SeerrDownloadProgressCard(downloads: downloads, compact: true)
+            }
+        }
+        .padding(12)
+        .frame(width: width, alignment: .leading)
+        .background(Color.reelSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.reelHairline, lineWidth: 1))
     }
 
     @ViewBuilder private func pinnedShelfRow(_ pin: PinnedSmartShelf, items: [MediaItem], width: CGFloat, margin: CGFloat, wide: Bool, lead: CGFloat, trail: CGFloat) -> some View {
@@ -505,6 +669,65 @@ struct HomeView: View {
         case .failure(let failure): error = [mainError, "New episodes couldn’t load. " + failure.localizedDescription].compactMap { $0 }.joined(separator: "\n")
         }
         await refreshPinnedShelves()
+        await refreshSeerrShelves()
+    }
+
+    private func refreshSeerrShelves() async {
+        guard isVisible, let seerr, seerr.isConnected, let api = seerr.api, let user = seerr.connection?.user else {
+            seerrTrending = []
+            seerrRequests = []
+            seerrRequestTitles = [:]
+            return
+        }
+        let accountRevision = session.revision
+        let seerrRevision = seerr.revision
+        let config = homeConfig
+        let wantsTrending = !config.isHidden(.seerrTrending)
+        let wantsRequests = !config.isHidden(.seerrRequests)
+
+        async let trendingTask: [SeerrTitle] = {
+            guard wantsTrending else { return [] }
+            let result = try? await api.browse(query: "", page: 1)
+            return Array((result?.results ?? []).filter { $0.kind != nil }.prefix(14))
+        }()
+
+        async let requestsTask: [SeerrRequest] = {
+            guard wantsRequests else { return [] }
+            let result = try? await api.myRequests(userID: user.id, skip: 0)
+            let active = (result?.results ?? []).filter { request in
+                let hasDownloads = !(request.media?.activeDownloads.isEmpty ?? true)
+                let mediaStatus = request.media?.status(is4k: request.is4k == true) ?? 1
+                let isPendingOrProcessing = request.status == 1 || request.status == 4 || (request.status == 2 && mediaStatus != 5)
+                return hasDownloads || isPendingOrProcessing
+            }
+            return Array(active.prefix(8))
+        }()
+
+        let (fetchedTrending, fetchedRequests) = await (trendingTask, requestsTask)
+        guard !Task.isCancelled, isVisible, session.revision == accountRevision, seerr.revision == seerrRevision else { return }
+        seerrTrending = fetchedTrending
+        seerrRequests = fetchedRequests
+
+        guard !fetchedRequests.isEmpty else {
+            seerrRequestTitles = [:]
+            return
+        }
+
+        var loadedTitles: [Int: SeerrTitle] = [:]
+        await withTaskGroup(of: (Int, SeerrTitle?).self) { group in
+            for request in fetchedRequests {
+                guard let tmdbID = request.media?.tmdbId, let kind = request.kind else { continue }
+                group.addTask {
+                    let title = try? await api.detail(id: tmdbID, kind: kind)
+                    return (request.id, title)
+                }
+            }
+            for await (reqID, title) in group {
+                if let title { loadedTitles[reqID] = title }
+            }
+        }
+        guard !Task.isCancelled, isVisible, session.revision == accountRevision, seerr.revision == seerrRevision else { return }
+        seerrRequestTitles = loadedTitles
     }
 
     private func refreshPinnedShelves() async {
