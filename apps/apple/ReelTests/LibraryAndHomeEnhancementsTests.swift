@@ -283,7 +283,7 @@ import XCTest
 
         let outplayer = try XCTUnwrap(ExternalPlayerApp.outplayer.handoffURL(for: streamURL))
         XCTAssertEqual(outplayer.scheme, "outplayer")
-        XCTAssertTrue(outplayer.absoluteString.hasPrefix("outplayer://http://127.0.0.1:18766"))
+        XCTAssertTrue(outplayer.absoluteString.hasPrefix("outplayer://x-callback-url/play?url=http%3A%2F%2F127.0.0.1%3A18766"))
 
         // Non-HTTP(S) and credential-bearing URLs are rejected.
         XCTAssertNil(ExternalPlayerApp.infuse.handoffURL(for: URL(fileURLWithPath: "/tmp/video.mp4")))

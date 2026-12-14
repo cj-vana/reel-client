@@ -603,7 +603,9 @@ struct DetailView: View {
     }
 
     private func openInExternalPlayer(_ player: ExternalPlayerApp, streamURL: URL) {
-        guard let url = player.handoffURL(for: streamURL) else {
+        let resumeTicks = current.UserData?.PlaybackPositionTicks ?? 0
+        let resume = resumeTicks > 0 ? Int(Double(resumeTicks) / ticksPerSecond) : nil
+        guard let url = player.handoffURL(for: streamURL, title: current.Name, startSeconds: resume) else {
             showActionNotice("Couldn’t build a link for \(player.name).")
             return
         }

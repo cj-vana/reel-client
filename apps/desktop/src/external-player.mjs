@@ -23,6 +23,7 @@ const PLATFORM_BINARIES = Object.freeze({
 });
 
 const CONTROL_CHARS = /[\x00-\x1f\x7f]/;
+const CONTROL_CHARS_GLOBAL = /[\x00-\x1f\x7f]/g;
 
 /** Validates an external player launch payload strictly before touching the OS. */
 export function validExternalLaunchRequest(value) {
@@ -48,7 +49,7 @@ export function validExternalLaunchRequest(value) {
 
 /** Builds fixed argv elements with `--` separator and sanitized title so flags cannot be injected. */
 export function buildPlayerArgs(player, url, title = '') {
-  const cleanTitle = String(title ?? '').replace(CONTROL_CHARS, '').replace(/^-+/, '').trim().slice(0, 200);
+  const cleanTitle = String(title ?? '').replace(CONTROL_CHARS_GLOBAL, '').replace(/^-+/, '').trim().slice(0, 200);
   if (player === 'mpv') {
     return [...(cleanTitle ? [`--force-media-title=${cleanTitle}`] : []), '--', url];
   }

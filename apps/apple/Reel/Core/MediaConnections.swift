@@ -173,6 +173,16 @@ enum ExternalPlayerApp: String, CaseIterable, Codable, Identifiable, Sendable {
         }
     }
 
+    var name: String { displayName }
+
+    var symbol: String {
+        switch self {
+        case .infuse: "play.rectangle.on.rectangle"
+        case .vlc: "cone"
+        case .outplayer: "arrow.up.forward.app"
+        }
+    }
+
     var scheme: String {
         switch self {
         case .infuse: "infuse"
@@ -187,6 +197,29 @@ enum ExternalPlayerApp: String, CaseIterable, Codable, Identifiable, Sendable {
         case .vlc: "Hand off streams to VLC for Mobile."
         case .outplayer: "Hand off streams to Outplayer."
         }
+    }
+
+    /// Builds a direct stream URL for the given Jellyfin/Emby item, refusing preview-protected servers and cross-origin endpoints.
+    static func directStreamURL(item: MediaItem, source: MediaSource?, api: JellyfinAPI) -> URL? {
+        guard !api.isSimulatorPreview, item.Type != "TvChannel", !item.isSeries, !item.isContainer else { return nil }
+        guard !item.id.isEmpty, item.id.utf8.count <= 256,
+              item.id.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95 }) else { return nil }
+        guard let token = api.token, !token.isEmpty else { return nil }
+        let tokenKey = api.backend == .emby ? "api_key" : "ApiKey"
+        var query: [String: String] = ["static": "true", tokenKey: token]
+        if let sourceID = source?.Id, !sourceID.isEmpty {
+            query["mediaSourceId"] = sourceID
+        }
+        let endpoint = api.url("Videos/\(item.id)/stream", query: query)
+        guard JellyfinAPI.sameOrigin(endpoint, api.server),
+              let parts = URLComponents(url: endpoint, resolvingAgainstBaseURL: false),
+              parts.user == nil, parts.password == nil else { return nil }
+        return endpoint
+    }
+
+    /// Encodes a validated stream URL into the external player's launch URL scheme.
+    func handoffURL(for streamURL: URL, title: String? = nil, subtitleURL: URL? = nil, startSeconds: Int? = nil) -> URL? {
+        try? ExternalPlayerHandoff.handoffURL(for: self, streamURL: streamURL, title: title, subtitleURL: subtitleURL, startSeconds: startSeconds)
     }
 }
 

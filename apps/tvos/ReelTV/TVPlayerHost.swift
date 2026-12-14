@@ -255,12 +255,14 @@ struct TVNativePlayer: UIViewControllerRepresentable {
                     coordinator.subtitleError = error
                 })
             }
-            choices.append(UIAction(title: "Timing & style…", image: UIImage(systemName: "textformat.size")) { _ in
-                tools.openSubtitleAppearance()
-            })
-            choices.append(UIAction(title: "Search & download…", image: UIImage(systemName: "magnifyingglass")) { _ in
-                tools.openSubtitleSearch()
-            })
+            if !coordinator.subtitleMetadataLoading {
+                choices.append(UIAction(title: "Timing & style…", image: UIImage(systemName: "textformat.size")) { _ in
+                    tools.openSubtitleAppearance()
+                })
+                choices.append(UIAction(title: "Search & download…", image: UIImage(systemName: "magnifyingglass")) { _ in
+                    tools.openSubtitleSearch()
+                })
+            }
             menus.append(UIMenu(title: "Subtitles", image: UIImage(systemName: "captions.bubble"), children: choices))
         }
         let loopMenu = UIMenu(title: "A-B loop", image: UIImage(systemName: "repeat"), children: [

@@ -26,6 +26,7 @@ export const DEFAULT_HOME_ROWS: ReadonlyArray<{ id: BuiltinHomeRowId; label: str
 
 const HOME_LAYOUT_KEY = 'reel.home.layout.v1';
 const PINNED_KEY = 'reel.pinned.filters.v1';
+let pinSequence = 0;
 
 export class HomeCustomizationStore {
   private readonly storage: StorageLike;
@@ -98,7 +99,8 @@ export class HomeCustomizationStore {
 
   pinFilter(accountId: string, filter: Omit<PinnedSmartFilter, 'id'>): PinnedSmartFilter {
     const list = this.getPinned(accountId);
-    const id = 'pin-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6);
+    pinSequence += 1;
+    const id = 'pin-' + Date.now().toString(36) + '-' + pinSequence.toString(36);
     const entry: PinnedSmartFilter = {
       id,
       name: filter.name.trim().slice(0, 60) || 'Pinned filter',

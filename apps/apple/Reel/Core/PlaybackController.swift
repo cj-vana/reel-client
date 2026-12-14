@@ -542,6 +542,9 @@ enum PlaybackStreamChange: Equatable {
     private var returnAudioChoice: RetainedAudioChoice?
     private var activeAudioRestore: AudioRestoreIntent?
     private var cancelledAudioWork: Task<Void, Never>?
+    #if os(iOS)
+    private var lastTraktScrobble: (itemID: String, action: TraktScrobbleAction)?
+    #endif
 
     init(beforeInitialPlayback: (@MainActor () async -> Void)? = nil,
          beforeAudioCapture: (@MainActor () async -> Void)? = nil) {
@@ -1584,6 +1587,9 @@ enum PlaybackStreamChange: Equatable {
         localSubtitleIdentity = nil; localSubtitlesOff = false; audioSelectionError = nil
         abLoopStart = nil; abLoopEnd = nil; updateABLoopObserver()
         nativeSubtitlesSuppressed = false; suppressedLegibleGroup = nil; suppressedLegibleOption = nil
+        #if os(iOS)
+        lastTraktScrobble = nil
+        #endif
         PlaybackAudio.deactivate()
     }
 
@@ -1591,17 +1597,58 @@ enum PlaybackStreamChange: Equatable {
         guard let api, let item = activeItem, let source else { return }
         let time = player.currentTime().seconds
         let position = max(0, (time.isFinite ? time : 0) + offset)
+        let isPaused = paused ?? (endpoint == "Sessions/Playing" ? false : player.timeControlStatus == .paused)
         var body: [String: any Sendable] = ["ItemId": item.id, "MediaSourceId": source.Id, "PlaySessionId": playSessionID,
-            "PositionTicks": Int64(position * ticksPerSecond), "IsPaused": paused ?? (endpoint == "Sessions/Playing" ? false : player.timeControlStatus == .paused), "CanSeek": true,
+            "PositionTicks": Int64(position * ticksPerSecond), "IsPaused": isPaused, "CanSeek": true,
             "PlayMethod": method, "Failed": error != nil]
         body["CleanupEncoder"] = method == "Transcode"
         if source.RequiresClosing == true { body["LiveStreamId"] = source.LiveStreamId }
         body["AudioStreamIndex"] = currentAudioIndex
         body["SubtitleStreamIndex"] = requestedSubtitle ?? source.DefaultSubtitleStreamIndex
         reporter.enqueue(api: api, endpoint: endpoint, body: body, cleanup: cleanup)
+        #if os(iOS)
+        scrobbleTraktIfEnabled(endpoint: endpoint, isPaused: isPaused, position: position, item: item, api: api)
+        #endif
         if endpoint == "Sessions/Playing/Stopped", cleanup { self.source = nil }
         lastReported = Date()
     }
+
+    #if os(iOS)
+    private func scrobbleTraktIfEnabled(endpoint: String, isPaused: Bool, position: Double, item: MediaItem, api: JellyfinAPI) {
+        let privateViewing = !api.historyEnabled
+        let previewProtected = api.isSimulatorPreview
+        guard !privateViewing, !previewProtected,
+              item.Type != "TvChannel",
+              UserDefaults.standard.bool(forKey: "traktScrobblingEnabled") else { return }
+        let action: TraktScrobbleAction
+        if endpoint == "Sessions/Playing" {
+            action = .start
+        } else if endpoint == "Sessions/Playing/Stopped" {
+            action = .stop
+        } else {
+            action = isPaused ? .pause : .start
+        }
+        if action != .stop,
+           let last = lastTraktScrobble,
+           last.itemID == item.id,
+           last.action == action {
+            return
+        }
+        lastTraktScrobble = action == .stop ? nil : (item.id, action)
+        let itemDuration = player.currentItem?.duration.seconds ?? 0
+        let runtime = (itemDuration.isFinite && itemDuration > 0) ? itemDuration : Double(item.RunTimeTicks ?? 0) / ticksPerSecond
+        let progress = runtime > 0 ? min(100, max(0, (position / runtime) * 100)) : 0
+        Task {
+            try? await TraktStore.shared.scrobble(
+                action: action,
+                item: item,
+                progress: progress,
+                privateViewing: privateViewing,
+                previewProtected: previewProtected
+            )
+        }
+    }
+    #endif
 
     private func cleanupPreparingStream() {
         guard method == "Transcode" || source?.RequiresClosing == true, source != nil, let api else { return }
