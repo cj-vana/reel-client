@@ -60,7 +60,7 @@ struct ReelCardButtonStyle: ButtonStyle {
     }
 }
 
-/// Native long-press context menu for movies, series, and episodes across Home, Library, and Details.
+/// Native long-press context menu for movies, series, episodes, and collections across Home, Library, and Details.
 struct MediaCardQuickActions: ViewModifier {
     let item: MediaItem
     @Environment(Session.self) private var session
@@ -68,7 +68,30 @@ struct MediaCardQuickActions: ViewModifier {
 
     func body(content: Content) -> some View {
         if item.isContainer {
-            content
+            content.contextMenu {
+                if let account = session.account {
+                    let shelf = PinnedSmartShelf(
+                        title: item.Name,
+                        parentID: item.id,
+                        parentType: item.Type ?? "BoxSet"
+                    )
+                    let pinned = HomePreferencesStore.shared.isPinned(signature: shelf.signature, for: account.id)
+                    Button {
+                        if pinned {
+                            ReelHaptics.light()
+                            HomePreferencesStore.shared.unpin(signature: shelf.signature, for: account.id)
+                        } else {
+                            ReelHaptics.success()
+                            HomePreferencesStore.shared.pin(shelf, for: account.id)
+                        }
+                    } label: {
+                        Label(
+                            pinned ? "Unpin from Home and Sidebar" : "Pin to Home and Sidebar",
+                            systemImage: pinned ? "pin.slash" : "pin"
+                        )
+                    }
+                }
+            }
         } else {
             content.contextMenu {
                 if !item.isSeries {
@@ -144,10 +167,13 @@ struct ReelShimmer: ViewModifier {
         content
             .opacity(reduceMotion ? 0.82 : (glowing ? 0.96 : 0.56))
             .onAppear {
-                guard !reduceMotion else { return }
+                guard !reduceMotion else { glowing = false; return }
                 withAnimation(.easeInOut(duration: 1.15).repeatForever(autoreverses: true)) {
                     glowing = true
                 }
+            }
+            .onChange(of: reduceMotion) { _, reduced in
+                if reduced { glowing = false }
             }
     }
 }
@@ -553,11 +579,12 @@ struct MediaBadge: View {
 /// Thin progress line with a track, drawn along the bottom of a thumbnail.
 struct WatchProgressBar: View {
     let value: Double
+    private var clamped: Double { min(1, max(0, value.isFinite ? value : 0)) }
     var body: some View {
         GeometryReader { geometry in
             Capsule().fill(Color.white.opacity(0.22))
-                .overlay(alignment: .leading) { Capsule().fill(Color.reelBlue).frame(width: max(4, geometry.size.width * value)) }
-        }.frame(height: 4).accessibilityLabel("Watch progress").accessibilityValue("\(Int((value * 100).rounded())) percent")
+                .overlay(alignment: .leading) { Capsule().fill(Color.reelBlue).frame(width: max(4, geometry.size.width * clamped)) }
+        }.frame(height: 4).accessibilityLabel("Watch progress").accessibilityValue("\(Int((clamped * 100).rounded())) percent")
     }
 }
 
@@ -576,6 +603,7 @@ struct FailureView: View {
 struct PosterCard: View {
     let item: MediaItem
     var width: CGFloat = 148
+    var selected: Bool = false
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Artwork(item: item, width: 400).frame(width: width, height: width * 1.5)
@@ -593,7 +621,7 @@ struct PosterCard: View {
                     if item.progress > 0, item.UserData?.Played != true { WatchProgressBar(value: item.progress).padding(8) }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: ReelRadius.artwork))
-                .overlay(RoundedRectangle(cornerRadius: ReelRadius.artwork).strokeBorder(Color.reelHairline, lineWidth: 1))
+                .overlay(RoundedRectangle(cornerRadius: ReelRadius.artwork).strokeBorder(selected ? Color.reelBlue : Color.reelHairline, lineWidth: selected ? 2 : 1))
                 .shadow(color: .black.opacity(0.3), radius: 10, y: 5)
             Text(item.title).font(.subheadline.weight(.semibold)).lineLimit(2).foregroundStyle(Color.reelText)
             Text(item.subtitle).font(.caption).lineLimit(1).foregroundStyle(Color.reelMuted)

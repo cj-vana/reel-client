@@ -66,17 +66,25 @@ struct Artwork: View {
     let item: MediaItem
     var backdrop = false
     var width = 500
+    var placeholderSymbol: String? = nil
     @Environment(Session.self) private var session
     @State private var image: UIImage?
     @State private var loadedKey = ""
     @Environment(\.displayScale) private var scale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private var targetPixelSize: Int {
+        max(1, min(max(1, width), Int(CGFloat(max(1, width)) * max(1, scale))))
+    }
+
     private var cacheKey: String? {
         guard let api = session.api else { return nil }
         let request = api.imageRequest(item, backdrop: backdrop, width: width)
-        let pixelSize = min(width, Int(CGFloat(width) * scale))
-        return "\(session.revision)|\(api.userID ?? "")|\(request.url?.absoluteString ?? "")|\(pixelSize)"
+        return "\(session.revision)|\(api.userID ?? "")|\(request.url?.absoluteString ?? "")|\(targetPixelSize)"
+    }
+
+    private var taskIdentity: String {
+        cacheKey ?? "none|\(session.revision)|\(item.id)|\(backdrop)|\(width)"
     }
 
     private var displayedImage: UIImage? {
@@ -96,32 +104,35 @@ struct Artwork: View {
                 if let resolved { Image(uiImage: resolved).resizable().scaledToFill().transition(.opacity) }
                 else {
                     LinearGradient(colors: [Color.reelSurfaceRaised, Color.reelSurface], startPoint: .topLeading, endPoint: .bottomTrailing)
-                    Image(systemName: item.isSeries ? "tv" : "film").font(.system(size: 30, weight: .ultraLight)).foregroundStyle(.white.opacity(0.15))
+                    Image(systemName: placeholderSymbol ?? (item.isSeries ? "tv" : "film"))
+                        .font(.system(size: 30, weight: .ultraLight))
+                        .foregroundStyle(.white.opacity(0.15))
                 }
             }
             .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: resolved != nil)
             .clipped()
             .contentShape(Rectangle())
         .accessibilityHidden(true)
-        .task(id: "\(session.revision)|\(item.id)|\(backdrop)|\(width)") {
+        .task(id: taskIdentity) {
             guard let api = session.api, let key = cacheKey else { image = nil; loadedKey = ""; return }
             if let hit = DecodedArtworkCache.shared.image(forKey: key) {
                 image = hit
                 loadedKey = key
                 return
             }
-            if loadedKey != key { image = nil }
+            if loadedKey != key { image = nil; loadedKey = "" }
             let request = api.imageRequest(item, backdrop: backdrop, width: width)
             do {
                 let data = try await ArtworkPipeline.shared.data(request: request, userID: api.userID ?? "", server: api.server)
                 try Task.checkCancellation()
-                let pixelSize = min(width, Int(CGFloat(width) * scale))
+                let pixelSize = targetPixelSize
                 let cgImage = await Task.detached(priority: .utility) {
                     guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil as CGImage? }
                     return CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true,
                         kCGImageSourceThumbnailMaxPixelSize: pixelSize, kCGImageSourceCreateThumbnailWithTransform: true] as CFDictionary)
                 }.value
                 try Task.checkCancellation()
+                guard cacheKey == key else { return }
                 if let cgImage {
                     let decoded = UIImage(cgImage: cgImage)
                     DecodedArtworkCache.shared.store(decoded, forKey: key)
