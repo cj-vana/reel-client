@@ -18,12 +18,12 @@
     "webos:stage": "node scripts/stage-webos.mjs"
   },
   "dependencies": {
-    "hls.js": "1.7.4"
+    "hls.js": "1.7.5"
   },
   "devDependencies": {
-    "@playwright/test": "1.65.1",
-    "typescript": "7.0.2",
-    "vite": "8.4.0"
+    "@playwright/test": "1.66.1",
+    "typescript": "7.1.2",
+    "vite": "8.4.6"
   },
   "engines": {
     "node": ">=22.12.0"
