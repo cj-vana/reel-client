@@ -11,7 +11,7 @@
     "test:scene": "node scripts/test-episode-scene.mjs"
   },
   "devDependencies": {
-    "brighterscript": "0.73.8",
+    "brighterscript": "0.73.10",
     "brs": "0.45.0",
     "decompress": "file:./scripts/no-decompress"
   },
